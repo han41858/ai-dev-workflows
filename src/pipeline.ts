@@ -6,10 +6,7 @@ import { start, type Runtime, type Session } from './session.ts';
 async function automatic(ctx: Session, issue: Json) {
   if (ctx.config.merge !== 'squash' || has(issue, 'ai:manual-merge')) return false;
   const grant = await approval(ctx.repo, issue, 'ai:merge');
-  if (!grant) return false;
-  const events = await ctx.repo.list('/issues/' + issue.number + '/events');
-  // Removing a manual hold alone never restores merge permission.
-  return !events.some((e) => e.label?.name === 'ai:manual-merge' && e.id > grant.id);
+  return Boolean(grant && !grant.manualHold);
 }
 async function finish(ctx: Session, pr: Json) {
   const { s, repo } = ctx;

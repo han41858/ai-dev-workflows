@@ -181,6 +181,7 @@ export interface State {
   policy: string;
   scope: string;
   approval: number;
+  confirmedStop?: number;
   runId: number;
   attempt: number;
   updatedAt: string;

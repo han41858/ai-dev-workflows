@@ -69,6 +69,15 @@ export async function start(rt: Runtime, mode: 'develop' | 'complete') {
     counts: {},
     updatedAt: '',
   };
+  if (
+    mode === 'develop' &&
+    rt.resume &&
+    prior?.status === 'stopped' &&
+    !has(issue, 'ai:stop') &&
+    grant?.stopId
+  ) {
+    s.confirmedStop = grant.stopId;
+  }
   const session = new Session(rt, journal, s);
   s.runId = runId;
   s.attempt = attempt;
@@ -143,6 +152,11 @@ export class Session {
       s.scope === scope(issue) && grant && grant.id === s.approval,
       'scope_changed',
       '요청 또는 승인 범위가 변경됐습니다.',
+    );
+    requireThat(
+      !grant.stopId || s.confirmedStop === grant.stopId,
+      'stopped',
+      '중단 기록이 있습니다. 담당자가 수동으로 재개하세요.',
     );
     if (!s.base) {
       const edited = await repo.lastEdit(issue.node_id);

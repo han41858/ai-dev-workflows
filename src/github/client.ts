@@ -161,11 +161,26 @@ export function has(issue: Json, name: string) {
 }
 export async function approval(api: GitHub, issue: Json, label: string) {
   if (!has(issue, label)) return;
-  const change = (await api.list('/issues/' + issue.number + '/events'))
-    .filter((v) => v.label?.name === label && ['labeled', 'unlabeled'].includes(v.event))
-    .at(-1);
-  if (change?.event === 'labeled' && change.actor?.login && (await api.writer(change.actor.login)))
-    return change;
+  const events = await api.list('/issues/' + issue.number + '/events');
+  const index = events.findLastIndex(
+    (v) => v.label?.name === label && ['labeled', 'unlabeled'].includes(v.event),
+  );
+  const change = events[index];
+  if (
+    change?.event !== 'labeled' ||
+    !change.actor?.login ||
+    !(await api.writer(change.actor.login))
+  )
+    return;
+  // A stop may have been applied and removed while no runner was active.
+  const later = events.slice(index + 1);
+  const stop = later.findLast((e) => e.label?.name === 'ai:stop' && e.event === 'labeled');
+  return {
+    id: change.id,
+    created_at: change.created_at,
+    stopId: stop?.id,
+    manualHold: later.some((e) => e.label?.name === 'ai:manual-merge'),
+  };
 }
 export function matchesPull(pr: Json, repo: string, branch: string, base: string, head: string) {
   return (

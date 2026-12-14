@@ -71,13 +71,7 @@ export async function reconcile(repo: GitHub, c: Policy, key: string, now = Date
         c.merge === 'squash'
       ) {
         const grant = await approval(repo, issue, 'ai:merge');
-        if (
-          grant &&
-          !(await repo.list('/issues/' + id + '/events')).some(
-            (e) => e.label?.name === 'ai:manual-merge' && e.id > grant.id,
-          )
-        )
-          reason = 'approval';
+        if (grant && !grant.manualHold) reason = 'approval';
       }
       if (!reason) continue;
       if (reason === 'dependency' && state && !(await planFor(repo, c, key, state, issue)).ready)
