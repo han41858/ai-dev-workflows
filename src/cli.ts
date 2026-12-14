@@ -1,0 +1,106 @@
+import { appendFileSync, readFileSync } from 'node:fs';
+import { parsePolicy, requireThat, hash, Halt, positive } from './policy.ts';
+import { GitHub } from './github/client.ts';
+import { run } from './pipeline.ts';
+import { reconcile } from './reconcile.ts';
+
+const env = process.env;
+const req = (name: string) => {
+  const v = env[name]?.trim();
+  requireThat(v, 'missing_variable', name + ' 설정을 확인하세요.');
+  return v;
+};
+const summary = (body: string) => {
+  if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, body + '\n');
+};
+async function main() {
+  const stage = req('AI_STAGE');
+  const repo = new GitHub(req('GITHUB_REPOSITORY'), req('GH_TOKEN'));
+  const key = req('AI_STATE_KEY');
+  const event = JSON.parse(readFileSync(req('GITHUB_EVENT_PATH'), 'utf8'));
+  const source = event.repository?.default_branch;
+  requireThat(
+    event.repository?.full_name === repo.repo &&
+      source &&
+      env.GITHUB_REF === 'refs/heads/' + source &&
+      env.GITHUB_REF_PROTECTED === 'true',
+    'untrusted_ref',
+    '보호된 기본 브랜치에서만 실행할 수 있습니다.',
+  );
+  const data = await repo.call('/contents/.github/ai-development.json?ref=' + req('GITHUB_SHA'));
+  requireThat(
+    data.type === 'file' && data.encoding === 'base64',
+    'configuration',
+    '설정 파일이 필요합니다.',
+  );
+  const raw = Buffer.from(data.content, 'base64').toString();
+  const config = parsePolicy(raw);
+  requireThat(
+    config.base === source && config.repository === repo.repo,
+    'target',
+    '대상 저장소가 다릅니다.',
+  );
+  await repo.access(config.base);
+  if (stage === 'reconcile') {
+    requireThat(
+      ['schedule', 'workflow_dispatch'].includes(req('GITHUB_EVENT_NAME')),
+      'event',
+      '독립 대조 이벤트를 확인하세요.',
+    );
+    const tasks = await reconcile(repo, config, key);
+    summary('후속 처리 대조 완료 · 재확인 요청 ' + tasks.length + '건');
+    return;
+  }
+  requireThat(
+    stage === 'develop' || stage === 'complete',
+    'mode',
+    '지원하지 않는 실행 단계입니다.',
+  );
+  const labeled =
+    env.GITHUB_EVENT_NAME === 'issues' &&
+    event.action === 'labeled' &&
+    ['ai:develop', 'ai:merge'].includes(event.label?.name);
+  requireThat(
+    labeled || env.GITHUB_EVENT_NAME === 'workflow_dispatch',
+    'event',
+    '개발 이벤트를 확인하세요.',
+  );
+  const issue = Number(labeled ? event.issue?.number : event.inputs?.issue);
+  requireThat(positive(issue), 'issue', '이슈 번호가 필요합니다.');
+  const resume = !labeled && String(event.inputs.resume) === 'true';
+  if (resume)
+    requireThat(
+      (await repo.writer(req('GITHUB_ACTOR'))) &&
+        (await repo.writer(req('GITHUB_TRIGGERING_ACTOR'))),
+      'operator',
+      '쓰기 권한이 있는 담당자가 재개해야 합니다.',
+    );
+  const pub = new GitHub(repo.repo, req('AI_PUBLISH_TOKEN'));
+  const merge = env.AI_MERGE_TOKEN ? new GitHub(repo.repo, env.AI_MERGE_TOKEN) : undefined;
+  const s = await run(
+    {
+      config,
+      repo,
+      pub,
+      merge,
+      key,
+      issue,
+      resume,
+      runId: Number(req('GITHUB_RUN_ID')),
+      attempt: Number(req('GITHUB_RUN_ATTEMPT')),
+      policySHA: hash(raw),
+    },
+    stage,
+  );
+  const ready = s && ['waiting_merge', 'waiting_ci'].includes(s.status);
+  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, 'ready=' + Boolean(ready) + '\n');
+  if (!s) summary('이슈 #' + issue + ' · 새로 실행할 작업 없음');
+  if (s?.status === 'ci_failed' || s?.status === 'failed') process.exitCode = 1;
+}
+
+main().catch((error) => {
+  const code = error instanceof Halt ? error.code : 'execution_error';
+  console.error('자동화 실행 중단 · ' + code);
+  summary('실행 중단 · ' + code + ' · 설정, 권한과 마지막 상태 기록을 확인하세요.');
+  process.exitCode = 1;
+});

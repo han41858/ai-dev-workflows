@@ -1,0 +1,19 @@
+{
+  "name": "ai-dev-workflows",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "check": "tsc --noEmit && npm test && prettier --check .",
+    "format": "prettier --write ."
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "prettier": "3.10.3",
+    "typescript": "6.0.3",
+    "yaml": "2.9.1"
+  }
+}

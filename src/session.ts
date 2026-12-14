@@ -1,0 +1,347 @@
+import {
+  charge,
+  hash,
+  positive,
+  proof,
+  requireThat,
+  type Policy,
+  type State,
+  type Status,
+  type Intent,
+} from './policy.ts';
+import { approval, GitHub, has, matchesPull, type Json } from './github/client.ts';
+import { Journal, display } from './github/journal.ts';
+import { appendFileSync } from 'node:fs';
+
+export function scope(issue: Json) {
+  return hash(JSON.stringify([issue.title, issue.body ?? '']));
+}
+export const branch = (n: number) => 'ai/issue-' + n;
+export interface Runtime {
+  config: Policy;
+  repo: GitHub;
+  pub: GitHub;
+  merge?: GitHub;
+  key: string;
+  issue: number;
+  runId: number;
+  attempt: number;
+  resume: boolean;
+  policySHA: string;
+}
+export async function start(rt: Runtime, mode: 'develop' | 'complete') {
+  const { config: c, repo, issue: n, key, runId, attempt } = rt;
+  requireThat(
+    positive(n) && positive(runId) && positive(attempt),
+    'identity',
+    '이슈와 실행 번호가 필요합니다.',
+  );
+  const journal = new Journal(repo, n, key);
+  const prior = await journal.load();
+  const issue = await repo.call('/issues/' + n);
+  requireThat(!issue.pull_request, 'not_issue', 'PR은 개발 대상이 아닙니다.');
+  if (
+    prior?.status === 'completed' ||
+    (!prior && (issue.state !== 'open' || !has(issue, 'ai:develop') || has(issue, 'ai:stop')))
+  )
+    return;
+  if (!prior && mode === 'complete') return;
+  if (
+    prior &&
+    !rt.resume &&
+    ['needs_human', 'failed', 'stopped', 'ci_failed'].includes(prior.status)
+  )
+    return;
+  const grant = await approval(repo, issue, 'ai:develop');
+  requireThat(prior || grant, 'unapproved', '개발 승인자를 확인할 수 없습니다.');
+  const s: State = prior ?? {
+    version: 1,
+    repo: c.repository,
+    issue: n,
+    runId,
+    attempt,
+    scope: scope(issue),
+    approval: grant!.id,
+    policy: rt.policySHA,
+    developer: c.developer,
+    status: 'queued',
+    phase: 'preflight',
+    counts: {},
+    updatedAt: '',
+  };
+  const session = new Session(rt, journal, s);
+  s.runId = runId;
+  s.attempt = attempt;
+  delete s.model;
+  return session;
+}
+
+export class Session {
+  rt: Runtime;
+  journal: Journal;
+  s: State;
+  started = Date.now();
+  constructor(rt: Runtime, journal: Journal, s: State) {
+    this.rt = rt;
+    this.journal = journal;
+    this.s = s;
+  }
+  get config() {
+    return this.rt.config;
+  }
+  get pub() {
+    return this.rt.pub;
+  }
+  get repo() {
+    return this.rt.repo;
+  }
+  get branch() {
+    return branch(this.s.issue);
+  }
+  get marker() {
+    return '<!-- ai-dev-workflows ' + this.s.repo + ' issue ' + this.s.issue + ' -->';
+  }
+  async save(status?: Status, phase?: string, reason?: string) {
+    if (status) {
+      this.s.status = status;
+      this.s.reasonCode = reason;
+      delete this.s.reason;
+    }
+    if (phase) {
+      this.s.phase = phase;
+      delete this.s.model;
+    }
+    await this.journal.save(this.s);
+  }
+  summary() {
+    const path = process.env.GITHUB_STEP_SUMMARY;
+    if (path) appendFileSync(path, display(this.s) + '\n\n');
+  }
+  async guard(verifyHead = true) {
+    const { s, repo } = this;
+    requireThat(
+      Date.now() - this.started < this.config.limits.minutes * 60000,
+      'time_limit',
+      '전체 실행 시간을 초과했습니다.',
+    );
+    requireThat(
+      s.repo === this.config.repository && s.policy === this.rt.policySHA,
+      'policy_changed',
+      '이전 실행과 적용 정책이 다릅니다.',
+    );
+    const issue = await repo.call('/issues/' + s.issue);
+    requireThat(
+      !issue.pull_request &&
+        issue.state === 'open' &&
+        !has(issue, 'ai:stop') &&
+        has(issue, 'ai:develop'),
+      'stopped',
+      '실행 승인이 취소됐거나 이슈가 닫혔습니다.',
+    );
+    const grant = await approval(repo, issue, 'ai:develop');
+    requireThat(
+      s.scope === scope(issue) && grant && grant.id === s.approval,
+      'scope_changed',
+      '요청 또는 승인 범위가 변경됐습니다.',
+    );
+    if (!s.base) {
+      const edited = await repo.lastEdit(issue.node_id);
+      requireThat(
+        !edited || Date.parse(edited) < Date.parse(grant.created_at),
+        'scope_changed',
+        '승인 후 이슈가 바뀌었습니다. 변경된 요청을 다시 승인하세요.',
+      );
+    }
+    const latest = await repo.call(
+      '/contents/.github/ai-development.json?ref=' + encodeURIComponent(this.config.base),
+    );
+    requireThat(
+      latest.type === 'file' &&
+        hash(Buffer.from(latest.content, 'base64').toString()) === this.rt.policySHA,
+      'policy_changed',
+      '저장소 설정이 바뀌었습니다.',
+    );
+    if (verifyHead)
+      requireThat(
+        (await repo.head(this.branch)) === (s.head ?? null),
+        'head_changed',
+        '작업 브랜치가 수동으로 변경됐습니다.',
+      );
+    if (s.plan)
+      requireThat(
+        (await this.plan(issue)).ready,
+        'dependency_changed',
+        '선행 작업의 완료 근거가 변경됐습니다.',
+      );
+    return issue;
+  }
+  async pull() {
+    const { s } = this;
+    const pr = await this.repo.call('/pulls/' + s.pullNumber);
+    requireThat(
+      !!s.head &&
+        matchesPull(pr, s.repo, this.branch, this.config.base, s.head) &&
+        pr.body?.includes(this.marker),
+      'pr_changed',
+      '연결 PR의 대상 또는 HEAD가 다릅니다.',
+    );
+    return pr;
+  }
+  async plan(issue: Json) {
+    return planFor(this.repo, this.config, this.rt.key, this.s, issue);
+  }
+  async reserve(intent: Intent) {
+    requireThat(!this.s.pending, 'uncertain', '이전 쓰기 결과를 먼저 대조하세요.');
+    charge(this.s, 'write_' + intent.kind, this.config.limits.attempts);
+    this.s.pending = intent;
+    await this.save();
+  }
+  async findPull() {
+    const { s } = this;
+    const results = await this.repo.list(
+      '/pulls?state=all&head=' + encodeURIComponent(s.repo.split('/')[0] + ':' + this.branch),
+    );
+    if (!results.length) return;
+    requireThat(
+      results.length === 1 &&
+        s.head &&
+        matchesPull(results[0], s.repo, this.branch, this.config.base, s.head) &&
+        results[0].body?.includes(this.marker),
+      'pr_changed',
+      '기존 PR 연결을 확인하세요.',
+    );
+    return results[0];
+  }
+  async reconcile(allowRetry = false) {
+    const { s } = this;
+    const p = s.pending;
+    if (!p) return;
+    if (p.kind === 'push') {
+      const actual = await this.repo.head(this.branch);
+      if (actual === p.sha) {
+        s.head = p.sha;
+        s.base = p.base;
+        s.validated = proof(p.base, p.sha);
+        delete s.reviewed;
+      } else
+        requireThat(
+          allowRetry && actual === p.previous,
+          'uncertain_push',
+          '커밋 게시 여부를 확인하세요.',
+        );
+    } else if (p.kind === 'pr') {
+      const pr = await this.findPull();
+      if (pr) s.pullNumber = pr.number;
+      else requireThat(allowRetry, 'uncertain_pr', 'PR 게시 여부를 확인하세요.');
+    } else {
+      const pr = await this.pull();
+      if (p.kind === 'ready')
+        requireThat(!pr.draft || allowRetry, 'uncertain_ready', 'PR 준비 상태를 확인하세요.');
+      else if (p.kind === 'merge')
+        requireThat(pr.merged || allowRetry, 'uncertain_merge', '머지 결과를 확인하세요.');
+      else requireThat(pr.merged, 'uncertain_close', '머지 결과를 확인하세요.');
+    }
+    delete s.pending;
+    await this.save();
+  }
+}
+
+export async function planFor(repo: GitHub, config: Policy, key: string, s: State, issue: Json) {
+  const deps: Json[] = await repo.list('/issues/' + s.issue + '/dependencies/blocked_by');
+  const children = await repo.list('/issues/' + s.issue + '/sub_issues');
+  requireThat(
+    !children.length && !has(issue, 'ai:sequential'),
+    'parent',
+    '상위 조율 이슈는 직접 개발할 수 없습니다.',
+  );
+  const parent = await repo.call('/issues/' + s.issue + '/parent', 'GET', undefined, true);
+  const previous = new Set<number>();
+  let order: number[] = [];
+  if (parent) {
+    requireThat(
+      config.sequential &&
+        parent.repository_url === issue.repository_url &&
+        has(parent, 'ai:sequential') &&
+        !has(parent, 'ai:develop') &&
+        parent.state === 'open' &&
+        !has(parent, 'ai:stop') &&
+        (await approval(repo, parent, 'ai:sequential')),
+      'parent_policy',
+      '상위 이슈의 순차 승인을 확인하세요.',
+    );
+    const siblings = await repo.list('/issues/' + parent.number + '/sub_issues');
+    requireThat(
+      siblings.every(
+        (v) => v.repository_url === issue.repository_url && !v.sub_issues_summary?.total,
+      ),
+      'nested',
+      '다른 저장소 또는 중첩된 하위 이슈입니다.',
+    );
+    order = siblings.map((v) => v.number);
+    const index = order.indexOf(s.issue);
+    requireThat(index >= 0, 'sequence_changed', '순차 관계가 변경됐습니다.');
+    order.slice(0, index).forEach((n) => previous.add(n));
+  }
+  for (const d of deps) {
+    requireThat(!d.pull_request && positive(d.number), 'dependency', '선행 이슈를 확인하세요.');
+    requireThat(
+      d.repository_url === issue.repository_url &&
+        d.number !== s.issue &&
+        (!order.includes(d.number) || previous.has(d.number)),
+      'dependency_order',
+      '선행 관계가 순서와 일치하지 않습니다.',
+    );
+    previous.add(d.number);
+  }
+  if (deps.length) {
+    const done = new Set<number>();
+    const visit = async (n: number, stack: Set<number>): Promise<void> => {
+      requireThat(!stack.has(n), 'dependency_cycle', '순환하는 선행 관계입니다.');
+      if (done.has(n)) return;
+      const nested = await repo.list('/issues/' + n + '/dependencies/blocked_by');
+      const path = new Set([...stack, n]);
+      for (const prev of nested) {
+        requireThat(
+          prev.repository_url === issue.repository_url && positive(prev.number),
+          'dependency',
+          '같은 저장소의 선행 이슈만 처리합니다.',
+        );
+        await visit(prev.number, path);
+      }
+      done.add(n);
+    };
+    for (const d of deps) await visit(d.number, new Set([s.issue]));
+  }
+  const plan = hash(JSON.stringify([parent?.number, order, [...previous]]));
+  requireThat(!s.plan || s.plan === plan, 'sequence_changed', '순서나 선행 관계가 바뀌었습니다.');
+  for (const n of previous) {
+    const predecessor = await new Journal(repo, n, key).load();
+    const prevIssue = await repo.call('/issues/' + n);
+    if (
+      !predecessor ||
+      predecessor.status !== 'completed' ||
+      !predecessor.pullNumber ||
+      !predecessor.base ||
+      !predecessor.head ||
+      !predecessor.mergedSha ||
+      predecessor.reviewed !== proof(predecessor.base, predecessor.head) ||
+      predecessor.reviewed !== predecessor.validated ||
+      predecessor.policy !== s.policy ||
+      predecessor.scope !== scope(prevIssue) ||
+      prevIssue.state !== 'closed' ||
+      prevIssue.state_reason !== 'completed' ||
+      has(prevIssue, 'ai:stop')
+    )
+      return { plan, ready: false };
+    const pr = await repo.call('/pulls/' + predecessor.pullNumber);
+    if (
+      !pr.merged ||
+      !pr.body?.includes('<!-- ai-dev-workflows ' + s.repo + ' issue ' + n + ' -->') ||
+      pr.merge_commit_sha !== predecessor.mergedSha ||
+      !matchesPull(pr, s.repo, branch(n), config.base, predecessor.head) ||
+      (await repo.ci(config, predecessor.head, pr.number)) !== 'pass'
+    )
+      return { plan, ready: false };
+  }
+  return { plan, ready: true };
+}

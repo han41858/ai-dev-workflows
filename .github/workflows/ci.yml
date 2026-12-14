@@ -1,0 +1,37 @@
+name: CI
+run-name: 공통 엔진 검증 · ${{ github.ref_name }}
+on: [push, pull_request]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  engine:
+    name: 엔진 및 회귀 테스트
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: 소스 가져오기
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Node.js 준비
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: 실행 시 외부 패키지 의존 확인
+        run: node --input-type=module -e "import './src/pipeline.ts'"
+      - name: 개발 도구 설치
+        run: npm ci --ignore-scripts
+      - name: 워크플로 문법 검사
+        run: |
+          curl -fsSL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o "$RUNNER_TEMP/actionlint.tgz"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" .github/workflows/ci.yml templates/ai-*.yml
+      - name: 형식과 두 구성의 격리 검사
+        env:
+          TEST_DOCKER: '1'
+        run: npm run check
