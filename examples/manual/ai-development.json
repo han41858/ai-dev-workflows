@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "repository": "example/manual",
+  "base": "dev",
+  "developer": "claude",
+  "allow": ["src/", "test/"],
+  "protect": ["src/internal/"],
+  "image": "node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8",
+  "format": {
+    "name": "format",
+    "command": "node format.mjs \"$@\"",
+    "timeoutSeconds": 30
+  },
+  "checks": [
+    {
+      "name": "syntax",
+      "command": "node --check src/sum.mjs",
+      "timeoutSeconds": 30
+    },
+    {
+      "name": "test",
+      "command": "node --test test/sum.test.mjs",
+      "timeoutSeconds": 60
+    }
+  ],
+  "ci": {
+    "workflow": "validate.yml",
+    "jobs": ["단위 테스트"]
+  },
+  "merge": "manual",
+  "sequential": false,
+  "limits": {
+    "turns": 12,
+    "reviewTurns": 10,
+    "outputTokens": 8192,
+    "inputBytes": 350000,
+    "edits": 40,
+    "idleTimeout": 90000,
+    "requestTimeout": 300000,
+    "requests": 55,
+    "repairs": 4,
+    "stageRepairs": 2,
+    "refreshes": 2,
+    "attempts": 10,
+    "minutes": 65
+  }
+}

@@ -1,0 +1,79 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { parse } from 'yaml';
+import { install, check, latest } from '../scripts/installation.ts';
+import { readConfig } from './fixtures.mjs';
+const previous = 'a'.repeat(40),
+  fixed = 'b'.repeat(40);
+function target(t, name) {
+  const root = mkdtempSync(join(tmpdir(), 'consumer-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = join(root, '.github/workflows');
+  mkdirSync(dir, { recursive: true });
+  const raw = readConfig(name);
+  const { ci } = JSON.parse(raw);
+  writeFileSync(join(root, '.github/ai-development.json'), raw);
+  writeFileSync(join(dir, ci.workflow), readFileSync('examples/' + name + '/' + ci.workflow));
+  return { root, dir };
+}
+for (const name of ['automatic', 'manual']) {
+  test(name + ' · 버전 확인, 전체 호출부 일괄 교체, 재적용과 복귀', async (t) => {
+    const { root, dir } = target(t, name);
+    const snapshot = () =>
+      readdirSync(dir)
+        .sort()
+        .map((p) => readFileSync(join(dir, p), 'utf8'));
+    assert.equal(install(root, previous, true), 4);
+    const baseline = snapshot();
+    const before = check(root);
+    const newPin = await latest(async (url) =>
+      url.endsWith('/latest')
+        ? Response.json({ tag_name: 'v1.0.1' })
+        : Response.json({ sha: fixed }),
+    );
+    assert.notEqual(before.pin, newPin);
+    assert.equal(install(root, newPin, true), 3);
+    assert.equal(check(root).pin, fixed);
+    assert.deepEqual(
+      snapshot(),
+      baseline.map((s) => s.replaceAll(previous, fixed)),
+    );
+    assert.equal(install(root, newPin, true), 0);
+    assert.equal(install(root, previous), 3);
+    assert.deepEqual(snapshot(), baseline);
+    const bot = parse(readFileSync(join(root, '.github/dependabot.yml'), 'utf8'));
+    assert.deepEqual(bot.updates[0].groups['ai-dev-workflows'].patterns, [
+      'han41858/ai-dev-workflows',
+    ]);
+  });
+}
+test('버전 혼용, 의도하지 않은 권한·입력·표시 이름 변경, 시간 초과와 설정 충돌을 거부한다', (t) => {
+  const { root, dir } = target(t, 'manual');
+  install(root, previous);
+  const p = join(dir, 'ai-development.yml'),
+    raw = readFileSync(p, 'utf8');
+  const doc = parse(raw);
+  assert.match(doc['run-name'], /#.*inputs.issue/);
+  assert.equal(doc.on.workflow_dispatch.inputs.issue.type, 'number');
+  assert.equal(doc.on.workflow_dispatch.inputs.resume.type, 'boolean');
+  assert.equal(doc.jobs.develop.environment, 'ai-development');
+  assert.ok(doc.jobs.complete.concurrency.group.includes('default_branch'));
+  for (const [from, to, code] of [
+    [previous, fixed, 'version'],
+    ['type: number', 'type: string', 'caller'],
+    ['contents: read', 'contents: write', 'caller'],
+    ['90', '10', 'caller'],
+    ['issues:', 'pull_request_target:', 'caller'],
+  ]) {
+    writeFileSync(p, raw.replace(from, to));
+    assert.throws(() => check(root), { code });
+  }
+  assert.throws(() => install(root, fixed), { code: 'conflict' });
+  writeFileSync(p, raw);
+  const ci = join(dir, 'validate.yml');
+  writeFileSync(ci, readFileSync(ci, 'utf8').replace('단위 테스트', '새 이름'));
+  assert.throws(() => check(root), { code: 'ci_name' });
+});

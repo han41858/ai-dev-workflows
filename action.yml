@@ -1,0 +1,31 @@
+name: AI 개발 워크플로
+description: 승인된 이슈의 개발·교차 리뷰·완료 또는 후속 처리 대조
+inputs:
+  stage:
+    description: check, develop, complete 또는 reconcile
+    required: true
+outputs:
+  ready:
+    description: 완료 단계 확인 대상
+    value: ${{ steps.execute.outputs.ready }}
+runs:
+  using: composite
+  steps:
+    - name: Node.js 준비
+      uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+      with:
+        node-version: '24'
+        package-manager-cache: false
+    - name: 승인과 실행 단계 확인
+      id: execute
+      shell: bash
+      env:
+        AI_STAGE: ${{ inputs.stage }}
+      run: |
+        if [[ "$AI_STAGE" == check ]]; then
+          cd "$GITHUB_ACTION_PATH"
+          npm ci --ignore-scripts --no-audit --no-fund
+          node scripts/check.ts "$GITHUB_WORKSPACE"
+        else
+          node "$GITHUB_ACTION_PATH/src/cli.ts"
+        fi

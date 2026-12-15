@@ -1,0 +1,376 @@
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { allowed, Halt, isSha, requireThat, safePath, type Policy, type Stage } from './policy.ts';
+
+export type Edit = { path: string; before: string | null; after: string | null };
+export type Changes = Map<string, string | null>;
+const files = (d: string) =>
+  fs
+    .readdirSync(d, { recursive: true, withFileTypes: true })
+    .filter((x) => !x.isDirectory())
+    .map((x) => {
+      requireThat(x.isFile(), 'unsafe_file', '일반 파일만 검사할 수 있습니다.');
+      return join(x.parentPath, x.name).slice(d.length + 1);
+    });
+const read = (d: string, p: string) =>
+  new TextDecoder('utf8', { fatal: true, ignoreBOM: true }).decode(fs.readFileSync(join(d, p)));
+export function edit(d: string, edits: Edit[], c: Policy): Changes {
+  const result: Changes = new Map(),
+    errors: string[] = [];
+  requireThat(
+    edits.length > 0 && edits.length <= c.limits.edits,
+    'edit_count',
+    '편집 개수를 확인하세요.',
+  );
+  const blocked = new Set<string>();
+  for (const [i, { path: p, before, after }] of edits.entries()) {
+    requireThat(allowed(p, c), 'protected_path', '허용 범위 밖의 경로입니다.');
+    if (blocked.has(p)) continue;
+    const path = join(d, p);
+    let current;
+    try {
+      for (let a = path; a !== d; a = dirname(a)) {
+        const attr = fs.lstatSync(a, { throwIfNoEntry: false });
+        requireThat(
+          !attr || (!attr.isSymbolicLink() && (a === path ? attr.isFile() : attr.isDirectory())),
+          'unsafe_file',
+          '경로 형식을 확인하세요.',
+        );
+      }
+      current = result.has(p) ? result.get(p) : fs.existsSync(path) ? read(d, p) : null;
+    } catch {
+      throw new Halt('unsafe_file', 'UTF-8 일반 파일과 안전한 경로만 편집할 수 있습니다.');
+    }
+    requireThat(
+      !after?.includes('\0') && !current?.includes('\0'),
+      'binary',
+      '바이너리 편집은 지원하지 않습니다.',
+    );
+    if (before === null && current === null && after !== null) result.set(p, after);
+    else if (
+      before &&
+      current != null &&
+      current.indexOf(before) >= 0 &&
+      current.indexOf(before) === current.lastIndexOf(before) &&
+      (after !== null || before === current)
+    )
+      result.set(p, after === null ? null : current.replace(before, () => after));
+    else {
+      blocked.add(p);
+      errors.push(p + ' 편집 ' + (i + 1) + ' 원문 누락·중복 또는 부분 삭제');
+    }
+  }
+  if (errors.length) throw new Halt('anchor', errors.join('\n'));
+  return result;
+}
+
+function apply(dir: string, changes: Changes) {
+  for (const [path, value] of changes) {
+    const full = join(dir, path);
+    if (value === null) fs.rmSync(full, { force: true });
+    else {
+      fs.mkdirSync(dirname(full), { recursive: true });
+      fs.writeFileSync(full, value);
+    }
+  }
+}
+function segment(s: string, n: number) {
+  const lines = s.split('\n'),
+    offset = n < 0 ? Math.max(0, lines.length + n) : Math.max(0, n - 1);
+  return lines
+    .slice(offset, offset + 150)
+    .map((x, i) => String(i + offset + 1) + ' ' + x)
+    .join('\n')
+    .slice(0, 24000);
+}
+export function explorer(dir: string, policy: Policy, diff: string) {
+  const paths = files(dir)
+    .filter((p) => allowed(p, policy) || p === 'AGENTS.md')
+    .sort();
+  return (
+    name: string,
+    { path, line, query, offset }: { path: string; line: number; query: string; offset: number },
+  ) => {
+    if (name === 'read_diff') return segment(diff, line);
+    if (name === 'read_file')
+      return paths.includes(path) ? segment(read(dir, path), line) : '조회할 수 없습니다.';
+    const hits: string[] = [];
+    for (const p of paths) {
+      if (name === 'list_files') {
+        if (p.toLowerCase().includes(query.toLowerCase())) hits.push(p);
+      } else {
+        try {
+          const source = read(dir, p);
+          if (source.includes('\0')) continue;
+          for (const [i, row] of source.split('\n').entries()) {
+            if (row.includes(query)) hits.push(p + ':' + (i + 1) + ' ' + row.slice(0, 300));
+            if (hits.length >= offset + 80) break;
+          }
+        } catch {
+          continue;
+        }
+      }
+      if (hits.length >= offset + 80) break;
+    }
+    return hits
+      .slice(offset, offset + 80)
+      .join('\n')
+      .slice(0, 24000);
+  };
+}
+
+// Only the private staging copy is writable. No host environment variables are forwarded.
+export function docker(dir: string, image: string, step: Stage, changed: string[], format = false) {
+  const name = 'ai-check-' + crypto.randomUUID();
+  const start = Date.now();
+  try {
+    const output = execFileSync(
+      'docker',
+      [
+        'run',
+        '--rm',
+        '--name',
+        name,
+        '--network',
+        'none',
+        '--read-only',
+        '--cap-drop=ALL',
+        '--security-opt=no-new-privileges',
+        '--pids-limit',
+        '384',
+        '--cpus',
+        '2',
+        '--memory',
+        '3g',
+        '--user',
+        String(process.getuid!()) + ':' + String(process.getgid!()),
+        '--tmpfs',
+        '/tmp:rw,nosuid,nodev,size=1g',
+        '-e',
+        'HOME=/tmp',
+        '-e',
+        'CI=true',
+        '--mount',
+        'type=bind,source=' + dir + ',target=/candidate' + (format ? '' : ',readonly'),
+        '--workdir',
+        '/candidate',
+        '--entrypoint',
+        '/bin/sh',
+        image,
+        '-ec',
+        (format ? '' : 'cp -R . /tmp/project && cd /tmp/project\n') + step.command,
+        'ai-validation',
+        ...changed,
+      ],
+      {
+        timeout: step.timeoutSeconds * 1000,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        maxBuffer: 4 * 1024 * 1024,
+      },
+    );
+    return { ok: true, ms: Date.now() - start, diagnosis: '', bytes: output.length };
+  } catch (error) {
+    const fail = error as { status?: number; stderr?: Buffer; stdout?: Buffer; signal?: string };
+    if (!fail.status)
+      try {
+        execFileSync('docker', ['rm', '-f', name], { stdio: 'ignore', timeout: 10000 });
+      } catch {}
+    if (!fail.status || [125, 126, 127].includes(fail.status))
+      throw new Halt(
+        'validation_unavailable',
+        step.name + ' 검사 환경 또는 제한 시간을 확인하세요.',
+      );
+    const lines = String(fail.stdout) + '\n' + String(fail.stderr);
+    // Never publish raw runner output. Only include changed paths and known diagnostic codes.
+    const codes = [...new Set(lines.match(/\b(?:TS\d{4,5}|E\d{4}|ERR_[A-Z_]{2,50})\b/g) ?? [])];
+    const locations = changed.filter((p) => lines.includes(p)).slice(0, 6);
+    return {
+      ok: false,
+      ms: Date.now() - start,
+      diagnosis: [
+        step.name,
+        fail.status ? 'exit ' + fail.status : 'timeout/runner',
+        ...locations,
+        ...codes.slice(0, 6),
+      ].join(' '),
+    };
+  }
+}
+function fingerprint(path: string) {
+  const a = fs.lstatSync(path);
+  return createHash('sha256').update(fs.readFileSync(path)).update(String(a.mode)).digest('hex');
+}
+export type Runner = typeof docker;
+export function validate(
+  dir: string,
+  changes: Changes,
+  c: Policy,
+  runner: Runner = docker,
+  baseDir = dir,
+) {
+  const candidate = fs.mkdtempSync(join(tmpdir(), 'ai-candidate-'));
+  try {
+    fs.cpSync(dir, candidate, { recursive: true });
+    apply(candidate, changes);
+    const changed = [...changes].filter(([, v]) => v !== null).map(([p]) => p);
+    const fingerprints = new Map(files(candidate).map((p) => [p, fingerprint(join(candidate, p))]));
+    if (changed.length) {
+      const check = runner(candidate, c.image, c.format, changed, true);
+      if (!check.ok) throw new Halt('check_' + c.format.name, check.diagnosis);
+    }
+    const paths = files(candidate);
+    requireThat(
+      paths.length === fingerprints.size &&
+        paths.every(
+          (p) =>
+            fingerprints.has(p) &&
+            (changed.includes(p) || fingerprint(join(candidate, p)) === fingerprints.get(p)),
+        ),
+      'format_scope',
+      '포맷 결과가 변경 범위를 벗어났습니다.',
+    );
+    const final = new Map(changes);
+    for (const p of changed) {
+      const data = read(candidate, p);
+      requireThat(!data.includes('\0'), 'format_scope', '포맷 결과가 일반 텍스트가 아닙니다.');
+      final.set(p, data);
+    }
+    for (const check of c.checks) {
+      const result = runner(candidate, c.image, check, changed);
+      if (result.ok) continue;
+      const baseline = runner(baseDir, c.image, check, changed);
+      if (!baseline.ok)
+        throw new Halt('baseline_failed', check.name + ' 기준 검사도 실패했습니다.');
+      throw new Halt('check_' + check.name, result.diagnosis);
+    }
+    return final;
+  } finally {
+    fs.rmSync(candidate, { recursive: true, force: true });
+  }
+}
+
+export class Snapshot {
+  root = fs.mkdtempSync(join(tmpdir(), 'ai-source-'));
+  dir = join(this.root, 'files');
+  gitDir = join(this.root, 'repo.git');
+  remote: string;
+  auth: string;
+  constructor(remote: string, token: string) {
+    this.remote = remote;
+    this.auth = token
+      ? 'AUTHORIZATION: basic ' + Buffer.from('x-access-token:' + token).toString('base64')
+      : '';
+    fs.mkdirSync(this.dir);
+    execFileSync('git', ['init', '--quiet', '--bare', this.gitDir]);
+  }
+  git(args: string[], input?: string, network = false) {
+    try {
+      return execFileSync('git', ['--git-dir=' + this.gitDir, '--work-tree=' + this.dir, ...args], {
+        cwd: this.dir,
+        encoding: 'utf8',
+        input,
+        timeout: 120000,
+        maxBuffer: 80 * 1024 * 1024,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: {
+          PATH: process.env.PATH,
+          LANG: 'C.UTF-8',
+          GIT_CONFIG_NOSYSTEM: '1',
+          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_AUTHOR_NAME: 'AI development',
+          GIT_AUTHOR_EMAIL: '41898282+github-actions[bot]@users.noreply.github.com',
+          GIT_COMMITTER_NAME: 'AI development',
+          GIT_COMMITTER_EMAIL: '41898282+github-actions[bot]@users.noreply.github.com',
+          GIT_TERMINAL_PROMPT: '0',
+          ...(network && this.auth
+            ? {
+                GIT_CONFIG_COUNT: '1',
+                GIT_CONFIG_KEY_0: 'http.extraHeader',
+                GIT_CONFIG_VALUE_0: this.auth,
+              }
+            : {}),
+        },
+      });
+    } catch {
+      throw new Halt('git_failed', 'Git 작업 결과와 작업 브랜치를 확인하세요.');
+    }
+  }
+  fetch(ref: string) {
+    this.git(['fetch', '--quiet', '--no-tags', this.remote, 'refs/heads/' + ref], undefined, true);
+    return this.git(['rev-parse', 'FETCH_HEAD']).trim();
+  }
+  withBaseline<T>(base: string, fn: (dir: string) => T) {
+    const dir = fs.mkdtempSync(join(this.root, 'baseline-'));
+    const prior = this.git(['write-tree']).trim();
+    try {
+      this.checkTree(base);
+      this.git(['read-tree', base]);
+      this.git(['checkout-index', '--prefix=' + dir + '/', '--all']);
+      return fn(dir);
+    } finally {
+      this.git(['read-tree', prior]);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  checkTree(tree: string) {
+    requireThat(isSha(tree), 'unknown_tree', '소스 기준이 없습니다.');
+    const index = this.git(['ls-tree', '-rz', tree]);
+    for (const entry of index.split('\0').filter(Boolean)) {
+      const p = entry.slice(entry.indexOf('\t') + 1);
+      requireThat(
+        /^100(?:644|755) blob /.test(entry) && safePath(p),
+        'unsafe_tree',
+        '일반 파일 이외의 트리가 포함됐습니다.',
+      );
+    }
+  }
+  checkout(tree: string) {
+    this.checkTree(tree);
+    fs.rmSync(this.dir, { recursive: true, force: true });
+    fs.mkdirSync(this.dir);
+    this.git(['read-tree', tree]);
+    this.git(['checkout-index', '--all', '--force']);
+  }
+  mergeTree(head: string, base: string) {
+    try {
+      return this.git(['merge-tree', '--write-tree', head, base]).trim();
+    } catch {
+      throw new Halt('base_conflict', '기준 변경 충돌을 확인하세요.');
+    }
+  }
+  tree(changes: Changes) {
+    for (const [p, data] of changes) {
+      if (data === null) this.git(['update-index', '--force-remove', '--', p]);
+      else {
+        const id = this.git(['hash-object', '-w', '--stdin'], data).trim();
+        const mode = this.git(['ls-files', '--stage', '--', p]).startsWith('100755')
+          ? '100755'
+          : '100644';
+        this.git(['update-index', '--add', '--cacheinfo', mode, id, p]);
+      }
+    }
+    return this.git(['write-tree']).trim();
+  }
+  diff(base: string, tree: string) {
+    return this.git(['diff', '--no-ext-diff', '--no-textconv', base, tree, '--']);
+  }
+  commit(tree: string, parents: string[], message: string) {
+    return this.git(['commit-tree', tree, ...parents.flatMap((p) => ['-p', p])], message).trim();
+  }
+  checkPush(branch: string, sha: string) {
+    this.git(
+      ['push', '--dry-run', '--porcelain', this.remote, sha + ':refs/heads/' + branch],
+      undefined,
+      true,
+    );
+  }
+  push(branch: string, head: string) {
+    this.git(['push', '--porcelain', this.remote, head + ':refs/heads/' + branch], undefined, true);
+  }
+  dispose() {
+    fs.rmSync(this.root, { recursive: true, force: true });
+  }
+}

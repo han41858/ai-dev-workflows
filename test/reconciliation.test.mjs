@@ -1,0 +1,234 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { reconcile, resumeReason } from '../src/reconcile.ts';
+import { encode, decode } from '../src/github/journal.ts';
+import { GitHub } from '../src/github/client.ts';
+import { planFor, scope } from '../src/session.ts';
+import { run } from '../src/pipeline.ts';
+import { project, readConfig } from './fixtures.mjs';
+const config = JSON.parse(readConfig('automatic'));
+const key = 'x'.repeat(32),
+  now = Date.now();
+const old = new Date(now - 600000).toISOString();
+const issue = {
+  number: 17,
+  repository_url: 'local',
+  state: 'open',
+  created_at: old,
+  labels: [{ name: 'ai:develop' }],
+};
+const base = 'a'.repeat(40),
+  head = 'b'.repeat(40),
+  merged = 'c'.repeat(40);
+const grant = {
+  id: 1,
+  event: 'labeled',
+  actor: { login: 'writer' },
+  label: { name: 'ai:develop' },
+};
+const state = {
+  repo: config.repository,
+  version: 1,
+  issue: 17,
+  runId: 12,
+  attempt: 1,
+  status: 'developing',
+  updatedAt: old,
+  developer: 'codex',
+  phase: 'development',
+  counts: { requests: 1 },
+  base,
+  head,
+  policy: 'p',
+  scope: scope(issue),
+};
+const comment = (s) => ({ user: { login: 'github-actions[bot]' }, id: 32, body: encode(s, key) });
+const repo = { full_name: config.repository };
+const ready = {
+  number: 18,
+  head: { sha: head, ref: 'ai/issue-17', repo },
+  base: { sha: base, ref: config.base, repo },
+  state: 'open',
+  merged: false,
+  body: '<!-- ai-dev-workflows ' + config.repository + ' issue 17 -->',
+};
+const completed = { ...ready, state: 'closed', merged: true, merge_commit_sha: merged };
+function mock(s, conclusion, pr = ready) {
+  const history = conclusion
+    ? [
+        {
+          status: 'completed',
+          event: 'issues',
+          head_branch: config.base,
+          created_at: old,
+          display_title: 'AI 자동 개발 · 이슈 #17',
+          conclusion,
+        },
+      ]
+    : [];
+  const posted = [];
+  const api = {
+    repo: config.repository,
+    writer: async () => true,
+    ci: async () => 'pass',
+    async list(path) {
+      if (path.includes('/runs?')) return history;
+      if (path.includes('state=open')) return [issue];
+      if (path.includes('state=closed')) return [];
+      if (path.endsWith('/comments')) return s ? [comment(s)] : [];
+      if (path.endsWith('/events')) return [grant];
+      throw Error(path);
+    },
+    async call(path, method, body) {
+      if (path === '/pulls/18') return pr;
+      assert.equal(path, '/actions/workflows/ai-development.yml/dispatches');
+      assert.equal(method, 'POST');
+      posted.push(body);
+      history.unshift({
+        status: 'queued',
+        head_branch: config.base,
+        display_title: '다른 제목 · 이슈 #17',
+      });
+    },
+  };
+  return { posted, history, scan: () => reconcile(api, config, key, now) };
+}
+for (const [s, conclusion, reason] of [
+  [undefined, undefined, 'missing_run'],
+  [undefined, 'startup_failure', 'startup_failure'],
+  [state, 'cancelled', 'interrupted'],
+  [{ ...state, status: 'waiting_merge', pullNumber: 18 }, 'failure', 'queue'],
+]) {
+  test('독립 대조 · ' + reason + ' 재개를 실행 중에는 중복 요청하지 않는다', async () => {
+    const { scan, posted } = mock(s, conclusion);
+    assert.equal((await scan())[0].reason, reason);
+    assert.deepEqual(await scan(), []);
+    assert.deepEqual(posted, [{ ref: config.base, inputs: { issue: 17, resume: false } }]);
+  });
+}
+test('수동 머지 완료만 종료 처리로 넘기고 잘못된 대상과 오래된 HEAD, 중단은 건너뛴다', async () => {
+  const manual = { ...state, status: 'waiting_merge', reasonCode: 'manual_merge', pullNumber: 18 };
+  for (const pr of [
+    ready,
+    { ...ready, state: 'closed' },
+    { ...completed, base: { ...completed.base, ref: 'other' } },
+    { ...completed, head: { ...ready.head, sha: base } },
+  ]) {
+    assert.deepEqual(await mock(manual, 'success', pr).scan(), []);
+  }
+  assert.equal((await mock(manual, 'success', completed).scan())[0].reason, 'completion');
+  assert.equal(
+    resumeReason(
+      { ...manual, status: 'needs_human', pending: { kind: 'merge', sha: head } },
+      [],
+      completed,
+    ),
+    undefined,
+  );
+  for (const status of ['stopped', 'failed', 'ci_failed', 'completed', 'needs_human']) {
+    assert.deepEqual(await mock({ ...state, status }, 'success').scan(), []);
+  }
+});
+test('서명된 댓글은 표시 문구에서 독립적이고 다른 이슈, 키, 이전 형식과 변조는 거부한다', () => {
+  const body = encode(state, key);
+  assert.deepEqual(decode(body.replace('개발 및 검증 중', '새 표시'), state.repo, 17, key), state);
+  const blob = body.split('-ai-state:')[1].split(' -->')[0];
+  const data = JSON.parse(Buffer.from(blob, 'base64'));
+  assert.equal(data.common.version, 1);
+  assert.equal(Object.hasOwn(data.common, 'model'), false);
+  data.engine.counts = {};
+  for (const args of [
+    [body, state.repo, 16, key],
+    [body, state.repo, 17, key + 'x'],
+    [body.replace(blob, Buffer.from(JSON.stringify(data)).toString('base64')), state.repo, 17, key],
+    [body.replace(blob, 'e30='), state.repo, 17, key],
+  ]) {
+    assert.throws(() => decode(...args), { code: 'state_incompatible' });
+  }
+});
+test('선행 이슈는 완료, 동일 HEAD 리뷰, 실머지, CI를 모두 확인하고 순환은 차단한다', async () => {
+  const next = { ...state, issue: 19 };
+  const prev = {
+    ...state,
+    status: 'completed',
+    mergedSha: merged,
+    pullNumber: 18,
+    validated: base + ':' + head,
+    reviewed: base + ':' + head,
+  };
+  const api = {
+    repo: state.repo,
+    ci: async () => 'pass',
+    call: async (path) =>
+      path.endsWith('/parent')
+        ? null
+        : path === '/issues/17'
+          ? { ...issue, state: 'closed', state_reason: 'completed' }
+          : completed,
+    list: async (path) =>
+      path.endsWith('/comments')
+        ? [comment(prev)]
+        : path === '/issues/19/dependencies/blocked_by'
+          ? [issue]
+          : [],
+  };
+  const attempt = () => planFor(api, config, key, next, { ...issue, number: 19 });
+  assert.equal((await attempt()).ready, true);
+  api.ci = async () => 'failed';
+  assert.equal((await attempt()).ready, false);
+  api.ci = async () => 'pass';
+  prev.reviewed = base + ':' + base;
+  assert.equal((await attempt()).ready, false);
+  const oldList = api.list;
+  api.list = (path) =>
+    path === '/issues/17/dependencies/blocked_by' ? [{ ...issue, number: 19 }] : oldList(path);
+  await assert.rejects(attempt(), { code: 'dependency_cycle' });
+});
+test('종료 요청이 반영되지 않으면 기존 PR과 머지를 유지하고 이슈 종료만 재개한다', async (t) => {
+  const { rt, hooks, local } = project(t, 'automatic');
+  hooks.runner = () => ({ ok: true });
+  await run(rt, 'develop', hooks);
+  const call = rt.repo.call;
+  rt.repo.call = async (p, method, ...args) => {
+    if (p === '/issues/7' && method === 'PATCH') throw Error('offline');
+    return call(p, method, ...args);
+  };
+  const interrupted = await run(rt, 'complete', hooks);
+  assert.equal(interrupted.status, 'merged');
+  assert.equal(interrupted.pending.kind, 'close');
+  rt.repo.call = call;
+  assert.equal((await run(rt, 'develop', hooks)).status, 'completed');
+  assert.deepEqual(
+    [local.prCount, local.mergeCount, local.closeCount, local.modelCalls],
+    [1, 1, 1, 2],
+  );
+});
+test('같은 PR·저장소·HEAD의 최신 CI 시도와 모든 필수 Job 결과만 인정한다', async () => {
+  const api = new GitHub(config.repository, 'mock');
+  const candidate = {
+    id: 1,
+    run_attempt: 1,
+    head_sha: head,
+    head_repository: repo,
+    event: 'pull_request',
+    path: '.github/workflows/' + config.ci.workflow,
+    pull_requests: [{ number: 18, head: { sha: head } }],
+    status: 'completed',
+    conclusion: 'success',
+  };
+  const jobs = [{ head_sha: head, run_attempt: 1, name: config.ci.jobs[0], conclusion: 'success' }];
+  const runs = [candidate];
+  api.list = async (path) => (path.endsWith('/jobs') ? jobs : runs);
+  const check = () => api.ci(config, head, 18);
+  assert.equal(await check(), 'pass');
+  runs.push({ ...candidate, id: 2, head_sha: base, conclusion: 'failure' });
+  assert.equal(await check(), 'pass');
+  candidate.run_attempt = 2;
+  assert.equal(await check(), 'unknown');
+  jobs[0].run_attempt = 2;
+  jobs[0].conclusion = 'skipped';
+  assert.equal(await check(), 'failed');
+  runs.push({ ...candidate, id: 3, status: 'queued' });
+  assert.equal(await check(), 'waiting');
+  assert.equal(await api.ci(config, head, 29), 'unknown');
+});

@@ -1,0 +1,193 @@
+import { Halt, requireThat, type Policy, type Ci } from '../policy.ts';
+
+export type Json = Record<string, any>;
+export class GitHub {
+  repo: string;
+  token: string;
+  fetcher: typeof fetch;
+  constructor(repo: string, token: string, fetcher: typeof fetch = fetch) {
+    requireThat(!!token && /^[\w.-]+\/[\w.-]+$/.test(repo), 'auth', '저장소와 토큰을 확인하세요.');
+    this.repo = repo;
+    this.token = token;
+    this.fetcher = fetcher;
+  }
+  async call(path: string, method = 'GET', body?: unknown, optional = false): Promise<any> {
+    const endpoint = 'https://api.github.com/repos/' + this.repo + path;
+    const response = await this.fetcher(endpoint, {
+      method,
+      headers: {
+        authorization: 'Bearer ' + this.token,
+        accept: 'application/vnd.github+json',
+        'content-type': 'application/json',
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      redirect: 'error',
+      signal: AbortSignal.timeout(30000),
+    });
+    if (optional && response.status === 404) return null;
+    if (!response.ok) {
+      const rate =
+        response.status === 429 ||
+        (response.status === 403 &&
+          (response.headers.get('x-ratelimit-remaining') === '0' ||
+            response.headers.has('retry-after')));
+      throw new Halt(
+        rate ? 'github_rate_limit' : 'github_' + response.status,
+        'GitHub ' + method + ' HTTP ' + response.status + (rate ? ' · API 한도' : ''),
+      );
+    }
+    return response.status === 204 ? null : response.json();
+  }
+  async list(path: string, key?: string): Promise<Json[]> {
+    const all: Json[] = [];
+    for (let page = 1; ; page++) {
+      requireThat(
+        page === 1 || all.at(-1)?.id !== undefined,
+        'pagination',
+        'GitHub 목록의 페이지를 확인할 수 없습니다.',
+      );
+      const x = await this.call(
+        path + (path.includes('?') ? '&' : '?') + 'per_page=100&page=' + page,
+      );
+      const rows = key ? x[key] : x;
+      requireThat(Array.isArray(rows), 'api_contract', 'GitHub 목록을 확인할 수 없습니다.');
+      if (page > 1 && rows.length)
+        requireThat(
+          rows[0].id !== all.at(-100)?.id,
+          'pagination',
+          'GitHub 목록 페이지가 반복됩니다.',
+        );
+      all.push(...rows);
+      if (rows.length < 100) return all;
+    }
+  }
+  async writer(login: string) {
+    const result = await this.call('/collaborators/' + encodeURIComponent(login) + '/permission');
+    return ['admin', 'write', 'maintain'].includes(result?.permission);
+  }
+  async access(base: string, write = false) {
+    const repo = await this.call('');
+    requireThat(
+      repo.full_name === this.repo &&
+        repo.default_branch === base &&
+        (!write || repo.permissions?.push === true),
+      'target_access',
+      '대상 저장소·기본 브랜치·쓰기 권한을 확인하세요.',
+    );
+    const b = await this.call('/branches/' + encodeURIComponent(base));
+    requireThat(b.protected === true, 'unprotected_base', '보호된 기준 브랜치가 필요합니다.');
+    return b.commit.sha as string;
+  }
+  async head(branch: string): Promise<string | null> {
+    return (
+      (await this.call('/git/ref/heads/' + branch, 'GET', undefined, true))?.object?.sha ?? null
+    );
+  }
+  async ci(policy: Policy, head: string, pr: number): Promise<Ci> {
+    const url =
+      '/actions/workflows/' + policy.ci.workflow + '/runs?event=pull_request&head_sha=' + head;
+    const runs = await this.list(url, 'workflow_runs');
+    const run = runs
+      .filter(
+        (r) =>
+          r.head_sha === head &&
+          r.head_repository?.full_name === this.repo &&
+          r.event === 'pull_request' &&
+          r.path === '.github/workflows/' + policy.ci.workflow &&
+          r.pull_requests?.some((p: Json) => p.number === pr && p.head?.sha === head),
+      )
+      .sort((a, b) => b.id - a.id)[0];
+    if (!run) return 'unknown';
+    if (run.status !== 'completed') return 'waiting';
+    if (run.conclusion === 'cancelled') return 'cancelled';
+    if (run.conclusion !== 'success') return 'failed';
+    const jobs = await this.list(
+      '/actions/runs/' + run.id + '/attempts/' + run.run_attempt + '/jobs',
+      'jobs',
+    );
+    for (const name of policy.ci.jobs) {
+      const matches = jobs.filter(
+        (j) => j.name === name && j.head_sha === head && j.run_attempt === run.run_attempt,
+      );
+      if (matches.length !== 1) return 'unknown';
+      if (matches[0].conclusion !== 'success') return 'failed';
+    }
+    return 'pass';
+  }
+  async lastEdit(node: string): Promise<string | null> {
+    const response = await this.fetcher('https://api.github.com/graphql', {
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(30000),
+      headers: { authorization: 'Bearer ' + this.token, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        query: 'query($id:ID!){node(id:$id){... on Issue{lastEditedAt}}}',
+        variables: { id: node },
+      }),
+    });
+    const data = (await response.json()) as Json;
+    const edit = data.data?.node?.lastEditedAt;
+    requireThat(
+      response.ok && !data.errors && (edit === null || Number.isFinite(Date.parse(edit))),
+      'issue_history',
+      '이슈 변경 시점을 확인하세요.',
+    );
+    return edit;
+  }
+  async ready(node: string) {
+    const response = await this.fetcher('https://api.github.com/graphql', {
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(30000),
+      headers: { authorization: 'Bearer ' + this.token, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        query:
+          'mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{id}}}',
+        variables: { id: node },
+      }),
+    });
+    const data = (await response.json()) as Json;
+    requireThat(
+      response.ok &&
+        !data.errors &&
+        data.data?.markPullRequestReadyForReview?.pullRequest?.id === node,
+      'ready_unconfirmed',
+      'PR 준비 상태를 확인하세요.',
+    );
+  }
+}
+export function has(issue: Json, name: string) {
+  return issue.labels.some((l: Json) => l.name === name);
+}
+export async function approval(api: GitHub, issue: Json, label: string) {
+  if (!has(issue, label)) return;
+  const events = await api.list('/issues/' + issue.number + '/events');
+  const index = events.findLastIndex(
+    (v) => v.label?.name === label && ['labeled', 'unlabeled'].includes(v.event),
+  );
+  const change = events[index];
+  if (
+    change?.event !== 'labeled' ||
+    !change.actor?.login ||
+    !(await api.writer(change.actor.login))
+  )
+    return;
+  // A stop may have been applied and removed while no runner was active.
+  const later = events.slice(index + 1);
+  const stop = later.findLast((e) => e.label?.name === 'ai:stop' && e.event === 'labeled');
+  return {
+    id: change.id,
+    created_at: change.created_at,
+    stopId: stop?.id,
+    manualHold: later.some((e) => e.label?.name === 'ai:manual-merge'),
+  };
+}
+export function matchesPull(pr: Json, repo: string, branch: string, base: string, head: string) {
+  return (
+    pr.head?.repo?.full_name === repo &&
+    pr.head?.ref === branch &&
+    pr.head?.sha === head &&
+    pr.base?.repo?.full_name === repo &&
+    pr.base?.ref === base
+  );
+}

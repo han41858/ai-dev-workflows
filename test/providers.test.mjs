@@ -1,0 +1,157 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createModels } from '../src/model/models.mjs';
+import { readConfig } from './fixtures.mjs';
+import { hash } from '../src/policy.ts';
+const pass = { status: 'pass', findings: [], summary: '확인 완료' };
+const codex = (v) =>
+  Response.json({
+    status: 'completed',
+    output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(v) }] }],
+  });
+const claude = (v) =>
+  Response.json({ stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(v) }] });
+const stream = (events) =>
+  new Response(events.map((e) => 'data: ' + JSON.stringify(e) + '\n\n').join(''), {
+    headers: { 'content-type': 'text/event-stream' },
+  });
+function harness(agent, responses, limits = {}, override = {}) {
+  const bodies = [],
+    rows = [];
+  const m = createModels({
+    keys: { codex: 'test', claude: 'test' },
+    modelNames: { codex: 'openai-test', claude: 'anthropic-test' },
+    limits: {
+      ...JSON.parse(readConfig('manual')).limits,
+      codexEffort: 'medium',
+      reviewTurns: 3,
+      ...limits,
+    },
+    log: () => {},
+    sleep: async () => {},
+    usageTracker: { record: (row) => rows.push(row) },
+    request: async (_url, { body, signal }) => {
+      bodies.push(JSON.parse(body));
+      const next = responses.shift();
+      return typeof next === 'function' ? next(signal) : next;
+    },
+    ...override,
+  });
+  return {
+    bodies,
+    rows,
+    go: () => {
+      m.verify();
+      return m.run({
+        mode: 'review',
+        agent,
+        instructions: '규칙',
+        context: '요청',
+        inspect: () => '확인',
+      });
+    },
+  };
+}
+test('Claude 서명 분할, 도구 JSON 조각과 이전 메시지를 보존하고 최종 턴에는 결과만 받는다', async () => {
+  const delta = (index, delta) => ({ type: 'content_block_delta', index, delta });
+  const start = (index, content_block) => ({ type: 'content_block_start', index, content_block });
+  const events = [
+    { type: 'message_start', message: { model: 'actual-claude', usage: { input_tokens: 20 } } },
+    start(0, { type: 'thinking', thinking: '', signature: '' }),
+    delta(0, { type: 'thinking_delta', thinking: 'fixture' }),
+    ...['part1', 'part2'].map((signature) => delta(0, { type: 'signature_delta', signature })),
+    { type: 'content_block_stop', index: 0 },
+    start(1, { type: 'tool_use', id: 'a', name: 'read_diff', input: {} }),
+    ...['{"line":', '1}'].map((partial_json) =>
+      delta(1, { type: 'input_json_delta', partial_json }),
+    ),
+    { type: 'content_block_stop', index: 1 },
+    { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 7 } },
+    { type: 'message_stop' },
+  ];
+  const { go, bodies, rows } = harness('claude', [stream(events), claude(pass)]);
+  assert.deepEqual(await go(), pass);
+  const [a, b] = bodies;
+  assert.equal(
+    hash(JSON.stringify([a.system, a.tools, ...a.messages])),
+    hash(JSON.stringify([b.system, b.tools, b.messages[0]])),
+  );
+  assert.equal(b.messages[1].content[0].signature, 'part1part2');
+  assert.deepEqual(b.messages[1].content[1].input, { line: 1 });
+  assert.match(a.messages[0].content, /남은 API/);
+  assert.match(b.messages.at(-1).content.at(-1).text, /최종/);
+  assert.equal(b.tool_choice.type, 'none');
+  assert.equal(rows[0].responseModel, 'actual-claude');
+  assert.equal(rows[0].usage.output_tokens, 7);
+});
+test('Codex는 암호화 추론, 도구와 처음 요청을 보존하고 턴별 지시를 갱신한다', async () => {
+  const output = [
+    { type: 'reasoning', encrypted_content: 'fixture' },
+    { type: 'function_call', name: 'read_diff', arguments: '{"line":1}', call_id: 'r' },
+  ];
+  const { go, bodies } = harness('codex', [
+    stream([{ type: 'response.completed', response: { status: 'completed', output } }]),
+    codex(pass),
+  ]);
+  await go();
+  const [a, b] = bodies;
+  assert.deepEqual(b.tools, a.tools);
+  assert.deepEqual(b.input.slice(0, 4), [...a.input.slice(0, -1), ...output]);
+  assert.match(a.input.at(-1).content, /남은 API/);
+  assert.match(b.input.at(-1).content, /최종/);
+  assert.equal(b.tool_choice, 'none');
+});
+test('지적이 비어 있는 변경 요청에서 형식 교정으로 승인할 수 없다', async () => {
+  const { go, bodies } = harness('codex', [
+    codex({ ...pass, status: 'changes_requested' }),
+    codex(pass),
+    codex(pass),
+  ]);
+  await assert.rejects(go(), /보존/);
+  assert.equal(bodies.length, 2);
+  assert.match(bodies[1].input.at(-2).content, /changes_requested/);
+});
+test('결제 오류는 재시도하지 않으며, 일시적 실패와 성공 시도는 따로 집계한다', async () => {
+  const quota = harness('codex', [
+    Response.json({ error: { code: 'insufficient_quota' } }, { status: 429 }),
+  ]);
+  await assert.rejects(quota.go(), { code: 'provider_quota' });
+  assert.equal(quota.rows.length, 1);
+  const retry = harness('codex', [
+    Response.json({ error: { type: 'overloaded_error' } }, { status: 503 }),
+    codex(pass),
+  ]);
+  await retry.go();
+  assert.deepEqual(
+    retry.rows.map((row) => [row.attempt, row.complete]),
+    [
+      [1, false],
+      [2, true],
+    ],
+  );
+  assert.deepEqual(retry.bodies[0], retry.bodies[1]);
+});
+test('입력 초과와 모델 누락은 요청 전 거부, 출력 한도와 끊긴 스트림은 재시도하지 않는다', async () => {
+  const small = harness('claude', [], { inputBytes: 3 });
+  await assert.rejects(small.go(), { code: 'input_limit' });
+  assert.equal(small.bodies.length, 0);
+  assert.throws(() => harness('codex', [], {}, { modelNames: { codex: 'a' } }).go(), {
+    code: 'missing_model',
+  });
+  const output = harness('claude', [Response.json({ stop_reason: 'max_tokens' })]);
+  await assert.rejects(output.go(), { outputLimitReached: true });
+  const lost = harness('claude', [
+    stream([{ type: 'message_start', message: { usage: { input_tokens: 3 } } }]),
+  ]);
+  await assert.rejects(lost.go(), /스트림 종료/);
+  assert.equal(lost.rows.length, 1);
+  assert.equal(lost.rows[0].usage.input_tokens, 3);
+  assert.equal(lost.rows[0].complete, false);
+});
+test('응답 대기 제한은 진행 중인 호출도 중단한다', async () => {
+  const wait = (signal) =>
+    new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+  const slow = harness('claude', [wait], { idleTimeout: 10 });
+  await assert.rejects(slow.go(), /대기 시간 초과/);
+  assert.equal(slow.rows.length, 1);
+});

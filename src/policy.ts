@@ -1,0 +1,259 @@
+import { createHash } from 'node:crypto';
+import { isAbsolute } from 'node:path';
+
+export class Halt extends Error {
+  code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+export function requireThat(ok: unknown, code: string, message: string): asserts ok {
+  if (!ok) throw new Halt(code, message);
+}
+
+export const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+export const isSha = (v: unknown): v is string =>
+  typeof v === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(v);
+export const positive = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) > 0;
+export function safePath(p: string) {
+  return (
+    typeof p === 'string' &&
+    !!p &&
+    !isAbsolute(p) &&
+    !/[\\:\x00-\x1f\x7f]/.test(p) &&
+    p.split('/').every((s) => !!s && s !== '.' && s !== '..' && !/^\.git$/i.test(s))
+  );
+}
+export type Agent = 'claude' | 'codex';
+export const other = (a: Agent): Agent => (a === 'codex' ? 'claude' : 'codex');
+export type Stage = { name: string; command: string; timeoutSeconds: number };
+export interface Policy {
+  version: 1;
+  repository: string;
+  base: string;
+  developer: Agent;
+  allow: string[];
+  protect: string[];
+  image: string;
+  format: Stage;
+  checks: Stage[];
+  ci: { workflow: string; jobs: string[] };
+  merge: 'manual' | 'squash';
+  sequential: boolean;
+  limits: {
+    turns: number;
+    reviewTurns: number;
+    outputTokens: number;
+    inputBytes: number;
+    edits: number;
+    idleTimeout: number;
+    requestTimeout: number;
+    requests: number;
+    repairs: number;
+    stageRepairs: number;
+    refreshes: number;
+    attempts: number;
+    minutes: number;
+  };
+}
+const validList = (xs: unknown, min = 1): xs is string[] =>
+  Array.isArray(xs) &&
+  xs.length >= min &&
+  xs.every((x) => typeof x === 'string' && x.trim().length > 0 && !/[\r\n]/.test(x)) &&
+  new Set(xs).size === xs.length;
+function stage(s: Stage) {
+  return (
+    s &&
+    typeof s.name === 'string' &&
+    /^[a-z][a-z0-9_-]*$/.test(s.name) &&
+    typeof s.command === 'string' &&
+    !!s.command.trim() &&
+    positive(s.timeoutSeconds) &&
+    s.timeoutSeconds <= 3600
+  );
+}
+export function parsePolicy(raw: string): Policy {
+  const c: Policy = JSON.parse(raw);
+  if (c && typeof c === 'object' && !Object.hasOwn(c, 'merge')) c.merge = 'manual';
+  requireThat(
+    c?.version === 1 &&
+      /^[\w.-]+\/[\w.-]+$/.test(c.repository) &&
+      typeof c.base === 'string' &&
+      /^[a-zA-Z0-9][\w./-]*$/.test(c.base) &&
+      safePath(c.base),
+    'target',
+    '저장소와 기준 브랜치를 지정하세요.',
+  );
+  requireThat(
+    ['codex', 'claude'].includes(c.developer) &&
+      ['manual', 'squash'].includes(c.merge) &&
+      typeof c.sequential === 'boolean',
+    'policy',
+    '개발자·머지·순차 처리 설정을 확인하세요.',
+  );
+  requireThat(
+    validList(c.allow) &&
+      validList(c.protect, 0) &&
+      [...c.allow, ...c.protect].every((x) => safePath(x.replace(/\/$/, ''))),
+    'paths',
+    '허용·보호 경로를 확인하세요.',
+  );
+  requireThat(
+    typeof c.image === 'string' &&
+      /^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/.test(c.image) &&
+      stage(c.format) &&
+      Array.isArray(c.checks) &&
+      c.checks.length &&
+      c.checks.every(stage) &&
+      validList([c.format, ...c.checks].map((x) => x.name)),
+    'validation_missing',
+    '고정 이미지, 포맷, 게시 전 필수 검사를 모두 지정하세요.',
+  );
+  requireThat(
+    c.ci &&
+      typeof c.ci.workflow === 'string' &&
+      /^[\w-]+\.ya?ml$/.test(c.ci.workflow) &&
+      validList(c.ci.jobs),
+    'required_ci',
+    '필수 CI 워크플로와 Job을 지정하세요.',
+  );
+  const fields: (keyof Policy['limits'])[] = [
+    'turns',
+    'reviewTurns',
+    'outputTokens',
+    'inputBytes',
+    'edits',
+    'idleTimeout',
+    'requestTimeout',
+    'requests',
+    'repairs',
+    'stageRepairs',
+    'refreshes',
+    'attempts',
+    'minutes',
+  ];
+  requireThat(
+    c.limits &&
+      fields.every((k) => positive(c.limits[k])) &&
+      c.limits.minutes <= 85 &&
+      c.limits.idleTimeout <= c.limits.requestTimeout &&
+      c.limits.requestTimeout <= 2_147_483_647,
+    'budget',
+    '실행 및 복구 한도를 확인하세요.',
+  );
+  return c;
+}
+
+export function allowed(p: string, c: Policy) {
+  const matches = (v: string) => (v.endsWith('/') ? p.startsWith(v) : p === v);
+  return (
+    safePath(p) &&
+    !/(^|\/)(?:\.github|\.git[^/]*|\.env[^/]*|\.ssh|\.aws|\.npmrc|\.netrc|\.yarnrc[^/]*|node_modules|AGENTS\.md|[^/]*\.(?:key|pem|p12|pfx))($|\/)/i.test(
+      p,
+    ) &&
+    c.allow.some(matches) &&
+    !c.protect.some(matches)
+  );
+}
+
+export type Status =
+  | 'queued'
+  | 'waiting_dependency'
+  | 'developing'
+  | 'reviewing'
+  | 'waiting_ci'
+  | 'waiting_merge'
+  | 'recovering_base'
+  | 'needs_human'
+  | 'failed'
+  | 'stopped'
+  | 'merged'
+  | 'completed'
+  | 'ci_failed';
+export type Intent =
+  | { kind: 'push'; sha: string; previous: string | null; base: string }
+  | { kind: 'pr' | 'ready' | 'merge' | 'close'; sha: string };
+export interface State {
+  version: 1;
+  repo: string;
+  issue: number;
+  policy: string;
+  scope: string;
+  approval: number;
+  confirmedStop?: number;
+  runId: number;
+  attempt: number;
+  updatedAt: string;
+  status: Status;
+  phase: string;
+  reasonCode?: string;
+  reason?: string;
+  developer: Agent;
+  model?: string;
+  base?: string;
+  head?: string;
+  validated?: string;
+  reviewed?: string;
+  pullNumber?: number;
+  mergedSha?: string;
+  pending?: Intent;
+  title?: string;
+  summary?: string;
+  counts: Record<string, number>;
+  lastFinding?: string;
+  plan?: string;
+  queueAt?: string;
+}
+export const proof = (base: string, head: string) => base + ':' + head;
+export function charge(s: State, key: string, max: number) {
+  const n = s.counts[key] ?? 0;
+  requireThat(
+    Number.isSafeInteger(n) && n >= 0 && n < max,
+    'budget_exhausted',
+    '누적 한도에 도달했습니다.',
+  );
+  s.counts[key] = n + 1;
+}
+
+export type Ci = 'pass' | 'waiting' | 'failed' | 'cancelled' | 'unknown';
+export interface Evidence {
+  currentHead: string;
+  latestBase: string;
+  ci: Ci;
+  manual: boolean;
+  autoApproved: boolean;
+  stopped: boolean;
+  merged?: string;
+  closed?: string;
+}
+export function decide(s: State, e: Evidence) {
+  if (e.merged) return e.closed === 'completed' ? 'completed' : e.closed ? 'needs_human' : 'close';
+  if (e.stopped || e.closed) return 'stopped';
+  if (['failed', 'needs_human', 'stopped'].includes(s.status)) return 'hold';
+  if (!s.base || !s.head || e.currentHead !== s.head || s.validated !== proof(s.base, s.head))
+    return 'needs_human';
+  if (s.reviewed !== s.validated) return 'review';
+  if (e.ci === 'failed') return 'ci_failed';
+  if (e.ci === 'cancelled') return 'needs_human';
+  if (e.manual || !e.autoApproved) return e.ci === 'pass' ? 'manual' : 'waiting_ci';
+  if (e.latestBase !== s.base) return 'refresh';
+  return e.ci === 'pass' ? 'merge' : 'waiting_ci';
+}
+export function summaryStatus(s: State) {
+  return {
+    queued: '실행 대기',
+    waiting_dependency: '선행 작업 대기',
+    developing: '개발 및 검증 중',
+    reviewing: '독립 리뷰 중',
+    waiting_ci: '필수 CI 대기',
+    waiting_merge: s.reasonCode === 'manual_merge' ? '수동 머지 대기' : '머지 차례 대기',
+    recovering_base: '최신 기준 재검증 중',
+    needs_human: '사람 확인 필요',
+    failed: '실행 오류',
+    stopped: '중단됨',
+    merged: '머지 완료 · 이슈 종료 확인 중',
+    completed: '머지 및 이슈 종료 확인',
+    ci_failed: '필수 CI 실패',
+  }[s.status];
+}
