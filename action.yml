@@ -4,6 +4,9 @@ inputs:
   stage:
     description: check, develop, complete 또는 reconcile
     required: true
+  private-ghcr:
+    description: 작업의 GITHUB_TOKEN으로 비공개 GHCR 검사 이미지 가져오기
+    default: 'false'
 outputs:
   ready:
     description: 완료 단계 확인 대상
@@ -20,6 +23,7 @@ runs:
       id: execute
       shell: bash
       env:
+        AI_PRIVATE_GHCR_TOKEN: ${{ inputs.private-ghcr == 'true' && github.token || '' }}
         AI_STAGE: ${{ inputs.stage }}
       run: |
         if [[ "$AI_STAGE" == check ]]; then
