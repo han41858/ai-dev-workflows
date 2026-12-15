@@ -91,7 +91,11 @@ function mock(s, conclusion, pr = ready) {
       });
     },
   };
-  return { posted, history, scan: () => reconcile(api, config, key, now) };
+  return {
+    posted,
+    history,
+    scan: (summary) => reconcile(api, config, key, now, undefined, summary),
+  };
 }
 for (const [s, conclusion, reason] of [
   [state, 'cancelled', 'interrupted'],
@@ -234,7 +238,7 @@ test('같은 PR·저장소·HEAD의 최신 CI 시도와 모든 필수 Job 결과
   assert.equal(await api.ci(config, head, 29), 'unknown');
 });
 
-test('상위 조율은 개별 승인과 동일한 순서·머지 증빙이 있는 작업만 완료로 집계한다', async () => {
+test('상위 조율은 개별 승인과 동일한 순서·머지 증빙이 있는 작업만 완료로 집계한다', async (t) => {
   const { summarize } = await import('../src/reconcile.ts');
   const { hash } = await import('../src/policy.ts');
   const parent = {
@@ -289,12 +293,23 @@ test('상위 조율은 개별 승인과 동일한 순서·머지 증빙이 있�
   await assert.rejects(planFor(api, config, key, prev, child), { code: 'sequence_changed' });
   await scan();
   assert.match(summary.body, /개발 승인 대기/);
-  const originalList = api.list;
-  api.list = async (path) =>
-    path === '/issues/11/comments' ? [summary, summary] : originalList(path);
-  await assert.rejects(scan(), { code: 'duplicate_summary' });
-  api.list = originalList;
   children.pop();
+  await t.test(
+    'duplicate_summary · 진행 댓글이 둘이면 완료 가능한 상위도 갱신하거나 닫지 않는다',
+    async () => {
+      const originalList = api.list;
+      const previous = summary;
+      api.list = async (path) =>
+        path === '/issues/11/comments' ? [summary, { ...summary, id: 2 }] : originalList(path);
+      try {
+        await assert.rejects(scan(), { code: 'duplicate_summary' });
+        assert.equal(summary, previous);
+        assert.equal(closed, 0);
+      } finally {
+        api.list = originalList;
+      }
+    },
+  );
   parent.labels.push({ name: 'ai:develop:claude' });
   await scan();
   assert.equal(closed, 0);
@@ -311,7 +326,12 @@ test('상위 조율은 개별 승인과 동일한 순서·머지 증빙이 있�
 
 test('실행 기록이 없는 승인과 확인 대기 중인 프리뷰는 자동 요청하지 않는다', async () => {
   for (const prior of [undefined, 'startup_failure', 'success']) {
-    assert.deepEqual(await mock(undefined, prior).scan(), []);
+    const messages = [];
+    const { scan, posted } = mock(undefined, prior);
+    assert.deepEqual(await scan((line) => messages.push(line)), []);
+    assert.equal(messages.length, 1);
+    assert.match(messages[0], /이슈 #17.*개발 라벨.*다시/);
+    assert.deepEqual(posted, []);
   }
   const preview = {
     ...state,

@@ -2,7 +2,7 @@
   "version": 2,
   "repository": "example/manual",
   "base": "dev",
-  "preview": { "environment": "Preview", "host": "project.vercel.app" },
+  "preview": { "environment": "Preview", "host": "preview.example.com" },
   "allow": ["src/", "test/"],
   "protect": ["src/internal/"],
   "image": "node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8",

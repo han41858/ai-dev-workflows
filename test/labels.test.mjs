@@ -83,7 +83,7 @@ test('배포 주소는 현재 커밋과 허용 호스트만 표시한다', async
   const s = await run(rt, 'develop', hooks);
   const list = rt.repo.list;
   let sha = 'f'.repeat(40),
-    url = 'https://project.vercel.app';
+    url = 'https://build-17.preview.example.com';
   rt.repo.list = async (path) =>
     path.startsWith('/deployments?')
       ? [{ id: 3, environment: 'Preview', sha }]
@@ -94,7 +94,7 @@ test('배포 주소는 현재 커밋과 허용 호스트만 표시한다', async
   assert.equal((await complete()).reasonCode, 'building_preview');
   sha = s.head;
   assert.equal((await complete()).preview.url, url + '/');
-  url = 'https://unrelated.vercel.app';
+  url = 'https://other-preview.example.com';
   assert.equal((await complete()).reasonCode, 'preview_host');
   assert.equal(local.mergeCount, 0);
 });

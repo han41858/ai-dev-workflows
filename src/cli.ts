@@ -47,7 +47,7 @@ async function main() {
       'event',
       '독립 대조 이벤트를 확인하세요.',
     );
-    const tasks = await reconcile(repo, config, key, Date.now(), hash(raw));
+    const tasks = await reconcile(repo, config, key, Date.now(), hash(raw), summary);
     summary('후속 처리 대조 완료 · 재확인 요청 ' + tasks.length + '건');
     return;
   }

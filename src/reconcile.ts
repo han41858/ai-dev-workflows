@@ -34,6 +34,7 @@ export async function reconcile(
   key: string,
   now = Date.now(),
   policy?: string,
+  summary?: (line: string) => void,
 ) {
   const workflow = '/actions/workflows/ai-development.yml';
   const since = new Date(now - 24 * 60 * 60 * 1000).toISOString();
@@ -78,9 +79,12 @@ export async function reconcile(
         continue;
       if (!developmentLabel(issue)) continue;
       if (!state) {
-        console.log(
-          '이슈 #' + id + ' · 서명된 상태 없음. 기존 작업을 확인하고 개발 라벨을 다시 부여하세요.',
-        );
+        const message =
+          '이슈 #' +
+          id +
+          ' · 서명된 상태가 없습니다. 기존 작업과 사용량을 확인하고 개발 라벨을 다시 부여하세요.';
+        console.log(message);
+        summary?.('- ' + message);
         continue;
       }
       const pr = state?.pullNumber ? await repo.call('/pulls/' + state.pullNumber) : undefined;

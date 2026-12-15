@@ -69,4 +69,5 @@ node scripts/adopt.ts ../project --check
 
 - **ZIP** — [예제 CI](../examples/automatic/ci.yml)는 테스트 후 같은 저장소의 AI PR HEAD에서 예제 소스를 `preview`라는 Actions artifact로 게시합니다. 실제 앱에서는 설치 파일 경로로 바꾸고 같은 이름의 최신 산출물 하나만 유지합니다. 필요하면 해당 SHA에서 읽기 전용 격리 빌드를 수행합니다.
 - **배포 URL** — [설정 예제](../examples/manual/ai-development.json)의 environment는 GitHub Deployment 환경 이름입니다. 프로젝트의 Vercel 연동 등이 실제 HEAD에 성공 상태와 고유한 HTTPS environment_url을 기록해야 합니다. host에는 가능한 한 좁은 도메인을 지정합니다. 공용 접미사 대신 프로젝트 전용 호스트를 사용하세요. 해당 호스트와 하위 도메인만 허용하며 인증정보·쿼리·프래그먼트가 있는 URL은 거부합니다. PR 댓글만 게시하는 연동은 Deployment 기록을 추가해야 합니다.
+- **호스트 선택** — 예제의 `preview.example.com`을 프로젝트가 관리하는 실제 도메인으로 교체합니다. `build-17.preview.example.com`은 허용되지만 `other-preview.example.com`은 제외됩니다. Vercel 기본 주소 `project-abc.vercel.app`은 `project.vercel.app`의 하위 도메인이 아닙니다. 기본 주소를 쓰려면 Deployment에 기록되는 실제 고정 호스트를 정확히 지정하세요. 배포마다 호스트가 달라지면 전용 도메인 아래에 커밋별 주소를 제공하거나 ZIP을 사용하세요. 접두어 일치는 지원하지 않으며 `vercel.app` 전체를 허용하면 다른 프로젝트 주소도 통과합니다.
 - 프로젝트의 프리뷰는 운영 데이터와 비밀값에 접근하지 않도록 분리합니다. 대상 접근 권한과 결과물 내용을 사람이 확인합니다. 만료되었거나 생성되지 않은 산출물은 프로젝트에서 재생성하고 같은 이슈 번호로 대조합니다.
