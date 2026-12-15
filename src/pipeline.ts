@@ -91,8 +91,8 @@ async function complete(ctx: Session, hooks: Hooks) {
       dev.dispose();
     }
   }
-  const merger = ctx.rt.merge;
-  requireThat(decision === 'merge' && merger, 'merge_blocked', '승인·검증·머지 권한을 확인하세요.');
+  const merger = ctx.pub;
+  requireThat(decision === 'merge', 'merge_blocked', '승인·검증·머지 권한을 확인하세요.');
   // GitHub's merge endpoint accepts only a HEAD precondition. Require the target to enforce up-to-date checks.
   const rules = await repo.list('/rules/branches/' + encodeURIComponent(c.base));
   const strict = rules.some(
@@ -175,7 +175,7 @@ async function advance(ctx: Session, stage: 'develop' | 'complete', hooks: Hooks
       await ctx.save('waiting_merge', 'ci', rt.resume ? 'manual_resume' : 'queued');
     return;
   }
-  requireThat(await ctx.pub.access(c.base, true), 'token', '게시 토큰을 확인하세요.');
+  requireThat(await ctx.pub.access(c.base, true), 'token', 'AI_GITHUB_TOKEN을 확인하세요.');
 
   await ctx.pub.call('/pulls?state=open&per_page=1');
   // A confirmed comment write probes issue permissions before the first paid request.

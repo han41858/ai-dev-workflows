@@ -11,17 +11,16 @@
 
 ## 변수와 자격 증명
 
-| 종류 | 이름                                  | 용도                                                                                                    |
-| ---- | ------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| 변수 | `AI_CODEX_MODEL`, `AI_CLAUDE_MODEL`   | 각각 OpenAI Responses API와 Anthropic Messages API에서 구조화 응답·도구를 지원하는 모델 ID. 기본값 없음 |
-| 비밀 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | 개발·교차 리뷰용 키. 두 키 모두 필요                                                                    |
-| 비밀 | `AI_STATE_KEY`                        | 저장소마다 다른 무작위 상태 서명 키. 32바이트 이상을 생성해 인코딩하여 보관                             |
-| 비밀 | `AI_PUBLISH_TOKEN`                    | 대상 저장소의 Contents·Pull requests 읽기/쓰기. 작업 브랜치 게시, Draft PR 생성과 준비 전환에 사용      |
-| 비밀 | `AI_MERGE_TOKEN`                      | 자동 머지에만 사용. 완료 Job에서만 전달하며 대상 저장소의 Contents 쓰기와 PR 조회가 필요                |
+| 종류 | 이름                                  | 용도                                                                                                                        |
+| ---- | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| 변수 | `AI_CODEX_MODEL`, `AI_CLAUDE_MODEL`   | 각각 OpenAI Responses API와 Anthropic Messages API에서 구조화 응답·도구를 지원하는 모델 ID. 기본값 없음                     |
+| 비밀 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | 개발·교차 리뷰용 키. 두 키 모두 필요                                                                                        |
+| 비밀 | `AI_STATE_KEY`                        | 저장소마다 다른 무작위 상태 서명 키. 32바이트 이상을 생성해 인코딩하여 보관                                                 |
+| 비밀 | `AI_GITHUB_TOKEN`                     | 작업 브랜치 게시, Draft PR 생성·준비 전환과 자동 머지에 사용하는 단일 PAT. 대상 저장소의 Contents와 Pull requests 읽기/쓰기 |
 
-게시에는 PR의 CI를 시작할 수 있는 저장소 한정 자격 증명을 사용합니다. 게시자와 머지 권한자를 분리하고 보호 규칙 우회 권한을 주지 않습니다. GitHub 권한만으로 두 역할을 완전히 구분하기 어려우므로 대상 브랜치의 머지 가능 주체도 제한합니다. 사전 점검은 저장소 권한·보호 상태, PR 조회, 댓글 쓰기와 Git push 사전 확인입니다. 실제 PR 생성 권한이나 조직 정책 통과까지 보장하지 않습니다.
+PR의 CI를 시작할 수 있는 fine-grained PAT를 대상 저장소로 제한하고 보호 규칙 우회 권한을 주지 않습니다. 개발과 완료 Job이 같은 PAT를 받으므로 두 Job 모두 쓰기 권한이 있습니다. 엔진은 완료 단계에서만 승인, 최신 HEAD와 필수 검사를 다시 확인한 뒤 머지를 요청합니다. 기본 브랜치에서 PR과 최신 기준의 필수 검사를 강제합니다. 사전 점검은 저장소 권한·보호 상태, PR 조회, 댓글 쓰기와 Git push 사전 확인입니다. 실제 PR 생성 권한이나 조직 정책 통과까지 보장하지 않습니다.
 
-`GITHUB_TOKEN`은 개발·완료에서 Issues 쓰기와 Contents·Pull requests·Actions·Deployments 읽기, 독립 대조에서 Actions·Issues 쓰기와 Pull requests·Contents 읽기를 사용합니다. 대조 작업은 상위 진행 댓글과 종료를 처리하며 게시·머지·모델 토큰을 받지 않습니다. 호환성 검사는 Contents·Issues 읽기로 설정과 [여섯 라벨](operations.md)을 확인합니다. 관리자가 실제 라벨을 먼저 등록하세요.
+`GITHUB_TOKEN`은 개발·완료에서 Issues 쓰기와 Contents·Pull requests·Actions·Deployments 읽기, 독립 대조에서 Actions·Issues 쓰기와 Pull requests·Contents 읽기를 사용합니다. 대조 작업은 상위 진행 댓글과 종료를 처리하며 `AI_GITHUB_TOKEN`과 모델 API 키를 받지 않습니다. 호환성 검사는 Contents·Issues 읽기로 설정과 [여섯 라벨](operations.md)을 확인합니다. 관리자가 실제 라벨을 먼저 등록하세요.
 
 ## 설정과 설치
 
