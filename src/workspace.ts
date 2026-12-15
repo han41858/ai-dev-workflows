@@ -122,8 +122,37 @@ export function explorer(dir: string, policy: Policy, diff: string) {
   };
 }
 
+function pullPrivateGhcr(image: string, token: string) {
+  try {
+    execFileSync('docker', ['image', 'inspect', image], { stdio: 'ignore', timeout: 10000 });
+    return;
+  } catch {}
+  const config = fs.mkdtempSync(join(tmpdir(), 'ai-ghcr-'));
+  try {
+    const auth = Buffer.from('x-access-token:' + token).toString('base64');
+    fs.writeFileSync(
+      join(config, 'config.json'),
+      JSON.stringify({ auths: { 'ghcr.io': { auth } } }),
+      {
+        mode: 0o600,
+      },
+    );
+    execFileSync('docker', ['--config', config, 'pull', image], {
+      stdio: 'ignore',
+      timeout: 180000,
+    });
+  } catch {
+    throw new Halt('validation_unavailable', 'GHCR 검사 이미지와 읽기 권한을 확인하세요.');
+  } finally {
+    fs.rmSync(config, { recursive: true, force: true });
+  }
+}
+
 // Only the private staging copy is writable. No host environment variables are forwarded.
 export function docker(dir: string, image: string, step: Stage, changed: string[], format = false) {
+  const token = process.env.AI_PRIVATE_GHCR_TOKEN;
+  const privateGhcr = Boolean(token && image.startsWith('ghcr.io/'));
+  if (token && privateGhcr) pullPrivateGhcr(image, token);
   const name = 'ai-check-' + crypto.randomUUID();
   const start = Date.now();
   try {
@@ -131,6 +160,7 @@ export function docker(dir: string, image: string, step: Stage, changed: string[
       'docker',
       [
         'run',
+        ...(privateGhcr ? ['--pull=never'] : []),
         '--rm',
         '--name',
         name,

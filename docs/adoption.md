@@ -22,6 +22,8 @@ PR의 CI를 시작할 수 있는 fine-grained PAT를 대상 저장소로 제한�
 
 `GITHUB_TOKEN`은 개발·완료에서 Issues 쓰기와 Contents·Pull requests·Actions·Deployments 읽기, 독립 대조에서 Actions·Issues 쓰기와 Pull requests·Contents 읽기를 사용합니다. 대조 작업은 상위 진행 댓글과 종료를 처리하며 `AI_GITHUB_TOKEN`과 모델 API 키를 받지 않습니다. 호환성 검사는 Contents·Issues 읽기로 설정과 [여섯 라벨](operations.md)을 확인합니다. 관리자가 실제 라벨을 먼저 등록하세요.
 
+비공개 GHCR 검사 이미지를 사용하려면 개발·완료 작업에 `packages: read`를 추가하고 합성 Action에 `private-ghcr: 'true'`를 지정합니다. GHCR 패키지의 Actions 접근 설정에서 호출 저장소에 읽기 권한을 부여하세요. 이미지는 기존처럼 `ghcr.io/…@sha256:…`로 고정합니다. 공개 이미지 호출은 기존 설정을 사용하며, 이 옵션을 제거하면 이전 pull 방식으로 돌아갑니다.
+
 ## 설정과 설치
 
 [수동 예제](../examples/manual/ai-development.json)를 소비 저장소의 `.github/ai-development.json`으로 복사해 실제 값으로 바꿉니다. 예제의 `format.mjs`, 테스트와 CI는 예제 전용입니다. 운영 저장소는 자신의 명령과 워크플로를 유지합니다.
@@ -31,7 +33,7 @@ PR의 CI를 시작할 수 있는 fine-grained PAT를 대상 저장소로 제한�
 | `version`, `repository`, `base` | 설정 버전 2, 대소문자를 포함한 `owner/repo`, 보호된 기본 브랜치                                                                                       |
 | 개발·머지 정책                  | 개발자와 머지 보류는 이슈 라벨로 결정하며 이전 developer·merge 키는 거부합니다.                                                                       |
 | `allow`, `protect`              | 파일 전체 경로 또는 `/`로 끝나는 디렉터리. 보호 우선. Git 내부·워크플로·키·환경 파일과 루트 지침 등은 추가 차단                                       |
-| `image`                         | 도구와 잠금 파일 기준 의존성이 준비된 공개 이미지의 `@sha256:…` 고정 참조. `/bin/sh`, `cp`와 지정 명령이 필요                                         |
+| `image`                         | 도구와 잠금 파일 기준 의존성이 준비된 이미지의 `@sha256:…` 고정 참조. `/bin/sh`, `cp`와 지정 명령이 필요                                              |
 | `format`, `checks`              | 고유 영문 이름, 명령, 초 단위 제한. 포맷 명령에서 `"$@"`는 삭제를 제외한 변경 파일입니다. 필수 검사 한 개 이상 필요                                   |
 | `ci.workflow`, `ci.jobs`        | `pull_request` CI 파일명과 최신 실행에서 각각 한 번 보고되는 Job 표시 이름. 정적인 이름과 명시적인 `timeout-minutes` 필요                             |
 | `limits`                        | 개발·리뷰별 턴, 요청별 입력 바이트와 출력 토큰, 편집 수, 무응답·요청 제한 밀리초, 누적 요청·보완·단계별 보완·기준 갱신·시도 횟수, Job별 처리 시간(분) |
