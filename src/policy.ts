@@ -29,18 +29,19 @@ export type Agent = 'claude' | 'codex';
 export const other = (a: Agent): Agent => (a === 'codex' ? 'claude' : 'codex');
 export type Stage = { name: string; command: string; timeoutSeconds: number };
 export interface Policy {
-  version: 1;
+  version: 2;
   repository: string;
   base: string;
-  developer: Agent;
+  preview?: { artifact: string } | { environment: string; host: string };
   allow: string[];
   protect: string[];
   image: string;
   format: Stage;
   checks: Stage[];
   ci: { workflow: string; jobs: string[] };
-  merge: 'manual' | 'squash';
+
   sequential: boolean;
+  closeParent?: boolean;
   limits: {
     turns: number;
     reviewTurns: number;
@@ -75,10 +76,10 @@ function stage(s: Stage) {
 }
 export function parsePolicy(raw: string): Policy {
   const c: Policy = JSON.parse(raw);
-  if (c && typeof c === 'object' && !Object.hasOwn(c, 'merge')) c.merge = 'manual';
+
+  requireThat(c?.version === 2, 'policy_version', '설정 v2 전환 절차를 확인하세요.');
   requireThat(
-    c?.version === 1 &&
-      /^[\w.-]+\/[\w.-]+$/.test(c.repository) &&
+    /^[\w.-]+\/[\w.-]+$/.test(c.repository) &&
       typeof c.base === 'string' &&
       /^[a-zA-Z0-9][\w./-]*$/.test(c.base) &&
       safePath(c.base),
@@ -86,12 +87,31 @@ export function parsePolicy(raw: string): Policy {
     '저장소와 기준 브랜치를 지정하세요.',
   );
   requireThat(
-    ['codex', 'claude'].includes(c.developer) &&
-      ['manual', 'squash'].includes(c.merge) &&
-      typeof c.sequential === 'boolean',
+    !Object.hasOwn(c, 'developer') &&
+      !Object.hasOwn(c, 'merge') &&
+      typeof c.sequential === 'boolean' &&
+      (c.closeParent === undefined ||
+        (typeof c.closeParent === 'boolean' && (!c.closeParent || c.sequential))),
     'policy',
     '개발자·머지·순차 처리 설정을 확인하세요.',
   );
+  const p = c.preview;
+  if (p !== undefined)
+    requireThat(
+      p &&
+        typeof p === 'object' &&
+        ('artifact' in p
+          ? Object.keys(p).length === 1 &&
+            typeof p.artifact === 'string' &&
+            /^[a-zA-Z0-9_.-]+$/.test(p.artifact)
+          : Object.keys(p).length === 2 &&
+            typeof p.environment === 'string' &&
+            !!p.environment.trim() &&
+            typeof p.host === 'string' &&
+            /^[a-z0-9-]+(?:[.][a-z0-9-]+)+$/.test(p.host)),
+      'preview_config',
+      '산출물 이름 또는 배포 환경과 호스트를 확인하세요.',
+    );
   requireThat(
     validList(c.allow) &&
       validList(c.protect, 0) &&
@@ -204,6 +224,14 @@ export interface State {
   lastFinding?: string;
   plan?: string;
   queueAt?: string;
+  preview?: {
+    head: string;
+    url?: string;
+    published?: string;
+    identity?: string;
+    confirmed?: number;
+  };
+  parentOrder?: string;
 }
 export const proof = (base: string, head: string) => base + ':' + head;
 export function charge(s: State, key: string, max: number) {
@@ -247,7 +275,12 @@ export function summaryStatus(s: State) {
     developing: '개발 및 검증 중',
     reviewing: '독립 리뷰 중',
     waiting_ci: '필수 CI 대기',
-    waiting_merge: s.reasonCode === 'manual_merge' ? '수동 머지 대기' : '머지 차례 대기',
+    waiting_merge:
+      s.phase === 'preview'
+        ? '프리뷰 대기'
+        : s.reasonCode === 'manual_merge'
+          ? '수동 머지 대기'
+          : '머지 차례 대기',
     recovering_base: '최신 기준 재검증 중',
     needs_human: '사람 확인 필요',
     failed: '실행 오류',

@@ -17,7 +17,7 @@ jobs:
     environment: ai-development
     permissions:
       actions: write
-      issues: read
+      issues: write
       pull-requests: read
       contents: read
     steps:

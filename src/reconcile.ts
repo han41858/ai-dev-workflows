@@ -1,7 +1,14 @@
-import { GitHub, has, matchesPull, approval, type Json } from './github/client.ts';
-import { planFor } from './session.ts';
+import {
+  developmentLabel,
+  GitHub,
+  has,
+  matchesPull,
+  approval,
+  type Json,
+} from './github/client.ts';
+import { planFor, verifiedChild } from './session.ts';
 import { Journal } from './github/journal.ts';
-import { requireThat, type Policy, type State } from './policy.ts';
+import { hash, positive, requireThat, type Policy, type State } from './policy.ts';
 
 export function resumeReason(state: State | undefined, runs: Json[], pr?: Json) {
   if (runs.some((r) => r.status !== 'completed')) return;
@@ -24,20 +31,42 @@ export function resumeReason(state: State | undefined, runs: Json[], pr?: Json) 
 
 // Runs independently of the development workflow. Dispatches contain only an issue number.
 // The receiving workflow checks authorization, the PR and its current HEAD again.
-export async function reconcile(repo: GitHub, c: Policy, key: string, now = Date.now()) {
+export async function reconcile(
+  repo: GitHub,
+  c: Policy,
+  key: string,
+  now = Date.now(),
+  policy?: string,
+) {
   const workflow = '/actions/workflows/ai-development.yml';
   const since = new Date(now - 24 * 60 * 60 * 1000).toISOString();
   const runs = await repo.list(
     workflow + '/runs?created=' + encodeURIComponent('>=' + since),
     'workflow_runs',
   );
-  const issues = await repo.list('/issues?state=open&labels=ai%3Adevelop');
-  const closed = await repo.list(
-    '/issues?state=closed&labels=ai%3Adevelop&since=' + encodeURIComponent(since),
-  );
+  const candidates = new Map<number, Json>();
+  for (const label of ['ai:develop', 'ai:develop:claude']) {
+    for (const filter of ['open', 'closed&since=' + encodeURIComponent(since)]) {
+      for (const item of await repo.list(
+        '/issues?state=' + filter + '&labels=' + encodeURIComponent(label),
+      ))
+        candidates.set(item.number, item);
+    }
+  }
   const work: { id: number; reason: string; order: string }[] = [];
   let errors = 0;
-  for (const issue of [...issues, ...closed]) {
+  if (c.sequential && policy) {
+    for (const parent of await repo.list('/issues?state=open&labels=ai%3Asequential')) {
+      if (parent.pull_request || !positive(parent.number)) continue;
+      try {
+        await summarize(repo, c, key, policy, parent.number);
+      } catch {
+        errors++;
+        console.log('상위 이슈 #' + parent.number + ' · 집계 확인 필요');
+      }
+    }
+  }
+  for (const issue of candidates.values()) {
     if (issue.pull_request || has(issue, 'ai:stop') || has(issue, 'ai:sequential')) continue;
     try {
       const id = issue.number;
@@ -50,7 +79,8 @@ export async function reconcile(repo: GitHub, c: Policy, key: string, now = Date
       const state = await new Journal(repo, id, key).load();
       if (issue.state === 'closed' && (!state?.pullNumber || state.status === 'completed'))
         continue;
-      if (!state && !(await approval(repo, issue, 'ai:develop'))) continue;
+      const label = developmentLabel(issue);
+      if (!label || (!state && !(await approval(repo, issue, label)))) continue;
       const pr = state?.pullNumber ? await repo.call('/pulls/' + state.pullNumber) : undefined;
       if (pr) {
         const expected = state?.pending?.kind === 'push' ? state.pending.sha : state?.head;
@@ -66,13 +96,10 @@ export async function reconcile(repo: GitHub, c: Policy, key: string, now = Date
         !reason &&
         state?.status === 'waiting_merge' &&
         state.reasonCode === 'manual_merge' &&
-        has(issue, 'ai:merge') &&
-        !has(issue, 'ai:manual-merge') &&
-        c.merge === 'squash'
-      ) {
-        const grant = await approval(repo, issue, 'ai:merge');
-        if (grant && !grant.manualHold) reason = 'approval';
-      }
+        (!has(issue, 'ai:manual-merge') || has(issue, 'preview'))
+      )
+        reason = 'hold_changed';
+      if (!pr?.merged && state?.reasonCode === 'waiting_preview' && has(issue, 'preview')) continue;
       if (!reason) continue;
       if (reason === 'dependency' && state && !(await planFor(repo, c, key, state, issue)).ready)
         continue;
@@ -106,4 +133,89 @@ export async function reconcile(repo: GitHub, c: Policy, key: string, now = Date
   }
   requireThat(!errors, 'dispatch_incomplete', '일부 이슈의 후속 요청을 확인하지 못했습니다.');
   return work;
+}
+
+// One scheduled reconciler per repository. A parent never grants development permission.
+export async function summarize(repo: GitHub, c: Policy, key: string, policy: string, id: number) {
+  const path = '/issues/' + id;
+  async function read() {
+    const parent = await repo.call(path);
+    if (
+      parent.state !== 'open' ||
+      parent.pull_request ||
+      developmentLabel(parent) ||
+      has(parent, 'ai:stop') ||
+      !has(parent, 'ai:sequential')
+    )
+      return;
+    const grant = await approval(repo, parent, 'ai:sequential');
+    if (!grant || grant.stopId) return;
+    const children = await repo.list(path + '/sub_issues');
+    if (
+      !children.length ||
+      children.some(
+        (v) =>
+          v.repository_url !== parent.repository_url ||
+          !positive(v.number) ||
+          v.sub_issues_summary?.total ||
+          has(v, 'ai:sequential') ||
+          v.pull_request,
+      )
+    )
+      return;
+    return {
+      children,
+      grant: grant.id,
+      order: hash(JSON.stringify([id, children.map((x) => x.number)])),
+    };
+  }
+  const plan = await read();
+  if (!plan) return;
+  const rows = [];
+  let done = 0;
+  for (const child of plan.children) {
+    const record = await new Journal(repo, child.number, key).load();
+    const ok =
+      record?.status === 'completed' &&
+      (await verifiedChild(repo, c, key, policy, child.number, plan.order));
+    if (ok) done++;
+    const status = ok
+      ? '완료'
+      : has(child, 'ai:stop')
+        ? '중단'
+        : record?.status === 'completed'
+          ? '완료 근거 확인 필요'
+          : record?.reasonCode ||
+            record?.status ||
+            (developmentLabel(child) ? '승인 확인 대기' : '개발 승인 대기');
+    rows.push('- #' + child.number + ' · ' + status);
+  }
+  const marker = '<!-- ai-sequence:' + id + ' -->';
+  const body = [marker, '**순차 개발 진행 ' + done + '/' + rows.length + '**', ...rows].join('\n');
+  const comments = (await repo.list(path + '/comments')).filter(
+    (x) => x.user?.login === 'github-actions[bot]' && x.body?.startsWith(marker),
+  );
+  requireThat(comments.length <= 1, 'duplicate_summary', '상위 진행 댓글을 확인하세요.');
+  const prev = comments[0];
+  if (prev?.body !== body)
+    await repo.call(
+      prev ? '/issues/comments/' + prev.id : path + '/comments',
+      prev ? 'PATCH' : 'POST',
+      { body },
+    );
+  if (done !== rows.length || !c.closeParent) return;
+  const current = await read();
+  if (
+    current?.order !== plan.order ||
+    current.grant !== plan.grant ||
+    current.children.some(
+      (x) => x.state !== 'closed' || x.state_reason !== 'completed' || has(x, 'ai:stop'),
+    )
+  )
+    return;
+  const latest = await repo.call(
+    '/contents/.github/ai-development.json?ref=' + encodeURIComponent(c.base),
+  );
+  if (hash(Buffer.from(latest.content, 'base64').toString()) !== policy) return;
+  await repo.call(path, 'PATCH', { state: 'closed', state_reason: 'completed' });
 }

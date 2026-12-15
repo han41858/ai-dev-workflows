@@ -1,8 +1,8 @@
 {
-  "version": 1,
+  "version": 2,
   "repository": "example/automatic",
   "base": "main",
-  "developer": "codex",
+  "preview": { "artifact": "preview" },
   "allow": ["src/", "test/"],
   "protect": ["src/internal/"],
   "image": "node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8",
@@ -22,8 +22,8 @@
     "workflow": "ci.yml",
     "jobs": ["테스트"]
   },
-  "merge": "squash",
   "sequential": true,
+  "closeParent": true,
   "limits": {
     "turns": 12,
     "reviewTurns": 10,

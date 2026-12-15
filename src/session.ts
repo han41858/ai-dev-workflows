@@ -9,7 +9,14 @@ import {
   type Status,
   type Intent,
 } from './policy.ts';
-import { approval, GitHub, has, matchesPull, type Json } from './github/client.ts';
+import {
+  developmentLabel,
+  approval,
+  GitHub,
+  has,
+  matchesPull,
+  type Json,
+} from './github/client.ts';
 import { Journal, display } from './github/journal.ts';
 import { appendFileSync } from 'node:fs';
 
@@ -27,6 +34,7 @@ export interface Runtime {
   runId: number;
   attempt: number;
   resume: boolean;
+  followUp?: boolean;
   policySHA: string;
 }
 export async function start(rt: Runtime, mode: 'develop' | 'complete') {
@@ -38,11 +46,12 @@ export async function start(rt: Runtime, mode: 'develop' | 'complete') {
   );
   const journal = new Journal(repo, n, key);
   const prior = await journal.load();
+  if (rt.followUp && !prior?.pullNumber) return;
   const issue = await repo.call('/issues/' + n);
   requireThat(!issue.pull_request, 'not_issue', 'PR은 개발 대상이 아닙니다.');
   if (
     prior?.status === 'completed' ||
-    (!prior && (issue.state !== 'open' || !has(issue, 'ai:develop') || has(issue, 'ai:stop')))
+    (!prior && (issue.state !== 'open' || !developmentLabel(issue) || has(issue, 'ai:stop')))
   )
     return;
   if (!prior && mode === 'complete') return;
@@ -52,7 +61,8 @@ export async function start(rt: Runtime, mode: 'develop' | 'complete') {
     ['needs_human', 'failed', 'stopped', 'ci_failed'].includes(prior.status)
   )
     return;
-  const grant = await approval(repo, issue, 'ai:develop');
+  const label = developmentLabel(issue);
+  const grant = label && (await approval(repo, issue, label));
   requireThat(prior || grant, 'unapproved', '개발 승인자를 확인할 수 없습니다.');
   const s: State = prior ?? {
     version: 1,
@@ -63,7 +73,7 @@ export async function start(rt: Runtime, mode: 'develop' | 'complete') {
     scope: scope(issue),
     approval: grant!.id,
     policy: rt.policySHA,
-    developer: c.developer,
+    developer: label === 'ai:develop' ? 'codex' : 'claude',
     status: 'queued',
     phase: 'preflight',
     counts: {},
@@ -143,13 +153,17 @@ export class Session {
       !issue.pull_request &&
         issue.state === 'open' &&
         !has(issue, 'ai:stop') &&
-        has(issue, 'ai:develop'),
+        developmentLabel(issue),
       'stopped',
       '실행 승인이 취소됐거나 이슈가 닫혔습니다.',
     );
-    const grant = await approval(repo, issue, 'ai:develop');
+    const label = developmentLabel(issue);
+    const grant = label && (await approval(repo, issue, label));
     requireThat(
-      s.scope === scope(issue) && grant && grant.id === s.approval,
+      s.scope === scope(issue) &&
+        grant &&
+        grant.id === s.approval &&
+        s.developer === (label === 'ai:develop' ? 'codex' : 'claude'),
       'scope_changed',
       '요청 또는 승인 범위가 변경됐습니다.',
     );
@@ -272,26 +286,50 @@ export async function planFor(repo: GitHub, config: Policy, key: string, s: Stat
   const previous = new Set<number>();
   let order: number[] = [];
   if (parent) {
+    const parentGrant = await approval(repo, parent, 'ai:sequential');
     requireThat(
       config.sequential &&
         parent.repository_url === issue.repository_url &&
         has(parent, 'ai:sequential') &&
-        !has(parent, 'ai:develop') &&
+        !developmentLabel(parent) &&
         parent.state === 'open' &&
         !has(parent, 'ai:stop') &&
-        (await approval(repo, parent, 'ai:sequential')),
+        parentGrant &&
+        !parentGrant.stopId,
       'parent_policy',
       '상위 이슈의 순차 승인을 확인하세요.',
     );
     const siblings = await repo.list('/issues/' + parent.number + '/sub_issues');
     requireThat(
       siblings.every(
-        (v) => v.repository_url === issue.repository_url && !v.sub_issues_summary?.total,
+        (v) =>
+          v.repository_url === issue.repository_url &&
+          !v.sub_issues_summary?.total &&
+          !has(v, 'ai:sequential') &&
+          !v.pull_request,
       ),
       'nested',
       '다른 저장소 또는 중첩된 하위 이슈입니다.',
     );
     order = siblings.map((v) => v.number);
+    const signature = hash(JSON.stringify([parent.number, order]));
+    requireThat(
+      !s.parentOrder || s.parentOrder === signature,
+      'sequence_changed',
+      '상위 이슈 구성이 바뀌었습니다.',
+    );
+    if (!s.parentOrder) {
+      for (const sibling of order) {
+        if (sibling === s.issue) continue;
+        const record = await new Journal(repo, sibling, key).load();
+        requireThat(
+          !record || record.parentOrder === signature,
+          'sequence_changed',
+          '기존 하위 작업과 순서가 다릅니다.',
+        );
+      }
+    }
+    s.parentOrder = signature;
     const index = order.indexOf(s.issue);
     requireThat(index >= 0, 'sequence_changed', '순차 관계가 변경됐습니다.');
     order.slice(0, index).forEach((n) => previous.add(n));
@@ -329,33 +367,56 @@ export async function planFor(repo: GitHub, config: Policy, key: string, s: Stat
   const plan = hash(JSON.stringify([parent?.number, order, [...previous]]));
   requireThat(!s.plan || s.plan === plan, 'sequence_changed', '순서나 선행 관계가 바뀌었습니다.');
   for (const n of previous) {
-    const predecessor = await new Journal(repo, n, key).load();
-    const prevIssue = await repo.call('/issues/' + n);
     if (
-      !predecessor ||
-      predecessor.status !== 'completed' ||
-      !predecessor.pullNumber ||
-      !predecessor.base ||
-      !predecessor.head ||
-      !predecessor.mergedSha ||
-      predecessor.reviewed !== proof(predecessor.base, predecessor.head) ||
-      predecessor.reviewed !== predecessor.validated ||
-      predecessor.policy !== s.policy ||
-      predecessor.scope !== scope(prevIssue) ||
-      prevIssue.state !== 'closed' ||
-      prevIssue.state_reason !== 'completed' ||
-      has(prevIssue, 'ai:stop')
-    )
-      return { plan, ready: false };
-    const pr = await repo.call('/pulls/' + predecessor.pullNumber);
-    if (
-      !pr.merged ||
-      !pr.body?.includes('<!-- ai-dev-workflows ' + s.repo + ' issue ' + n + ' -->') ||
-      pr.merge_commit_sha !== predecessor.mergedSha ||
-      !matchesPull(pr, s.repo, branch(n), config.base, predecessor.head) ||
-      (await repo.ci(config, predecessor.head, pr.number)) !== 'pass'
+      !(await verifiedChild(
+        repo,
+        config,
+        key,
+        s.policy,
+        n,
+        order.includes(n) ? s.parentOrder : undefined,
+      ))
     )
       return { plan, ready: false };
   }
   return { plan, ready: true };
+}
+export async function verifiedChild(
+  repo: GitHub,
+  config: Policy,
+  key: string,
+  policy: string,
+  n: number,
+  order?: string,
+) {
+  const predecessor = await new Journal(repo, n, key).load();
+  const prevIssue = await repo.call('/issues/' + n);
+  if (
+    !predecessor ||
+    predecessor.status !== 'completed' ||
+    !predecessor.pullNumber ||
+    !predecessor.base ||
+    !predecessor.head ||
+    !predecessor.mergedSha ||
+    predecessor.reviewed !== proof(predecessor.base, predecessor.head) ||
+    predecessor.reviewed !== predecessor.validated ||
+    (order && predecessor.parentOrder !== order) ||
+    predecessor.policy !== policy ||
+    predecessor.scope !== scope(prevIssue) ||
+    prevIssue.state !== 'closed' ||
+    prevIssue.state_reason !== 'completed' ||
+    has(prevIssue, 'ai:stop')
+  )
+    return false;
+  const pr = await repo.call('/pulls/' + predecessor.pullNumber);
+  if (
+    !pr.merged ||
+    !pr.body?.includes('<!-- ai-dev-workflows ' + config.repository + ' issue ' + n + ' -->') ||
+    pr.merge_commit_sha !== predecessor.mergedSha ||
+    !matchesPull(pr, config.repository, branch(n), config.base, predecessor.head) ||
+    (await repo.ci(config, predecessor.head, pr.number)) !== 'pass'
+  )
+    return false;
+
+  return true;
 }

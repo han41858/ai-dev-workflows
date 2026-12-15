@@ -83,7 +83,7 @@ export class GitHub {
       (await this.call('/git/ref/heads/' + branch, 'GET', undefined, true))?.object?.sha ?? null
     );
   }
-  async ci(policy: Policy, head: string, pr: number): Promise<Ci> {
+  async ciRun(policy: Policy, head: string, pr: number) {
     const url =
       '/actions/workflows/' + policy.ci.workflow + '/runs?event=pull_request&head_sha=' + head;
     const runs = await this.list(url, 'workflow_runs');
@@ -97,6 +97,10 @@ export class GitHub {
           r.pull_requests?.some((p: Json) => p.number === pr && p.head?.sha === head),
       )
       .sort((a, b) => b.id - a.id)[0];
+    return run;
+  }
+  async ci(policy: Policy, head: string, pr: number): Promise<Ci> {
+    const run = await this.ciRun(policy, head, pr);
     if (!run) return 'unknown';
     if (run.status !== 'completed') return 'waiting';
     if (run.conclusion === 'cancelled') return 'cancelled';
@@ -159,6 +163,21 @@ export class GitHub {
 export function has(issue: Json, name: string) {
   return issue.labels.some((l: Json) => l.name === name);
 }
+export const labels = [
+  'ai:develop',
+  'ai:develop:claude',
+  'ai:sequential',
+  'preview',
+  'ai:manual-merge',
+  'ai:stop',
+];
+export function developmentLabel(issue: Json) {
+  return has(issue, 'ai:develop')
+    ? 'ai:develop'
+    : has(issue, 'ai:develop:claude')
+      ? 'ai:develop:claude'
+      : undefined;
+}
 export async function approval(api: GitHub, issue: Json, label: string) {
   if (!has(issue, label)) return;
   const events = await api.list('/issues/' + issue.number + '/events');
@@ -179,7 +198,6 @@ export async function approval(api: GitHub, issue: Json, label: string) {
     id: change.id,
     created_at: change.created_at,
     stopId: stop?.id,
-    manualHold: later.some((e) => e.label?.name === 'ai:manual-merge'),
   };
 }
 export function matchesPull(pr: Json, repo: string, branch: string, base: string, head: string) {

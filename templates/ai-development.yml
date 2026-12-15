@@ -3,7 +3,7 @@ run-name: 'AI 자동 개발 · 이슈 #${{ github.event.issue.number || inputs.i
 
 on:
   issues:
-    types: [labeled]
+    types: [labeled, unlabeled]
   workflow_dispatch:
     inputs:
       issue:
@@ -25,7 +25,9 @@ jobs:
     name: 개발 및 독립 리뷰
     if: >-
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
-      (github.event_name == 'workflow_dispatch' || github.event.label.name == 'ai:develop' || github.event.label.name == 'ai:merge')
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.action == 'labeled' && (github.event.label.name == 'ai:develop' || github.event.label.name == 'ai:develop:claude')) ||
+       (github.event.action == 'unlabeled' && (github.event.label.name == 'preview' || github.event.label.name == 'ai:manual-merge')))
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     environment: ai-development
@@ -34,6 +36,7 @@ jobs:
       issues: write
       pull-requests: read
       actions: read
+      deployments: read
     outputs:
       ready: ${{ steps.develop.outputs.ready }}
     steps:
@@ -65,6 +68,7 @@ jobs:
       issues: write
       pull-requests: read
       actions: read
+      deployments: read
     steps:
       - name: 현재 HEAD의 검증과 승인 재확인
         uses: han41858/ai-dev-workflows@ENGINE_SHA

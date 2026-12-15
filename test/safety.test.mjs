@@ -24,7 +24,7 @@ function work(t) {
   writeFileSync(join(dir, 'src/two'), 'two two');
   return dir;
 }
-test('필수 검사·이미지·기준 누락은 금지하고 자동 머지 설정만 없으면 수동으로 둔다', () => {
+test('필수 검사·이미지·기준 누락은 금지하고 구형 개발자·머지 설정을 거부한다', () => {
   const raw = JSON.parse(readConfig('manual'));
   for (const [key, value] of [
     ['checks', []],
@@ -38,7 +38,7 @@ test('필수 검사·이미지·기준 누락은 금지하고 자동 머지 설�
     assert.throws(() => parsePolicy(JSON.stringify({ ...raw, [key]: value })), Halt);
   }
   delete raw.merge;
-  assert.equal(parsePolicy(JSON.stringify(raw)).merge, 'manual');
+  assert.equal(parsePolicy(JSON.stringify(raw)).version, 2);
 });
 test('보호 경로, 저장소 탈출과 심볼릭 링크를 거부한다', (t) => {
   for (const path of [

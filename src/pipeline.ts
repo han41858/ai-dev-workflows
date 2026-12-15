@@ -1,13 +1,9 @@
 import { charge, decide, Halt, isSha, proof, requireThat, type State } from './policy.ts';
-import { approval, has, type Json } from './github/client.ts';
+import { developmentLabel, has, type Json } from './github/client.ts';
 import { Development, type Hooks } from './development.ts';
 import { start, type Runtime, type Session } from './session.ts';
 
-async function automatic(ctx: Session, issue: Json) {
-  if (ctx.config.merge !== 'squash' || has(issue, 'ai:manual-merge')) return false;
-  const grant = await approval(ctx.repo, issue, 'ai:merge');
-  return Boolean(grant && !grant.manualHold);
-}
+import { previewReady } from './preview.ts';
 async function finish(ctx: Session, pr: Json) {
   const { s, repo } = ctx;
   requireThat(
@@ -53,7 +49,7 @@ async function complete(ctx: Session, hooks: Hooks) {
   if (pr.merged) return finish(ctx, pr);
   requireThat(pr.state === 'open' && !pr.draft, 'draft', '열린 검토 준비 PR만 처리합니다.');
   const issue = await ctx.guard();
-  const auto = await automatic(ctx, issue);
+  const auto = !has(issue, 'ai:manual-merge');
   const latest = await repo.head(c.base);
   requireThat(latest, 'missing_base', '대상 브랜치를 확인하세요.');
   const ci = await repo.ci(c, s.head, s.pullNumber);
@@ -65,11 +61,18 @@ async function complete(ctx: Session, hooks: Hooks) {
     autoApproved: auto,
     stopped: false,
   });
+  if ((decision === 'manual' || decision === 'merge') && !(await previewReady(ctx, issue)))
+    return ctx.save(
+      'waiting_merge',
+      'preview',
+      s.preview?.url ? 'waiting_preview' : 'building_preview',
+    );
   if (decision === 'manual') return ctx.save('waiting_merge', 'merge', 'manual_merge');
   if (decision === 'waiting_ci')
     return ctx.save('waiting_ci', 'ci', ci === 'unknown' ? 'ci_unknown' : 'ci_running');
   if (decision === 'ci_failed') return ctx.save('ci_failed', 'ci', 'required_ci_failed');
   if (decision === 'refresh') {
+    if (s.phase === 'preview' && has(issue, 'preview')) return;
     const dev = new Development(ctx, hooks);
     try {
       await dev.source();
@@ -100,13 +103,27 @@ async function complete(ctx: Session, hooks: Hooks) {
   await ctx.save('waiting_merge', 'merge');
   await ctx.reserve({ kind: 'merge', sha: s.head });
   const current = await ctx.pull();
+
   const approved =
     current.state === 'open' &&
     !current.draft &&
     current.base.sha === s.base &&
     (await repo.ci(c, s.head, s.pullNumber)) === 'pass' &&
-    (await automatic(ctx, await ctx.guard())) &&
     (await merger.access(c.base, true)) === s.base;
+  const live = await ctx.guard();
+  if (approved) {
+    const preview = await previewReady(ctx, live);
+    if (!preview || has(live, 'ai:manual-merge')) {
+      delete s.pending;
+      return preview
+        ? ctx.save('waiting_merge', 'merge', 'manual_merge')
+        : ctx.save(
+            'waiting_merge',
+            'preview',
+            s.preview?.url ? 'waiting_preview' : 'building_preview',
+          );
+    }
+  }
   if (!approved) {
     delete s.pending;
     throw new Halt('approval_changed', '머지 직전 승인 또는 기준이 변경됐습니다.');
@@ -138,7 +155,7 @@ async function advance(ctx: Session, stage: 'develop' | 'complete', hooks: Hooks
   }
   if (s.status === 'merged') throw new Halt('merge_changed', '머지 기록과 현재 상태가 다릅니다.');
   const issue = await ctx.repo.call('/issues/' + s.issue);
-  if (has(issue, 'ai:stop') || !has(issue, 'ai:develop') || issue.state !== 'open')
+  if (has(issue, 'ai:stop') || !developmentLabel(issue) || issue.state !== 'open')
     return ctx.save('stopped', 'preflight', 'stopped');
   const plan = await ctx.plan(issue);
   s.plan = plan.plan;

@@ -9,7 +9,7 @@ import { hash, parsePolicy } from '../src/policy.ts';
 
 export const readConfig = (name) =>
   readFileSync('examples/' + name + '/ai-development.json', 'utf8');
-export function project(t, name) {
+export function project(t, name, format = 'sha1') {
   const raw = readConfig(name),
     c = parsePolicy(raw);
   const dir = mkdtempSync(join(tmpdir(), 'engine-test-'));
@@ -17,7 +17,7 @@ export function project(t, name) {
   const git = (...args) =>
     execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: 'pipe' }).trim();
   cpSync('examples/' + name, dir, { recursive: true });
-  git('init', '-q', '-b', c.base);
+  git('init', '-q', '--object-format=' + format, '-b', c.base);
   git('config', 'user.name', 'Fixture');
   git('config', 'user.email', 'fixture@example.invalid');
   git('add', '.');
@@ -28,7 +28,10 @@ export function project(t, name) {
     repository_url: 'test',
     title: '덧셈과 뺄셈',
     body: '기존 덧셈 유지. 뺄셈 추가.',
-    labels: [{ name: 'ai:develop' }, { name: 'ai:merge' }],
+    labels:
+      name === 'manual'
+        ? [{ name: 'ai:develop:claude' }, { name: 'ai:manual-merge' }]
+        : [{ name: 'ai:develop' }],
   };
   const calls = [];
   let pr, comment;

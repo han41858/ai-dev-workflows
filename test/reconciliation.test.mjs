@@ -114,7 +114,10 @@ test('수동 머지 완료만 종료 처리로 넘기고 잘못된 대상과 오
     { ...completed, base: { ...completed.base, ref: 'other' } },
     { ...completed, head: { ...ready.head, sha: base } },
   ]) {
-    assert.deepEqual(await mock(manual, 'success', pr).scan(), []);
+    assert.deepEqual(
+      (await mock(manual, 'success', pr).scan()).map((x) => x.reason),
+      pr === ready ? ['hold_changed'] : [],
+    );
   }
   assert.equal((await mock(manual, 'success', completed).scan())[0].reason, 'completion');
   assert.equal(
@@ -231,4 +234,74 @@ test('같은 PR·저장소·HEAD의 최신 CI 시도와 모든 필수 Job 결과
   runs.push({ ...candidate, id: 3, status: 'queued' });
   assert.equal(await check(), 'waiting');
   assert.equal(await api.ci(config, head, 29), 'unknown');
+});
+
+test('상위 조율은 개별 승인과 동일한 순서·머지 증빙이 있는 작업만 완료로 집계한다', async () => {
+  const { summarize } = await import('../src/reconcile.ts');
+  const { hash } = await import('../src/policy.ts');
+  const parent = {
+    number: 11,
+    repository_url: 'local',
+    labels: [{ name: 'ai:sequential' }],
+    state: 'open',
+  };
+  const child = { ...issue, state: 'closed', state_reason: 'completed' };
+  const children = [child];
+  const prev = {
+    ...state,
+    status: 'completed',
+    mergedSha: merged,
+    pullNumber: 18,
+    validated: base + ':' + head,
+    reviewed: base + ':' + head,
+    policy: hash('raw'),
+  };
+  let summary,
+    closed = 0;
+  const api = {
+    repo: state.repo,
+    writer: async () => true,
+    ci: async () => 'pass',
+    list: async (path) => {
+      if (path === '/issues/11/events') return [{ ...grant, label: { name: 'ai:sequential' } }];
+      if (path === '/issues/11/sub_issues') return children;
+      if (path === '/issues/17/comments') return [comment(prev)];
+      if (path === '/issues/11/comments') return summary ? [summary] : [];
+      return [];
+    },
+    call: async (path, method, body) => {
+      if (path === '/issues/11' && method === 'PATCH') {
+        closed++;
+        return Object.assign(parent, body);
+      }
+      if (path === '/issues/11' || path === '/issues/17/parent') return parent;
+      if (path === '/issues/17') return child;
+      if (path === '/pulls/18') return completed;
+      if (path.startsWith('/contents/')) return { content: Buffer.from('raw').toString('base64') };
+      if (body?.body) {
+        summary = { id: 1, user: { login: 'github-actions[bot]' }, ...body };
+        return summary;
+      }
+      throw Error(path);
+    },
+  };
+  const scan = () => summarize(api, config, key, prev.policy, 11);
+  await planFor(api, config, key, prev, child);
+  children.push({ ...issue, number: 19, labels: [] });
+  await assert.rejects(planFor(api, config, key, prev, child), { code: 'sequence_changed' });
+  await scan();
+  assert.match(summary.body, /개발 승인 대기/);
+  children.pop();
+  parent.labels.push({ name: 'ai:develop:claude' });
+  await scan();
+  assert.equal(closed, 0);
+  parent.labels.pop();
+  api.ci = async () => 'failed';
+  await scan();
+  assert.equal(closed, 0);
+  api.ci = async () => 'pass';
+  await scan();
+  await scan();
+  assert.equal(closed, 1);
+  assert.match(summary.body, /1\/1/);
 });

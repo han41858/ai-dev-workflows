@@ -2,19 +2,19 @@
 
 한 프로젝트에서 발견한 자동 개발 장애를 한 번 고치고, 여러 저장소가 고정 SHA를 갱신해 같은 수정과 회귀 검사를 받아 쓰는 GitHub Action입니다. 공통 운영 기준은 [ai-native](https://github.com/han41858/ai-native/blob/main/docs/ai-automation.md), 설계 근거는 [이슈 31](https://github.com/han41858/ai-native/issues/31)에 있습니다.
 
-**첫 도입은 수동 머지로 시작하세요.** 초기 구현은 GitHub.com의 보호된 기본 브랜치를 개발 기준과 PR 대상으로 사용합니다. 실제 운영 저장소 도입, 모델 비용 지출, 자동 머지와 배포는 각각 별도 승인 대상입니다.
+**설정 v2에서는 개발 승인이 검증 후 기본 브랜치로의 자동 머지와 이슈 종료를 포함합니다.** 수동 머지가 필요하면 개발 승인 전에 `ai:manual-merge`를 붙입니다. 기존 설치는 [전환 절차](docs/updates.md)를 확인하세요.
 
 ## 동작
 
-1. 쓰기 권한자의 `ai:develop` 승인을 확인한 뒤 이슈별로 개발하고, 자격 증명과 네트워크를 차단한 Docker에서 후보를 검사합니다.
+1. 쓰기 권한자의 `ai:develop`은 Codex 개발, `ai:develop:claude`는 Claude 개발을 승인합니다. 함께 있으면 Codex가 우선합니다. 후보는 자격 증명과 네트워크를 차단한 Docker에서 검사합니다.
 2. Draft PR을 열고 개발과 다른 공급자가 독립 리뷰합니다. 차단 지적만 한도 안에서 보완합니다.
-3. PR을 검토 준비로 바꾸고 대상 브랜치별로 한 건씩 처리합니다. 기본은 필수 CI 통과 후 수동 머지 대기입니다. 자동 머지 승인 시 머지 차례에서만 기준을 갱신하고 새 HEAD의 검사·리뷰·CI를 확인합니다.
+3. 필수 CI와 독립 리뷰를 확인합니다. `preview`가 있으면 작업 브랜치 결과물을 제공하고 사람 확인을 기다립니다. 자동 머지는 대상 브랜치별로 직렬화하고 기준 갱신 시 다시 검사합니다.
 4. 별도 워크플로가 실행 누락과 중단을 찾아 실제 이슈·PR과 대조합니다. 머지가 확인되면 이슈의 완료 종료까지 확인합니다.
 
 ## 시작하기
 
 - [도입과 권한 설정](docs/adoption.md) · [운영과 복구](docs/operations.md) · [버전 갱신과 복귀](docs/updates.md)
-- [수동 머지 예제](examples/manual/ai-development.json)는 Claude 개발과 Codex 리뷰, [자동 머지 예제](examples/automatic/ai-development.json)는 반대 배정입니다. 예제 이름과 모델 배정은 운영 권한을 부여하지 않습니다.
+- [수동 머지 예제](examples/manual/ai-development.json)는 `ai:manual-merge`와 `ai:develop:claude`를 함께 사용하는 시나리오입니다. [자동 머지 예제](examples/automatic/ai-development.json)는 `ai:develop`을 사용합니다. 두 예제 모두 실제 역할과 보류 여부는 이슈 라벨로 결정합니다.
 - 자동화 코드는 이 저장소에서 관리합니다. 소비 저장소에는 프로젝트 정책과 CI, [호출부](templates)만 둡니다.
 
 ## 개발

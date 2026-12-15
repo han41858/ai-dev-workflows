@@ -19,11 +19,18 @@ export function display(s: State) {
       s.attempt +
       ')',
   ];
-  const guidance = ['needs_human', 'failed', 'ci_failed'].includes(s.status)
-    ? '\n\n원인과 현재 HEAD를 확인한 뒤 권한이 있는 담당자가 수동으로 재개하세요.'
-    : s.reasonCode === 'manual_merge'
-      ? '\n\n현재 HEAD의 검사와 리뷰를 확인하고 수동으로 머지하세요.'
-      : '';
+  if (s.preview?.head === s.head && s.preview?.url)
+    links.push('[프리뷰 확인](' + s.preview.url + ') · ' + s.head);
+  const guidance =
+    s.reasonCode === 'waiting_preview'
+      ? '\n\n결과물을 확인한 뒤 쓰기 권한자가 preview 라벨을 제거하세요. 이미 제거했다면 다시 붙이고 제거하세요.'
+      : s.reasonCode === 'building_preview'
+        ? '\n\n프리뷰 생성 대기 중입니다. 현재 HEAD의 CI 산출물 또는 배포 상태를 확인하세요.'
+        : ['needs_human', 'failed', 'ci_failed'].includes(s.status)
+          ? '\n\n원인과 현재 HEAD를 확인한 뒤 권한이 있는 담당자가 수동으로 재개하세요.'
+          : s.reasonCode === 'manual_merge'
+            ? '\n\n현재 HEAD의 검사와 리뷰를 확인하고 수동으로 머지하세요.'
+            : '';
   const counts =
     '요청 ' +
     (s.counts.requests ?? 0) +
@@ -31,7 +38,15 @@ export function display(s: State) {
     (s.counts.repairs ?? 0) +
     '회 · 기준 갱신 ' +
     (s.counts.base_refresh ?? 0) +
-    '회';
+    '회 · 토큰 관측 ' +
+    (s.counts.measured ?? 0) +
+    '/' +
+    (s.counts.requests ?? 0) +
+    '건' +
+    (s.counts.measured
+      ? ' · 확인된 토큰 ' +
+        ((s.counts.codex_observed_tokens ?? 0) + (s.counts.claude_observed_tokens ?? 0))
+      : '');
   return (
     '**' +
     summaryStatus(s) +
