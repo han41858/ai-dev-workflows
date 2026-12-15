@@ -7,6 +7,14 @@ const callers = ['ai-development.yml', 'ai-reconcile.yml', 'ai-compatibility.yml
 const engine = /han41858\/ai-dev-workflows@([0-9a-f]{40,64})\b/g;
 const template = (name: string) =>
   readFileSync(join(import.meta.dirname, '../templates', name), 'utf8');
+function callerTemplates(name: string, image: string) {
+  const source = template(name);
+  if (name !== 'ai-development.yml' || !image.startsWith('ghcr.io/')) return [source];
+  const authenticated = source
+    .replaceAll('      deployments: read\n', '      deployments: read\n      packages: read\n')
+    .replace(/^(          stage: (?:develop|complete))$/gm, "$1\n          private-ghcr: 'true'");
+  return [source, authenticated];
+}
 const pathFor = (root: string, name: string) => {
   let path = root;
   const pieces =
@@ -67,7 +75,7 @@ export function check(root: string) {
       return 'han41858/ai-dev-workflows@ENGINE_SHA';
     });
     requireThat(
-      normalized === template(name) && content !== normalized,
+      callerTemplates(name, c.image).includes(normalized) && content !== normalized,
       'caller',
       name + '의 이벤트·입력·권한·실행 조건을 현재 templates와 대조하세요.',
     );
@@ -77,17 +85,18 @@ export function check(root: string) {
 }
 export function install(root: string, pin: string, updates = false) {
   requireThat(isSha(pin), 'pin', '전체 SHA가 필요합니다.');
-  configuration(root);
+  const c = configuration(root);
   const changes = new Map<string, string>();
   for (const name of [...callers, ...(updates ? ['dependabot.yml'] : [])]) {
     const path = pathFor(root, name);
     const original = existsSync(path) ? readFileSync(path, 'utf8') : undefined;
-    const source = template(name);
+    const [standard, authenticated] = callerTemplates(name, c.image);
+    const normalized = original?.replace(engine, 'han41858/ai-dev-workflows@ENGINE_SHA');
+    const source = authenticated && normalized === authenticated ? authenticated : standard;
     const next = source.replaceAll('ENGINE_SHA', pin);
     if (original === next) continue;
     requireThat(
-      original === undefined ||
-        original.replace(engine, 'han41858/ai-dev-workflows@ENGINE_SHA') === source,
+      original === undefined || normalized === source,
       'conflict',
       name + '에 별도 변경이 있습니다. templates와 비교해 수동으로 통합하세요.',
     );
