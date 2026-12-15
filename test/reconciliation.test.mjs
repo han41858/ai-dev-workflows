@@ -94,8 +94,6 @@ function mock(s, conclusion, pr = ready) {
   return { posted, history, scan: () => reconcile(api, config, key, now) };
 }
 for (const [s, conclusion, reason] of [
-  [undefined, undefined, 'missing_run'],
-  [undefined, 'startup_failure', 'startup_failure'],
   [state, 'cancelled', 'interrupted'],
   [{ ...state, status: 'waiting_merge', pullNumber: 18 }, 'failure', 'queue'],
 ]) {
@@ -291,6 +289,11 @@ test('상위 조율은 개별 승인과 동일한 순서·머지 증빙이 있�
   await assert.rejects(planFor(api, config, key, prev, child), { code: 'sequence_changed' });
   await scan();
   assert.match(summary.body, /개발 승인 대기/);
+  const originalList = api.list;
+  api.list = async (path) =>
+    path === '/issues/11/comments' ? [summary, summary] : originalList(path);
+  await assert.rejects(scan(), { code: 'duplicate_summary' });
+  api.list = originalList;
   children.pop();
   parent.labels.push({ name: 'ai:develop:claude' });
   await scan();
@@ -304,4 +307,23 @@ test('상위 조율은 개별 승인과 동일한 순서·머지 증빙이 있�
   await scan();
   assert.equal(closed, 1);
   assert.match(summary.body, /1\/1/);
+});
+
+test('실행 기록이 없는 승인과 확인 대기 중인 프리뷰는 자동 요청하지 않는다', async () => {
+  for (const prior of [undefined, 'startup_failure', 'success']) {
+    assert.deepEqual(await mock(undefined, prior).scan(), []);
+  }
+  const preview = {
+    ...state,
+    status: 'waiting_merge',
+    phase: 'preview',
+    pullNumber: 18,
+    reasonCode: 'waiting_preview',
+  };
+  assert.deepEqual(await mock(preview, 'success').scan(), []);
+  assert.equal((await mock(preview, 'success', completed).scan())[0].reason, 'completion');
+  assert.equal(
+    (await mock({ ...preview, reasonCode: 'building_preview' }, 'success').scan())[0].reason,
+    'preview',
+  );
 });

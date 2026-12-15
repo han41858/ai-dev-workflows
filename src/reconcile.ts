@@ -12,17 +12,14 @@ import { hash, positive, requireThat, type Policy, type State } from './policy.t
 
 export function resumeReason(state: State | undefined, runs: Json[], pr?: Json) {
   if (runs.some((r) => r.status !== 'completed')) return;
-  if (!state)
-    return runs.length === 0
-      ? 'missing_run'
-      : runs[0].conclusion === 'startup_failure'
-        ? 'startup_failure'
-        : 'missing_state';
+  if (!state) return;
   if (['stopped', 'failed', 'needs_human', 'completed', 'ci_failed'].includes(state.status)) return;
   if (state.status === 'waiting_merge' && state.reasonCode === 'manual_merge' && !pr?.merged)
     return;
   if (state.pending) return 'pending_' + state.pending.kind;
   if (pr?.merged || state.status === 'merged') return 'completion';
+  if (state.reasonCode === 'waiting_preview') return;
+  if (state.reasonCode === 'building_preview') return 'preview';
   if (state.status === 'waiting_dependency') return 'dependency';
   if (state.status === 'waiting_ci') return 'ci';
   if (state.status === 'waiting_merge') return 'queue';
@@ -79,8 +76,13 @@ export async function reconcile(
       const state = await new Journal(repo, id, key).load();
       if (issue.state === 'closed' && (!state?.pullNumber || state.status === 'completed'))
         continue;
-      const label = developmentLabel(issue);
-      if (!label || (!state && !(await approval(repo, issue, label)))) continue;
+      if (!developmentLabel(issue)) continue;
+      if (!state) {
+        console.log(
+          '이슈 #' + id + ' · 서명된 상태 없음. 기존 작업을 확인하고 개발 라벨을 다시 부여하세요.',
+        );
+        continue;
+      }
       const pr = state?.pullNumber ? await repo.call('/pulls/' + state.pullNumber) : undefined;
       if (pr) {
         const expected = state?.pending?.kind === 'push' ? state.pending.sha : state?.head;
@@ -99,7 +101,7 @@ export async function reconcile(
         (!has(issue, 'ai:manual-merge') || has(issue, 'preview'))
       )
         reason = 'hold_changed';
-      if (!pr?.merged && state?.reasonCode === 'waiting_preview' && has(issue, 'preview')) continue;
+
       if (!reason) continue;
       if (reason === 'dependency' && state && !(await planFor(repo, c, key, state, issue)).ready)
         continue;

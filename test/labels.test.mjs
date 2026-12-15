@@ -19,6 +19,7 @@ for (const format of ['sha1', 'sha256']) {
 test('Claude 단독 승인과 실행 중 승인 교체', async (t) => {
   const { local, rt, hooks } = project(t, 'automatic');
   local.issue.labels = [{ name: 'ai:develop:claude' }];
+  rt.triggerLabel = 'ai:develop:claude';
   hooks.runner = () => ({ ok: true });
   const s = await run(rt, 'develop', hooks);
   assert.equal(s.developer, 'claude');
@@ -93,7 +94,7 @@ test('배포 주소는 현재 커밋과 허용 호스트만 표시한다', async
   assert.equal((await complete()).reasonCode, 'building_preview');
   sha = s.head;
   assert.equal((await complete()).preview.url, url + '/');
-  url = 'https://example.org';
+  url = 'https://unrelated.vercel.app';
   assert.equal((await complete()).reasonCode, 'preview_host');
   assert.equal(local.mergeCount, 0);
 });
@@ -167,4 +168,61 @@ test('미승인 작업은 보류 해제로 시작하지 않고 수동 보류만 
   await run(rt, 'develop', hooks);
   assert.equal((await run(rt, 'complete', hooks)).status, 'completed');
   assert.equal(local.modelCalls, 2);
+});
+
+test('상태 없는 기존 승인에는 수동 재개·재실행·다른 라벨로 개발을 시작하지 않는다', async (t) => {
+  const { rt, local, hooks } = project(t, 'automatic');
+  local.issue.labels.push({ name: 'ai:develop:claude' });
+  for (const options of [
+    { triggerLabel: undefined, resume: true },
+    { triggerLabel: 'ai:develop', attempt: 2, resume: false },
+    { triggerLabel: 'ai:develop:claude', attempt: 1 },
+  ]) {
+    assert.equal(await run({ ...rt, ...options }, 'develop', hooks), undefined);
+  }
+  assert.equal(local.modelCalls, 0);
+  assert.equal(local.comment, undefined);
+});
+test('프리뷰 생성 조회는 실행이 달라져도 누적 상한에서 멈춘다', async (t) => {
+  const { rt, local, hooks } = project(t, 'automatic');
+  hooks.runner = () => ({ ok: true });
+  rt.config.limits.attempts = 2;
+  local.issue.labels.push({ name: 'preview' });
+  await run(rt, 'develop', hooks);
+  rt.repo.ciRun = async () => undefined;
+  assert.equal((await run(rt, 'complete', hooks)).reasonCode, 'building_preview');
+  local.advance();
+  rt.runId++;
+  const s = await run(rt, 'complete', hooks);
+  assert.equal(s.status, 'needs_human');
+  assert.equal(s.reasonCode, 'preview_limit');
+  assert.equal(await run(rt, 'develop', hooks), undefined);
+  assert.equal(local.mergeCount, 0);
+  assert.equal(local.modelCalls, 2);
+});
+test('수동 보류 해제 권한과 프리뷰 설정을 확인한다', async (t) => {
+  const { rt, local, hooks } = project(t, 'manual');
+  hooks.runner = () => ({ ok: true });
+  await run(rt, 'develop', hooks);
+  const list = rt.repo.list;
+  const events = await list('/issues/7/events');
+  events.push({
+    event: 'unlabeled',
+    label: local.issue.labels.pop(),
+    actor: { login: 'reader' },
+    id: 9,
+  });
+  rt.repo.list = (path) => (path.endsWith('/events') ? events : list(path));
+  assert.equal((await run(rt, 'complete', hooks)).reasonCode, 'manual_release');
+  assert.equal(local.mergeCount, 0);
+  assert.throws(
+    () =>
+      parsePolicy(
+        JSON.stringify({
+          ...rt.config,
+          preview: { environment: 'Preview', host: 'https://domain.test' },
+        }),
+      ),
+    { code: 'preview_config' },
+  );
 });

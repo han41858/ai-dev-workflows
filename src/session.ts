@@ -35,6 +35,7 @@ export interface Runtime {
   attempt: number;
   resume: boolean;
   followUp?: boolean;
+  triggerLabel?: string;
   policySHA: string;
 }
 export async function start(rt: Runtime, mode: 'develop' | 'complete') {
@@ -54,7 +55,12 @@ export async function start(rt: Runtime, mode: 'develop' | 'complete') {
     (!prior && (issue.state !== 'open' || !developmentLabel(issue) || has(issue, 'ai:stop')))
   )
     return;
-  if (!prior && mode === 'complete') return;
+  // Existing labels are not evidence of a new grant under this workflow version.
+  if (
+    !prior &&
+    (mode !== 'develop' || attempt !== 1 || rt.triggerLabel !== developmentLabel(issue))
+  )
+    return;
   if (
     prior &&
     !rt.resume &&

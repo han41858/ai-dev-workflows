@@ -170,6 +170,7 @@ export function project(t, name, format = 'sha1') {
     issue: 7,
     runId: 123,
     attempt: 1,
+    triggerLabel: issue.labels[0].name,
     repo: api,
     pub: api,
     merge: api,

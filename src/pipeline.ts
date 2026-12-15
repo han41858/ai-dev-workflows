@@ -42,6 +42,14 @@ async function finish(ctx: Session, pr: Json) {
   delete s.pending;
   await ctx.save('completed', 'completion');
 }
+async function holdPreview(ctx: Session) {
+  const { s, config } = ctx;
+  if (s.preview?.url) return ctx.save('waiting_merge', 'preview', 'waiting_preview');
+  const checks = (s.counts.preview_checks ?? 0) + 1;
+  s.counts.preview_checks = checks;
+  if (checks >= config.limits.attempts) return ctx.save('needs_human', 'preview', 'preview_limit');
+  return ctx.save('waiting_merge', 'preview', 'building_preview');
+}
 async function complete(ctx: Session, hooks: Hooks) {
   const { s, repo, config: c } = ctx;
   requireThat(s.head && s.base && s.pullNumber, 'missing_pr', '연결 PR을 확인하세요.');
@@ -61,18 +69,18 @@ async function complete(ctx: Session, hooks: Hooks) {
     autoApproved: auto,
     stopped: false,
   });
-  if ((decision === 'manual' || decision === 'merge') && !(await previewReady(ctx, issue)))
-    return ctx.save(
-      'waiting_merge',
-      'preview',
-      s.preview?.url ? 'waiting_preview' : 'building_preview',
-    );
+  if (
+    (decision === 'manual' ||
+      decision === 'merge' ||
+      (decision === 'refresh' && s.phase === 'preview' && has(issue, 'preview'))) &&
+    !(await previewReady(ctx, issue))
+  )
+    return holdPreview(ctx);
   if (decision === 'manual') return ctx.save('waiting_merge', 'merge', 'manual_merge');
   if (decision === 'waiting_ci')
     return ctx.save('waiting_ci', 'ci', ci === 'unknown' ? 'ci_unknown' : 'ci_running');
   if (decision === 'ci_failed') return ctx.save('ci_failed', 'ci', 'required_ci_failed');
   if (decision === 'refresh') {
-    if (s.phase === 'preview' && has(issue, 'preview')) return;
     const dev = new Development(ctx, hooks);
     try {
       await dev.source();
@@ -115,13 +123,7 @@ async function complete(ctx: Session, hooks: Hooks) {
     const preview = await previewReady(ctx, live);
     if (!preview || has(live, 'ai:manual-merge')) {
       delete s.pending;
-      return preview
-        ? ctx.save('waiting_merge', 'merge', 'manual_merge')
-        : ctx.save(
-            'waiting_merge',
-            'preview',
-            s.preview?.url ? 'waiting_preview' : 'building_preview',
-          );
+      return preview ? ctx.save('waiting_merge', 'merge', 'manual_merge') : holdPreview(ctx);
     }
   }
   if (!approved) {

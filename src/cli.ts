@@ -91,6 +91,7 @@ async function main() {
       issue,
       resume,
       followUp: released,
+      triggerLabel: labeled ? event.label.name : undefined,
       runId: Number(req('GITHUB_RUN_ID')),
       attempt: Number(req('GITHUB_RUN_ATTEMPT')),
       policySHA: hash(raw),
