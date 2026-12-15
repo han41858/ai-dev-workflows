@@ -7,6 +7,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  issues: read
 jobs:
   compatibility:
     name: 자동 개발 호환성
@@ -23,3 +24,5 @@ jobs:
         uses: han41858/ai-dev-workflows@ENGINE_SHA
         with:
           stage: check
+        env:
+          GH_TOKEN: ${{ github.token }}

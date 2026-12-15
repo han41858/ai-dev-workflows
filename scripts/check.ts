@@ -1,3 +1,4 @@
+import { GitHub, labels } from '../src/github/client.ts';
 import { check, latest } from './installation.ts';
 import { requireThat } from '../src/policy.ts';
 const { config, pin } = check(process.argv[2]);
@@ -6,6 +7,13 @@ requireThat(
   'target',
   '설정의 repository가 다릅니다.',
 );
+const registered = new Set(
+  (await new GitHub(config.repository, process.env.GH_TOKEN ?? '').list('/labels')).map(
+    (l) => l.name,
+  ),
+);
+const missing = labels.filter((x) => !registered.has(x));
+if (missing.length) throw new Error('등록할 이슈 라벨 · ' + missing.join(', '));
 console.log('자동 개발 설정 확인 완료 · ' + pin);
 try {
   const sha = await latest();

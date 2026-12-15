@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createModels } from './model/models.mjs';
-import { createModelUsageTracker } from './model/model-usage.mjs';
+import { createModelUsageTracker, normalizeUsage } from './model/model-usage.mjs';
 import {
   allowed,
   charge,
@@ -63,6 +63,12 @@ export class Development {
         await ctx.save();
       },
       afterCall: async (row: Json) => {
+        const tokens = normalizeUsage(row.agent, row.usage ?? {});
+        if (row.complete && tokens.total !== undefined && !tokens.cacheMismatch) {
+          const field = row.agent + '_observed_tokens';
+          s.counts[field] = (s.counts[field] ?? 0) + tokens.total;
+          s.counts.measured = (s.counts.measured ?? 0) + 1;
+        }
         if (row.responseModel) s.model = row.responseModel;
         await ctx.save();
       },
@@ -79,7 +85,11 @@ export class Development {
 
   async source() {
     const { s, config, branch } = this.ctx;
+    const expected = await this.ctx.repo.head(config.base);
+    requireThat(expected && isSha(expected), 'missing_base', '기준 브랜치를 확인하세요.');
+    this.work.initialize(expected);
     const current = this.work.fetch(config.base);
+    requireThat(current === expected, 'base_moved', '소스 준비 중 기준이 바뀌었습니다.');
     if (!s.base) s.base = current;
     if (s.head)
       requireThat(this.work.fetch(branch) === s.head, 'head_changed', '현재 HEAD가 변경됐습니다.');

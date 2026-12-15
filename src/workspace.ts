@@ -264,7 +264,16 @@ export class Snapshot {
       ? 'AUTHORIZATION: basic ' + Buffer.from('x-access-token:' + token).toString('base64')
       : '';
     fs.mkdirSync(this.dir);
-    execFileSync('git', ['init', '--quiet', '--bare', this.gitDir]);
+  }
+  initialize(base: string) {
+    requireThat(isSha(base), 'missing_base', '기준 커밋을 확인하세요.');
+    execFileSync('git', [
+      'init',
+      '--quiet',
+      '--bare',
+      '--object-format=' + (base.length === 64 ? 'sha256' : 'sha1'),
+      this.gitDir,
+    ]);
   }
   git(args: string[], input?: string, network = false) {
     try {

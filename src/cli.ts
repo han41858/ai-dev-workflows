@@ -47,7 +47,7 @@ async function main() {
       'event',
       '독립 대조 이벤트를 확인하세요.',
     );
-    const tasks = await reconcile(repo, config, key);
+    const tasks = await reconcile(repo, config, key, Date.now(), hash(raw), summary);
     summary('후속 처리 대조 완료 · 재확인 요청 ' + tasks.length + '건');
     return;
   }
@@ -56,18 +56,22 @@ async function main() {
     'mode',
     '지원하지 않는 실행 단계입니다.',
   );
+  const released =
+    env.GITHUB_EVENT_NAME === 'issues' &&
+    event.action === 'unlabeled' &&
+    ['preview', 'ai:manual-merge'].includes(event.label?.name);
   const labeled =
     env.GITHUB_EVENT_NAME === 'issues' &&
     event.action === 'labeled' &&
-    ['ai:develop', 'ai:merge'].includes(event.label?.name);
+    ['ai:develop', 'ai:develop:claude'].includes(event.label?.name);
   requireThat(
-    labeled || env.GITHUB_EVENT_NAME === 'workflow_dispatch',
+    released || labeled || env.GITHUB_EVENT_NAME === 'workflow_dispatch',
     'event',
     '개발 이벤트를 확인하세요.',
   );
-  const issue = Number(labeled ? event.issue?.number : event.inputs?.issue);
+  const issue = Number(released || labeled ? event.issue?.number : event.inputs?.issue);
   requireThat(positive(issue), 'issue', '이슈 번호가 필요합니다.');
-  const resume = !labeled && String(event.inputs.resume) === 'true';
+  const resume = !released && !labeled && String(event.inputs.resume) === 'true';
   if (resume)
     requireThat(
       (await repo.writer(req('GITHUB_ACTOR'))) &&
@@ -86,6 +90,8 @@ async function main() {
       key,
       issue,
       resume,
+      followUp: released,
+      triggerLabel: labeled ? event.label.name : undefined,
       runId: Number(req('GITHUB_RUN_ID')),
       attempt: Number(req('GITHUB_RUN_ATTEMPT')),
       policySHA: hash(raw),
