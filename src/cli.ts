@@ -79,14 +79,12 @@ async function main() {
       'operator',
       '쓰기 권한이 있는 담당자가 재개해야 합니다.',
     );
-  const pub = new GitHub(repo.repo, req('AI_PUBLISH_TOKEN'));
-  const merge = env.AI_MERGE_TOKEN ? new GitHub(repo.repo, env.AI_MERGE_TOKEN) : undefined;
+  const pub = new GitHub(repo.repo, req('AI_GITHUB_TOKEN'));
   const s = await run(
     {
       config,
       repo,
       pub,
-      merge,
       key,
       issue,
       resume,

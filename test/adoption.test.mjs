@@ -77,3 +77,19 @@ test('버전 혼용, 의도하지 않은 권한·입력·표시 이름 변경, �
   writeFileSync(ci, readFileSync(ci, 'utf8').replace('단위 테스트', '새 이름'));
   assert.throws(() => check(root), { code: 'ci_name' });
 });
+
+test('게시와 머지는 단일 PAT를 쓰고 독립 대조와 호환성 검사에는 전달하지 않는다', () => {
+  const caller = (name) => readFileSync('templates/ai-' + name + '.yml', 'utf8');
+  const workflow = caller('development');
+  const { jobs } = parse(workflow);
+  for (const stage of ['develop', 'complete']) {
+    const { env } = jobs[stage].steps.find((step) => step.with?.stage === stage);
+    assert.equal(env.AI_GITHUB_TOKEN, '${{ secrets.AI_GITHUB_TOKEN }}');
+    assert.equal(env.GH_TOKEN, '${{ github.token }}');
+    assert.equal(env.AI_STATE_KEY, '${{ secrets.AI_STATE_KEY }}');
+  }
+  assert.doesNotMatch(workflow, /AI_(PUBLISH|MERGE)_TOKEN/);
+  for (const name of ['reconcile', 'compatibility']) {
+    assert.doesNotMatch(caller(name), /AI_(GITHUB|PUBLISH|MERGE)_TOKEN/);
+  }
+});

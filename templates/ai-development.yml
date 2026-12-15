@@ -50,7 +50,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           AI_STATE_KEY: ${{ secrets.AI_STATE_KEY }}
-          AI_PUBLISH_TOKEN: ${{ secrets.AI_PUBLISH_TOKEN }}
+          AI_GITHUB_TOKEN: ${{ secrets.AI_GITHUB_TOKEN }}
           AI_CODEX_MODEL: ${{ vars.AI_CODEX_MODEL }}
           AI_CLAUDE_MODEL: ${{ vars.AI_CLAUDE_MODEL }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -77,10 +77,9 @@ jobs:
         with:
           stage: complete
         env:
-          AI_MERGE_TOKEN: ${{ secrets.AI_MERGE_TOKEN }}
           GH_TOKEN: ${{ github.token }}
           AI_STATE_KEY: ${{ secrets.AI_STATE_KEY }}
-          AI_PUBLISH_TOKEN: ${{ secrets.AI_PUBLISH_TOKEN }}
+          AI_GITHUB_TOKEN: ${{ secrets.AI_GITHUB_TOKEN }}
           AI_CODEX_MODEL: ${{ vars.AI_CODEX_MODEL }}
           AI_CLAUDE_MODEL: ${{ vars.AI_CLAUDE_MODEL }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}

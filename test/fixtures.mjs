@@ -173,7 +173,6 @@ export function project(t, name, format = 'sha1') {
     triggerLabel: issue.labels[0].name,
     repo: api,
     pub: api,
-    merge: api,
     key: 's'.repeat(48),
     resume: false,
     policySHA: hash(raw),

@@ -28,7 +28,6 @@ export interface Runtime {
   config: Policy;
   repo: GitHub;
   pub: GitHub;
-  merge?: GitHub;
   key: string;
   issue: number;
   runId: number;
