@@ -4,6 +4,7 @@ import { createModels } from './model/models.mjs';
 import { createModelUsageTracker, normalizeUsage } from './model/model-usage.mjs';
 import {
   allowed,
+  existingOnly,
   charge,
   hash,
   Halt,
@@ -46,6 +47,16 @@ function checkedPaths(work: Snapshot, config: Policy, base: string, tree: string
     .filter(Boolean);
   for (const path of paths)
     requireThat(allowed(path, config), 'protected_path', '변경에 보호된 파일이 있습니다.');
+  for (const p of paths.filter((p) => existingOnly(p, config))) {
+    const mode = (ref: string) =>
+      work.git(['ls-tree', '-z', ref, '--', ':(literal)' + p]).split(' ')[0];
+    const original = mode(base);
+    requireThat(
+      ['100644', '100755'].includes(original) && original === mode(tree),
+      'existing_only',
+      '기준 파일의 내용만 변경하세요.',
+    );
+  }
   return paths;
 }
 
