@@ -22,8 +22,6 @@
   </picture>
 </p>
 
-한도 초과, 권한 오류, 승인이나 기준의 불일치는 어느 단계에서든 사람 확인 상태로 멈춥니다. 대기 상태의 세부와 복구 방법은 [운영과 복구](docs/operations.md)에 있습니다.
-
 ## 시작하기
 
 - [도입과 권한 설정](docs/adoption.md) · [운영과 복구](docs/operations.md) · [버전 갱신과 복귀](docs/updates.md)
