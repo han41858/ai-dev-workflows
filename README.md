@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/logo.svg" alt="AI 개발 워크플로 로고" width="160">
+</p>
+
 # AI 개발 워크플로
 
 한 프로젝트에서 발견한 자동 개발 장애를 한 번 고치고, 여러 저장소가 고정 SHA를 갱신해 같은 수정과 회귀 검사를 받아 쓰는 GitHub Action입니다. 공통 운영 기준은 [ai-native](https://github.com/han41858/ai-native/blob/main/docs/ai-automation.md), 설계 근거는 [이슈 31](https://github.com/han41858/ai-native/issues/31)에 있습니다.
