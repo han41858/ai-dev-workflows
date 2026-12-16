@@ -38,7 +38,7 @@ PR의 CI를 시작할 수 있는 fine-grained PAT를 대상 저장소로 제한�
 | `ci.workflow`, `ci.jobs`        | `pull_request` CI 파일명과 최신 실행에서 각각 한 번 보고되는 Job 표시 이름. 정적인 이름과 명시적인 `timeout-minutes` 필요                             |
 | `limits`                        | 개발·리뷰별 턴, 요청별 입력 바이트와 출력 토큰, 편집 수, 무응답·요청 제한 밀리초, 누적 요청·보완·단계별 보완·기준 갱신·시도 횟수, Job별 처리 시간(분) |
 | `sequential`, `closeParent`     | 순차 처리 허용 여부와 상위 자동 종료 여부입니다. 직접 하위 전체의 완료가 곧 상위 완료인 경우에만 closeParent를 true로 둡니다. 생략 시 집계만 합니다.  |
-| `preview`                       | 프로젝트에 맞게 artifact 이름 또는 environment와 host를 지정합니다. 설정 없이 preview가 요청되면 머지를 차단합니다.                                   |
+| `preview`                       | artifact 또는 environment와 전용 host나 vercel 설정을 지정합니다. 설정 없이 preview가 요청되면 머지를 차단합니다.                                     |
 
 필수 검사가 없거나 실행할 수 없으면 게시하지 않습니다. 검사 컨테이너는 외부 통신·호스트 비밀·Docker 소켓을 제공하지 않습니다. 포맷은 임시 복사본에서 실행하고 다른 파일의 변경을 거부합니다. 검사는 읽기 전용 마운트를 컨테이너 내부의 임시 디렉터리에 복사한 뒤 실행합니다. 각 검사 단계의 산출물은 다음 단계로 전달되지 않습니다.
 
@@ -70,5 +70,22 @@ node scripts/adopt.ts ../project --check
 
 - **ZIP** — [예제 CI](../examples/automatic/ci.yml)는 테스트 후 같은 저장소의 AI PR HEAD에서 예제 소스를 `preview`라는 Actions artifact로 게시합니다. 실제 앱에서는 설치 파일 경로로 바꾸고 같은 이름의 최신 산출물 하나만 유지합니다. 필요하면 해당 SHA에서 읽기 전용 격리 빌드를 수행합니다.
 - **배포 URL** — [설정 예제](../examples/manual/ai-development.json)의 environment는 GitHub Deployment 환경 이름입니다. 프로젝트의 Vercel 연동 등이 실제 HEAD에 성공 상태와 고유한 HTTPS environment_url을 기록해야 합니다. host에는 가능한 한 좁은 도메인을 지정합니다. 공용 접미사 대신 프로젝트 전용 호스트를 사용하세요. 해당 호스트와 하위 도메인만 허용하며 인증정보·쿼리·프래그먼트가 있는 URL은 거부합니다. PR 댓글만 게시하는 연동은 Deployment 기록을 추가해야 합니다.
-- **호스트 선택** — 예제의 `preview.example.com`을 프로젝트가 관리하는 실제 도메인으로 교체합니다. `build-17.preview.example.com`은 허용되지만 `other-preview.example.com`은 제외됩니다. Vercel 기본 주소 `project-abc.vercel.app`은 `project.vercel.app`의 하위 도메인이 아닙니다. 기본 주소를 쓰려면 Deployment에 기록되는 실제 고정 호스트를 정확히 지정하세요. 배포마다 호스트가 달라지면 전용 도메인 아래에 커밋별 주소를 제공하거나 ZIP을 사용하세요. 접두어 일치는 지원하지 않으며 `vercel.app` 전체를 허용하면 다른 프로젝트 주소도 통과합니다.
+- **고정 호스트** — 예제의 `preview.example.com`을 프로젝트가 관리하는 실제 도메인으로 교체합니다. `build-17.preview.example.com`은 허용되지만 `other-preview.example.com`은 제외됩니다. 공용 호스트 `vercel.app`은 설정 단계에서 거부합니다.
+- **Vercel 동적 호스트** — 아래 예시처럼 `preview`에서 `environment`와 `vercel`을 함께 지정합니다. `project`와 `scope`는 실제 생성된 배포 주소의 프로젝트명과 소유자 또는 팀의 슬러그입니다. `host`와 함께 지정할 수 없습니다.
+
+```json
+{
+  "preview": {
+    "environment": "Preview",
+    "vercel": { "project": "sample-app", "scope": "demo-team" }
+  }
+}
+```
+
+Vercel 모드에서는 `sample-app-<빌드 ID>-demo-team.vercel.app`처럼 빌드 ID만 소문자 영숫자 9자리로 바뀌는 주소를 허용합니다. 브랜치 별칭이나 이름이 잘린 주소는 지원하지 않습니다. 현재 PR HEAD와 환경이 일치하는 Deployment와 그 최신 Status의 작성자가 모두 GitHub의 `vercel[bot]`(Bot, ID 35613825)이고 최신 상태가 성공해야 합니다. 작성자가 다르거나 최신 상태가 실패하면 이전 성공 기록을 사용하지 않고 머지를 보류합니다.
+
+호스트 형식은 URL 범위를 제한합니다. 배포 출처는 Deployment와 최신 Status의 작성자를 모두 검사해 확인합니다. 동일한 SHA와 환경에서 GitHub가 반환한 첫 배포만 검사하므로 여러 프로젝트가 한 환경을 공유하는 구성은 지원하지 않습니다. 프로젝트별로 환경을 구분하세요.
+
+병렬 PR을 지원하려면 다른 PR의 배포 후에도 기존 배포 상태가 `success`로 유지되는지 확인하세요. 최신 상태가 `inactive`로 바뀌면 해당 PR의 머지를 보류합니다.
+
 - 프로젝트의 프리뷰는 운영 데이터와 비밀값에 접근하지 않도록 분리합니다. 대상 접근 권한과 결과물 내용을 사람이 확인합니다. 만료되었거나 생성되지 않은 산출물은 프로젝트에서 재생성하고 같은 이슈 번호로 대조합니다.

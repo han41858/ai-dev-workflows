@@ -2,6 +2,16 @@ import { has, type Json } from './github/client.ts';
 import { positive, requireThat } from './policy.ts';
 import type { Session } from './session.ts';
 
+function vercelBot(author?: Json) {
+  return author?.id === 35613825 && author.login === 'vercel[bot]' && author.type === 'Bot';
+}
+
+function vercelHost(host: string, { project, scope }: { project: string; scope: string }) {
+  // Only the generated deployment ID varies. Branch aliases can move to another HEAD.
+  const build = host.slice(project.length + 1, -`-${scope}.vercel.app`.length);
+  return /^[a-z0-9]{9}$/.test(build) && host === `${project}-${build}-${scope}.vercel.app`;
+}
+
 // Consume GitHub metadata only. No candidate files, artifact downloads or outbound requests to preview URLs.
 export async function result(ctx: Session) {
   const { repo, config: c, s } = ctx;
@@ -41,9 +51,10 @@ export async function result(ctx: Session) {
     const d = deployments.find(
       (v) => v.sha === s.head && v.environment === p.environment && positive(v.id),
     );
-    if (!d) return;
+    if (!d || ('vercel' in p && !vercelBot(d.creator))) return;
     const [status] = await repo.list('/deployments/' + d.id + '/statuses');
     if (status?.state !== 'success' || !status.environment_url) return;
+    if ('vercel' in p && !vercelBot(status.creator)) return;
     const u = new URL(status.environment_url);
     requireThat(
       u.protocol === 'https:' &&
@@ -52,7 +63,9 @@ export async function result(ctx: Session) {
         !u.port &&
         !u.search &&
         !u.hash &&
-        (u.hostname === p.host || u.hostname.endsWith('.' + p.host)),
+        ('vercel' in p
+          ? vercelHost(u.hostname, p.vercel)
+          : u.hostname === p.host || u.hostname.endsWith('.' + p.host)),
       'preview_host',
       '배포 URL과 허용 호스트를 확인하세요.',
     );
