@@ -175,3 +175,17 @@ test('이전 기본 호출부만 수동 재개 입력을 포함하도록 갱신�
   assert.match(readFileSync(path, 'utf8'), /manual_ci_attempt:/);
   assert.equal(check(root).pin, fixed);
 });
+
+test('설치와 호환성 검사에서 리뷰 전용 예외의 보호 범위를 동일하게 확인한다', (t) => {
+  const { root } = target(t, 'automatic');
+  const file = join(root, '.github/ai-development.json');
+  const config = JSON.parse(readFileSync(file, 'utf8'));
+  config.reviewReadOnly = ['src/internal/contract.ts'];
+  writeFileSync(file, JSON.stringify(config));
+  install(root, fixed);
+  assert.deepEqual(check(root).config.reviewReadOnly, config.reviewReadOnly);
+  config.reviewReadOnly = ['src/public.ts'];
+  writeFileSync(file, JSON.stringify(config));
+  assert.throws(() => check(root), { code: 'review_read_only' });
+  assert.throws(() => install(root, previous), { code: 'review_read_only' });
+});

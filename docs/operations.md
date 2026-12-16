@@ -66,6 +66,7 @@ Actions의 성공은 실행 자체의 결과입니다. `needs_human`은 담당�
 | `waiting_preview`                                                                           | 이슈에 게시된 현재 결과물을 확인하고 라벨을 제거합니다. 이미 제거했으면 다시 붙여 제거합니다.             |
 | `manual_release`                                                                            | 쓰기 권한자가 수동 머지 보류 라벨을 다시 붙여 해제한 뒤 수동 재개합니다.                                  |
 | `preview_config`, `preview_host`                                                            | 산출물 이름·배포 환경·호스트와 아래 Vercel 점검 항목을 확인합니다. 정책 변경 시 기존 작업을 인계합니다.   |
+| `review_read_only`                                                                          | 리뷰 전용 경로가 protect에 포함된 정확한 파일인지, 내장 보호 대상인지 확인합니다.                         |
 | `existing_only`                                                                             | 기준 커밋의 기존 파일 내용만 변경하도록 요청 범위를 확인합니다.                                           |
 | `edit_config`, `dependency_config`                                                          | 편집 경로·중첩 패턴과 선행 작업 옵션의 형식을 확인합니다.                                                 |
 | `policy_version`                                                                            | 설정과 세 호출부의 v2 전환 여부를 확인합니다.                                                             |

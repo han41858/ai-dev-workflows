@@ -54,6 +54,7 @@ export interface Policy {
   };
   allow: string[];
   protect: string[];
+  reviewReadOnly?: string[];
   image: string;
   format: Stage;
   checks: Stage[];
@@ -227,6 +228,15 @@ export function parsePolicy(raw: string): Policy {
     '허용·보호 경로를 확인하세요.',
   );
   requireThat(
+    c.reviewReadOnly === undefined ||
+      (validList(c.reviewReadOnly, 0) &&
+        c.reviewReadOnly.every(
+          (p) => safeSource(p) && !/[*?\[\]{}]/.test(p) && c.protect.some(matchesPath(p)),
+        )),
+    'review_read_only',
+    '리뷰 전용 파일은 내장 보호 대상이 아닌 protect 아래의 정확한 경로로 지정하세요.',
+  );
+  requireThat(
     typeof c.image === 'string' &&
       /^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/.test(c.image) &&
       stage(c.format) &&
@@ -299,13 +309,21 @@ function withinEditRules(p: string, e: Policy['edits']) {
     );
 }
 
-export function allowed(p: string, c: Policy) {
-  const matches = (v: string) => (v.endsWith('/') ? p.startsWith(v) : p === v);
+function matchesPath(p: string) {
+  return (v: string) => (v.endsWith('/') ? p.startsWith(v) : p === v);
+}
+function safeSource(p: string) {
   return (
     safePath(p) &&
     !/(^|\/)(?:\.github|\.git[^/]*|\.env[^/]*|\.ssh|\.aws|\.npmrc|\.netrc|\.yarnrc[^/]*|node_modules|AGENTS\.md|[^/]*\.(?:key|pem|p12|pfx))($|\/)/i.test(
       p,
-    ) &&
+    )
+  );
+}
+export function allowed(p: string, c: Policy) {
+  const matches = matchesPath(p);
+  return (
+    safeSource(p) &&
     c.allow.some(matches) &&
     !c.protect.some(matches) &&
     withinEditRules(p, c.edits)

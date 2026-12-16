@@ -100,7 +100,12 @@ function segment(s: string, n: number) {
     .join('\n')
     .slice(0, 24000);
 }
-export function explorer(dir: string, policy: Policy, diff: string) {
+export function explorer(
+  dir: string,
+  policy: Policy,
+  diff: string,
+  review?: { work: Snapshot; head: string },
+) {
   // A filename allowlist for writes must not hide dependencies from the reviewer.
   const readPolicy = { ...policy, edits: { ...policy.edits, patterns: undefined } };
   const paths = files(dir)
@@ -111,8 +116,14 @@ export function explorer(dir: string, policy: Policy, diff: string) {
     { path, line, query, offset }: { path: string; line: number; query: string; offset: number },
   ) => {
     if (name === 'read_diff') return segment(diff, line);
-    if (name === 'read_file')
-      return paths.includes(path) ? segment(read(dir, path), line) : '조회할 수 없습니다.';
+    if (name === 'read_file') {
+      if (paths.includes(path)) return segment(read(dir, path), line);
+      if (review && policy.reviewReadOnly?.includes(path)) {
+        const text = review.work.reviewText(review.head, path);
+        if (text !== undefined) return segment(text, line);
+      }
+      return '조회할 수 없습니다.';
+    }
     const hits: string[] = [];
     for (const p of paths) {
       if (name === 'list_files') {
@@ -367,6 +378,15 @@ export class Snapshot {
     } catch {
       throw new Halt('git_failed', 'Git 작업 결과와 작업 브랜치를 확인하세요.');
     }
+  }
+  // Read the immutable blob, never an untracked file or a symlink in the checkout.
+  reviewText(head: string, path: string) {
+    if (!isSha(head) || !safePath(path)) return;
+    const entry = this.git(['ls-tree', '-z', head, '--', ':(literal)' + path]);
+    const match = /^100(?:644|755) blob ([a-f0-9]+)\t([^\0]+)\0$/.exec(entry);
+    if (!match || match[2] !== path) return;
+    const text = this.git(['cat-file', 'blob', match[1]]);
+    if (!/[\0\uFFFD]/.test(text)) return text;
   }
   fetch(ref: string) {
     this.git(['fetch', '--quiet', '--no-tags', this.remote, 'refs/heads/' + ref], undefined, true);
