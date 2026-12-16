@@ -189,3 +189,31 @@ test('설치와 호환성 검사에서 리뷰 전용 예외의 보호 범위를 
   assert.throws(() => check(root), { code: 'review_read_only' });
   assert.throws(() => install(root, previous), { code: 'review_read_only' });
 });
+
+test('호환성 검사에 등록한 리뷰 전용 경로를 출력한다', async (t) => {
+  const { root } = target(t, 'automatic');
+  const config = JSON.parse(readConfig('automatic'));
+  config.reviewReadOnly = ['src/internal/[id].ts', 'src/internal/{slug}.ts'];
+  writeFileSync(join(root, '.github/ai-development.json'), JSON.stringify(config));
+  install(root, fixed);
+  const { labels } = await import('../src/github/client.ts');
+  const lines = [];
+  t.mock.method(console, 'log', (line) => lines.push(line));
+  t.mock.method(globalThis, 'fetch', async (url) =>
+    String(url).includes('/labels?')
+      ? Response.json(labels.map((name) => ({ name })))
+      : new Response(null, { status: 404 }),
+  );
+  const old = process.env.GITHUB_REPOSITORY;
+  const argv = process.argv;
+  try {
+    process.env.GITHUB_REPOSITORY = config.repository;
+    process.argv = [...argv.slice(0, 2), root];
+    await import('../scripts/check.ts');
+  } finally {
+    process.argv = argv;
+    if (old === undefined) delete process.env.GITHUB_REPOSITORY;
+    else process.env.GITHUB_REPOSITORY = old;
+  }
+  for (const file of config.reviewReadOnly) assert.ok(lines.some((line) => line.includes(file)));
+});

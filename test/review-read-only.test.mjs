@@ -25,7 +25,8 @@ test('리뷰 예외는 명시적 보호 범위의 정확한 파일만 허용한�
     'checks/',
     'checks/*.ts',
     'checks/a?.ts',
-    'checks/[ab].ts',
+    'checks/id_rsa',
+    'checks/secrets.json',
     '/checks/a',
   ]) {
     assert.throws(
@@ -62,6 +63,10 @@ test('독립 리뷰의 read_file만 현재 후보의 지정 파일을 요청할 
   writeFileSync(join(local.dir, path), 'candidate-marker');
   writeFileSync(join(local.dir, 'checks/other.mjs'), 'other-marker');
   writeFileSync(join(local.dir, 'checks/data.bin'), 'binary\0marker');
+  const routes = ['checks/[id]/page.tsx', 'checks/{slug}.ts'];
+  mkdirSync(join(local.dir, 'checks/[id]'));
+  for (const file of routes) writeFileSync(join(local.dir, file), 'route-marker');
+  writeFileSync(join(local.dir, 'checks/slug.ts'), 'neighbor-marker');
   local.git('add', 'checks');
   local.git('commit', '-qm', 'fixture');
   const head = local.git('rev-parse', 'HEAD');
@@ -74,7 +79,7 @@ test('독립 리뷰의 read_file만 현재 후보의 지정 파일을 요청할 
   const ctx = {
     rt: {},
     s: { base: head, head, developer: 'codex' },
-    config: policy([path, 'checks/data.bin', 'checks/missing']),
+    config: policy([...routes, path, 'checks/data.bin', 'checks/missing']),
     guard: async () => ({}),
     save: async () => {},
   };
@@ -85,6 +90,11 @@ test('독립 리뷰의 read_file만 현재 후보의 지정 파일을 요청할 
   assert.equal(read(dev, path), '조회할 수 없습니다.');
   assert.equal(JSON.parse(dev.context).reviewReadOnly, undefined);
   const review = await ask('review');
+  for (const file of routes) {
+    assert.equal(read(dev, file), '조회할 수 없습니다.');
+    assert.match(read(review, file), /route-marker/);
+  }
+  assert.equal(read(review, 'checks/slug.ts'), '조회할 수 없습니다.');
   assert.doesNotMatch(review.context, /candidate-marker/);
   assert.match(read(review, path), /candidate-marker/);
   assert.ok(JSON.parse(review.context).reviewReadOnly.includes(path));

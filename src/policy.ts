@@ -231,7 +231,13 @@ export function parsePolicy(raw: string): Policy {
     c.reviewReadOnly === undefined ||
       (validList(c.reviewReadOnly, 0) &&
         c.reviewReadOnly.every(
-          (p) => safeSource(p) && !/[*?\[\]{}]/.test(p) && c.protect.some(matchesPath(p)),
+          (p) =>
+            safeSource(p) &&
+            !/[*?]/.test(p) &&
+            !/(^|\/)(?:id_(?:rsa|dsa|ecdsa|ed25519)|(?:secrets?|credentials)\.(?:json|ya?ml|toml))$/i.test(
+              p,
+            ) &&
+            c.protect.some(matchesPath(p)),
         )),
     'review_read_only',
     '리뷰 전용 파일은 내장 보호 대상이 아닌 protect 아래의 정확한 경로로 지정하세요.',

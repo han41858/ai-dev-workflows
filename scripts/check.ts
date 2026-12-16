@@ -7,6 +7,10 @@ requireThat(
   'target',
   '설정의 repository가 다릅니다.',
 );
+for (const path of config.reviewReadOnly ?? []) {
+  // Escape legacy Actions command markers in untrusted PR paths.
+  console.log('리뷰 전용 보호 파일 · ' + JSON.stringify(path).replaceAll('##[', '##%5B'));
+}
 const registered = new Set(
   (await new GitHub(config.repository, process.env.GH_TOKEN ?? '').list('/labels')).map(
     (l) => l.name,
