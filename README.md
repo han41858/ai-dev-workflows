@@ -15,63 +15,12 @@
 3. 필수 CI와 독립 리뷰를 확인합니다. `preview`가 있으면 작업 브랜치 결과물을 제공하고 사람 확인을 기다립니다. 자동 머지는 대상 브랜치별로 직렬화하고 기준 갱신 시 다시 검사합니다.
 4. 별도 워크플로가 실행 누락과 중단을 찾아 실제 이슈·PR과 대조합니다. 머지가 확인되면 이슈의 완료 종료까지 확인합니다.
 
-```mermaid
-flowchart TD
-    start(["쓰기 권한자가 이슈에 개발 라벨 부여<br/>ai:develop · ai:develop:claude"])
-    reconcile[["대조 워크플로 · 30분마다<br/>대기 · 중단을 실제 이슈 · PR과 대조"]]
-    human[/"사람 확인 상태<br/>needs_human · ci_failed"/]
-
-    subgraph dev ["개발 Job"]
-        pre{"승인 · 정책 ·<br/>선행 작업 확인"}
-        waitDep(["선행 완료 대기"])
-        code["개발 모델이 변경 제안<br/>탐색과 편집 계획만, 셸 없음"]
-        check{"격리된 Docker에서<br/>포맷 · 검사"}
-        draft["작업 브랜치 게시 · Draft PR"]
-        review{"다른 공급자의<br/>독립 리뷰"}
-        ready["검토 준비로 전환"]
-    end
-
-    subgraph done ["완료 Job · 대상 브랜치별 직렬"]
-        ci{"필수 CI"}
-        waitCi(["CI 대기"])
-        ciFailed[/"사람 확인 · ci_failed"/]
-        base{"자동 머지이고<br/>기준 브랜치가 바뀜?"}
-        refresh["기준 갱신 ·<br/>재검사 · 재리뷰"]
-        preview{"preview 라벨?"}
-        waitPreview(["결과물 제공 ·<br/>사람 확인 대기"])
-        hold{"ai:manual-merge?"}
-        waitMerge(["사람의 머지 대기"])
-        merge["재확인 후 squash 머지"]
-    end
-
-    close(["이슈 완료 종료"])
-
-    start --> pre
-    reconcile -. "누락된 단계부터 재실행" .-> pre
-    human -. "원인 해결 후 수동 재개" .-> pre
-    pre -- "선행 미완료" --> waitDep
-    pre -- "통과" --> code
-    code --> check
-    check -- "실패 · 보완" --> code
-    check -- "통과" --> draft
-    draft --> review
-    review -- "차단 지적 · 보완" --> code
-    review -- "통과" --> ready
-    ready --> ci
-    ci -- "진행 중" --> waitCi
-    ci -- "실패" --> ciFailed
-    ci -- "통과" --> base
-    base -- "예" --> refresh
-    refresh --> ci
-    base -- "아니오" --> preview
-    preview -- "있음" --> waitPreview
-    waitPreview -- "라벨 제거로 확인" --> hold
-    preview -- "없음" --> hold
-    hold -- "있음" --> waitMerge
-    hold -- "없음" --> merge
-    waitMerge -- "머지 확인" --> close
-    merge --> close
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/flow-dark.svg">
+    <img src="docs/flow-light.svg" alt="개발 라벨 부여에서 개발 Job과 완료 Job을 거쳐 이슈 완료 종료까지의 동작 순서도" width="760">
+  </picture>
+</p>
 
 한도 초과, 권한 오류, 승인이나 기준의 불일치는 어느 단계에서든 사람 확인 상태로 멈춥니다. 대기 상태의 세부와 복구 방법은 [운영과 복구](docs/operations.md)에 있습니다.
 
