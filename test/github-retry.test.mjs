@@ -18,7 +18,13 @@ function broken(code = 'EPIPE') {
     cause: Object.assign(new Error('private-token'), { code }),
   });
 }
-for (const code of ['EPIPE', 'ECONNRESET', 'UND_ERR_SOCKET', 'ETIMEDOUT']) {
+for (const code of [
+  'EPIPE',
+  'ECONNRESET',
+  'UND_ERR_SOCKET',
+  'ETIMEDOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+]) {
   test(code + ' · 조회만 새 연결로 한 번 복구한다', async (t) => {
     const logs = t.mock.method(console, 'error', () => {});
     let signal;

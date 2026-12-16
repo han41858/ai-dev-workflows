@@ -40,7 +40,8 @@ function connectionCode(error: unknown) {
   return code === 'EPIPE' ||
     code === 'ECONNRESET' ||
     code === 'UND_ERR_SOCKET' ||
-    code === 'ETIMEDOUT'
+    code === 'ETIMEDOUT' ||
+    code === 'UND_ERR_CONNECT_TIMEOUT'
     ? code
     : undefined;
 }
