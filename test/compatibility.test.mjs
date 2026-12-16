@@ -8,7 +8,7 @@ import { planFor } from '../src/session.ts';
 import { GitHub } from '../src/github/client.ts';
 import { Journal } from '../src/github/journal.ts';
 import { project, readConfig } from './fixtures.mjs';
-import { edit, validate } from '../src/workspace.ts';
+import { edit, validate, explorer } from '../src/workspace.ts';
 import { Development } from '../src/development.ts';
 const raw = JSON.parse(readConfig('automatic'));
 const config = {
@@ -177,6 +177,83 @@ test('편집 예외는 확장자에만 적용하고 경로·숨김·설정·보�
     code: 'protected_path',
   });
 });
+test('파일명 편집 제한은 도우미 조회를 막지 않고 기존 보호 범위는 유지한다', (t) => {
+  const { local } = project(t, 'automatic');
+  const policy = {
+    ...raw,
+    protect: ['src/private.ts'],
+    edits: { patterns: { 'src/': ['*.spec.ts'] }, excludePatterns: ['*.config.ts'] },
+  };
+  for (const name of ['helper.ts', 'private.ts', 'a.config.ts'])
+    writeFileSync(join(local.dir, 'src', name), 'fixture');
+  const inspect = explorer(local.dir, policy, '');
+  assert.match(inspect('read_file', { path: 'src/helper.ts', line: 1 }), /fixture/);
+  for (const name of ['private.ts', 'a.config.ts'])
+    assert.doesNotMatch(inspect('read_file', { path: 'src/' + name, line: 1 }), /fixture/);
+  assert.equal(allowed('src/helper.ts', policy), false);
+  assert.equal(allowed('src/a.spec.TS', policy), false);
+});
+test('기존 파일 한정과 경로별 패턴은 전체 허용 범위를 좁힌다', (t) => {
+  const { local } = project(t, 'automatic');
+  const policy = parsePolicy(
+    JSON.stringify({
+      ...raw,
+      allow: ['src/', 'spec/'],
+      edits: { existingOnly: ['src/', 'spec/'], patterns: { 'spec/': ['*.spec.ts'] } },
+    }),
+  );
+  assert.ok(allowed('spec/a.spec.ts', policy));
+  for (const path of ['spec/helpers.ts', 'spec/sub/a.spec.ts'])
+    assert.equal(allowed(path, policy), false);
+  const path = 'src/sum.mjs';
+  const before = readFileSync(join(local.dir, path), 'utf8');
+  assert.ok(edit(local.dir, [{ path, before, after: 'new' }], policy));
+  for (const change of [
+    { path, before, after: null },
+    { path: 'spec/new.spec.ts', before: null, after: 'new' },
+  ]) {
+    assert.throws(() => edit(local.dir, [change], policy), { code: 'existing_only' });
+    assert.throws(() => validate(local.dir, new Map([[change.path, change.after]]), policy), {
+      code: 'existing_only',
+    });
+  }
+});
+test('기존 파일에 한정한 편집은 실제 Git 게시와 기준 갱신 후에도 허용한다', async (t) => {
+  const { rt, hooks, local } = project(t, 'automatic');
+  rt.config.edits = { existingOnly: ['src/'], patterns: { 'src/': ['*.mjs'] } };
+  const original = await run(rt, 'develop', hooks);
+  assert.equal(original.status, 'waiting_merge');
+  local.advance();
+  const next = await run(rt, 'complete', hooks);
+  assert.equal(next.status, 'waiting_ci');
+  assert.notEqual(original.head, next.head);
+  assert.equal(next.validated, next.reviewed);
+});
+
+test('게시 대상 트리의 기존 파일 삭제, 생성, 실행 권한 변경을 차단한다', async () => {
+  for (const modes of [
+    ['100644', ''],
+    ['', '100644'],
+    ['100644', '100755'],
+  ]) {
+    const work = {
+      git(args) {
+        return args[0] === 'diff' ? 'src/a.ts\0' : modes.shift();
+      },
+    };
+    const config = { ...c, edits: { existingOnly: ['src/'] } };
+    await assert.rejects(
+      Development.prototype.publish.call(
+        { work, ctx: { config, s: {} } },
+        'tree',
+        [],
+        'base',
+        'update',
+      ),
+      { code: 'existing_only' },
+    );
+  }
+});
 test('게시 직전 삭제·이름 변경의 양쪽 경로를 검사한다', async () => {
   const work = {
     git(args) {
@@ -229,6 +306,11 @@ test('잘못된 옵션은 무시하지 않고 설정 오류로 처리한다', ()
     });
   }
   for (const edits of [
+    { existingOnly: ['src'] },
+    { existingOnly: ['../'] },
+    { patterns: { 'test/': ['*.ts'], 'test/sub/': ['*.ts'] } },
+    { patterns: { 'test/': ['**.ts'] } },
+    { patterns: { 'test/': ['sub/*.ts'] } },
     { extensions: [] },
     { extensions: ['ts'] },
     { extraFiles: ['src/one'] },

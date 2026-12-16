@@ -3,7 +3,16 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { allowed, Halt, isSha, requireThat, safePath, type Policy, type Stage } from './policy.ts';
+import {
+  existingOnly,
+  allowed,
+  Halt,
+  isSha,
+  requireThat,
+  safePath,
+  type Policy,
+  type Stage,
+} from './policy.ts';
 
 export type Edit = { path: string; before: string | null; after: string | null };
 export type Changes = Map<string, string | null>;
@@ -28,6 +37,11 @@ export function edit(d: string, edits: Edit[], c: Policy): Changes {
   const blocked = new Set<string>();
   for (const [i, { path: p, before, after }] of edits.entries()) {
     requireThat(allowed(p, c), 'protected_path', '허용 범위 밖의 경로입니다.');
+    requireThat(
+      !existingOnly(p, c) || (before !== null && after !== null),
+      'existing_only',
+      '기존 파일 내용만 수정할 수 있습니다.',
+    );
     if (blocked.has(p)) continue;
     const path = join(d, p);
     let current;
@@ -87,8 +101,10 @@ function segment(s: string, n: number) {
     .slice(0, 24000);
 }
 export function explorer(dir: string, policy: Policy, diff: string) {
+  // A filename allowlist for writes must not hide dependencies from the reviewer.
+  const readPolicy = { ...policy, edits: { ...policy.edits, patterns: undefined } };
   const paths = files(dir)
-    .filter((p) => allowed(p, policy) || p === 'AGENTS.md')
+    .filter((p) => allowed(p, readPolicy) || p === 'AGENTS.md')
     .sort();
   return (
     name: string,
@@ -241,8 +257,15 @@ export function validate(
   runner: Runner = docker,
   baseDir = dir,
 ) {
-  for (const path of changes.keys())
+  for (const [path, value] of changes) {
     requireThat(allowed(path, c), 'protected_path', '검증 대상에 보호된 경로가 있습니다.');
+    if (existingOnly(path, c))
+      requireThat(
+        value !== null && fs.lstatSync(join(baseDir, path), { throwIfNoEntry: false })?.isFile(),
+        'existing_only',
+        '기준 커밋의 일반 파일만 수정할 수 있습니다.',
+      );
+  }
   const candidate = fs.mkdtempSync(join(tmpdir(), 'ai-candidate-'));
   try {
     fs.cpSync(dir, candidate, { recursive: true });
@@ -266,6 +289,12 @@ export function validate(
     );
     const final = new Map(changes);
     for (const p of changed) {
+      if (existingOnly(p, c))
+        requireThat(
+          fs.statSync(join(candidate, p)).mode === fs.statSync(join(baseDir, p)).mode,
+          'existing_only',
+          '기존 파일 권한을 유지하세요.',
+        );
       const data = read(candidate, p);
       requireThat(!data.includes('\0'), 'format_scope', '포맷 결과가 일반 텍스트가 아닙니다.');
       final.set(p, data);

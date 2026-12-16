@@ -44,6 +44,8 @@ export interface Policy {
   dependencies?: { body?: boolean; githubCompletion?: boolean; previousBases?: string[] };
   edits?: {
     extensions?: string[];
+    existingOnly?: string[];
+    patterns?: Record<string, string[]>;
     extraFiles?: string[];
     excludeHidden?: boolean;
     excludePatterns?: string[];
@@ -152,6 +154,8 @@ export function parsePolicy(raw: string): Policy {
         Object.keys(e).every((k) =>
           [
             'extensions',
+            'existingOnly',
+            'patterns',
             'extraFiles',
             'excludeHidden',
             'excludePatterns',
@@ -161,6 +165,22 @@ export function parsePolicy(raw: string): Policy {
         ) &&
         [e.excludeHidden, e.strictNames].every((v) => v === undefined || typeof v === 'boolean') &&
         (e.maxPathLength === undefined || positive(e.maxPathLength)) &&
+        (e.existingOnly === undefined ||
+          (validList(e.existingOnly) && e.existingOnly.every(directory))) &&
+        (e.patterns === undefined ||
+          (e.patterns &&
+            typeof e.patterns === 'object' &&
+            !Array.isArray(e.patterns) &&
+            Object.keys(e.patterns).length > 0 &&
+            Object.keys(e.patterns).every(
+              (dir, _, dirs) => !dirs.some((other) => other !== dir && dir.startsWith(other)),
+            ) &&
+            Object.entries(e.patterns).every(
+              ([dir, patterns]) =>
+                directory(dir) &&
+                validList(patterns) &&
+                patterns.every((x: string) => /^[a-zA-Z0-9_.*-]+$/.test(x) && !x.includes('**')),
+            ))) &&
         (e.extensions === undefined ||
           (validList(e.extensions) && e.extensions.every((x) => /^\.[a-zA-Z0-9]+$/.test(x)))) &&
         (e.extraFiles === undefined ||
@@ -252,8 +272,18 @@ export function parsePolicy(raw: string): Policy {
   return c;
 }
 
+function directory(value: string) {
+  return value.endsWith('/') && safePath(value.slice(0, -1));
+}
+export function existingOnly(p: string, c: Policy) {
+  return c.edits?.existingOnly?.some((dir) => p.startsWith(dir)) ?? false;
+}
 function withinEditRules(p: string, e: Policy['edits']) {
   if (!e) return true;
+  for (const [dir, patterns] of Object.entries(e.patterns ?? {})) {
+    if (p.startsWith(dir) && !patterns.some((pattern) => matchesGlob(p.slice(dir.length), pattern)))
+      return false;
+  }
   if (e.maxPathLength && p.length > e.maxPathLength) return false;
   if (e.extensions && !e.extensions.some((x) => p.endsWith(x)) && !e.extraFiles?.includes(p))
     return false;
