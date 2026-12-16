@@ -175,3 +175,44 @@ test('이전 기본 호출부만 수동 재개 입력을 포함하도록 갱신�
   assert.match(readFileSync(path, 'utf8'), /manual_ci_attempt:/);
   assert.equal(check(root).pin, fixed);
 });
+
+test('설치와 호환성 검사에서 리뷰 전용 예외의 보호 범위를 동일하게 확인한다', (t) => {
+  const { root } = target(t, 'automatic');
+  const file = join(root, '.github/ai-development.json');
+  const config = JSON.parse(readFileSync(file, 'utf8'));
+  config.reviewReadOnly = ['src/internal/contract.ts'];
+  writeFileSync(file, JSON.stringify(config));
+  install(root, fixed);
+  assert.deepEqual(check(root).config.reviewReadOnly, config.reviewReadOnly);
+  config.reviewReadOnly = ['src/public.ts'];
+  writeFileSync(file, JSON.stringify(config));
+  assert.throws(() => check(root), { code: 'review_read_only' });
+  assert.throws(() => install(root, previous), { code: 'review_read_only' });
+});
+
+test('호환성 검사에 등록한 리뷰 전용 경로를 출력한다', async (t) => {
+  const { root } = target(t, 'automatic');
+  const config = JSON.parse(readConfig('automatic'));
+  config.reviewReadOnly = ['src/internal/[id].ts', 'src/internal/{slug}.ts'];
+  writeFileSync(join(root, '.github/ai-development.json'), JSON.stringify(config));
+  install(root, fixed);
+  const { labels } = await import('../src/github/client.ts');
+  const lines = [];
+  t.mock.method(console, 'log', (line) => lines.push(line));
+  t.mock.method(globalThis, 'fetch', async (url) =>
+    String(url).includes('/labels?')
+      ? Response.json(labels.map((name) => ({ name })))
+      : new Response(null, { status: 404 }),
+  );
+  const env = process.env;
+  const argv = process.argv;
+  try {
+    process.env = { GITHUB_REPOSITORY: config.repository, GH_TOKEN: 'fixture' };
+    process.argv = [...argv.slice(0, 2), root];
+    await import('../scripts/check.ts');
+  } finally {
+    process.argv = argv;
+    process.env = env;
+  }
+  for (const file of config.reviewReadOnly) assert.ok(lines.some((line) => line.includes(file)));
+});
