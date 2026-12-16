@@ -1,7 +1,7 @@
 import { charge, decide, Halt, isSha, proof, requireThat, type State } from './policy.ts';
 import { developmentLabel, has, type Json } from './github/client.ts';
 import { Development, type Hooks } from './development.ts';
-import { start, type Runtime, type Session } from './session.ts';
+import { planFor, start, type Runtime, type Session } from './session.ts';
 
 import { previewReady } from './preview.ts';
 async function finish(ctx: Session, pr: Json) {
@@ -159,12 +159,22 @@ async function advance(ctx: Session, stage: 'develop' | 'complete', hooks: Hooks
   const issue = await ctx.repo.call('/issues/' + s.issue);
   if (has(issue, 'ai:stop') || !developmentLabel(issue) || issue.state !== 'open')
     return ctx.save('stopped', 'preflight', 'stopped');
+  if (rt.sequence) {
+    const candidate = { ...s };
+    const result = await planFor(ctx.repo, c, rt.key, candidate, issue, rt.sequence);
+    requireThat(result.ready, 'sequence_changed', '모든 선행 작업의 완료 근거를 확인하세요.');
+    s.parentOrder = candidate.parentOrder;
+    s.confirmedOrder = candidate.confirmedOrder;
+    s.plan = result.plan;
+  }
   const plan = await ctx.plan(issue);
   s.plan = plan.plan;
   if (!plan.ready) return ctx.save('waiting_dependency', 'preflight', 'predecessor');
   await ctx.guard();
   if (stage === 'complete') return complete(ctx, hooks);
   if (
+    !rt.ciAttempt &&
+    !rt.reviewHead &&
     s.head &&
     s.pullNumber &&
     s.reviewed === proof(s.base!, s.head) &&
@@ -179,12 +189,64 @@ async function advance(ctx: Session, stage: 'develop' | 'complete', hooks: Hooks
 
   await ctx.pub.call('/pulls?state=open&per_page=1');
   // A confirmed comment write probes issue permissions before the first paid request.
-  charge(s, 'development_runs', c.limits.attempts);
+  let failure;
+  if (rt.ciAttempt) {
+    requireThat(
+      s.status === 'ci_failed' && (s.counts.requests ?? 0) < c.limits.requests,
+      'ci_candidate',
+      'CI 실패 상태를 확인하세요.',
+    );
+    const failed = await ctx.failedCI();
+    const jobs = await ctx.repo.list(
+      '/actions/runs/' + failed.runId + '/attempts/' + failed.attempt + '/jobs',
+      'jobs',
+    );
+    const failedJobs = jobs
+      .filter(
+        (job) =>
+          job.head_sha === failed.head &&
+          job.run_attempt === failed.attempt &&
+          job.conclusion === 'failure' &&
+          typeof job.name === 'string',
+      )
+      .slice(0, 8)
+      .map((job) => ({
+        name: job.name.slice(0, 120),
+        steps: (Array.isArray(job.steps) ? job.steps : [])
+          .filter((step: Json) => step.conclusion === 'failure' && typeof step.name === 'string')
+          .slice(0, 8)
+          .map((step: Json) => step.name.slice(0, 120)),
+      }));
+    requireThat(
+      failedJobs.length || rt.note,
+      'ci_candidate',
+      '실패한 작업을 확인할 수 없으면 개발 메모에 실패 요약을 입력하세요.',
+    );
+    failure = { ...failed, failedJobs };
+    charge(s, 'manual_ci', 1);
+  } else if (rt.reviewHead) {
+    requireThat(
+      s.head === rt.reviewHead &&
+        (s.counts.requests ?? 0) < c.limits.requests &&
+        s.base &&
+        s.pullNumber &&
+        s.validated === proof(s.base, s.head) &&
+        s.reviewed !== s.validated &&
+        s.counts.development_runs === c.limits.attempts &&
+        s.status === 'needs_human' &&
+        ['review_blocked', 'budget_exhausted'].includes(s.reasonCode ?? ''),
+      'review_candidate',
+      '한도를 소진한 미승인 후보의 전체 HEAD를 확인하세요.',
+    );
+    charge(s, 'manual_review', 1);
+  } else charge(s, 'development_runs', c.limits.attempts);
+  ctx.manualStarted = true;
   await ctx.save('developing', 'preflight');
   const dev = new Development(ctx, hooks);
   try {
     await dev.source();
-    if (!s.head) await dev.develop();
+    if (failure) await dev.develop({ failedCI: failure });
+    else if (!s.head) await dev.develop();
     await dev.draft();
     await dev.review();
   } finally {
@@ -203,6 +265,14 @@ export async function run(
   } catch (error) {
     const halt = error instanceof Halt;
     const code = halt ? error.code : 'execution_error';
+    // Reject a bad dispatch without replacing the recoverable checkpoint.
+    if (
+      halt &&
+      ['ci_attempt', 'ci_candidate', 'review_candidate', 'sequence_changed'].includes(code) &&
+      (rt.ciAttempt || rt.reviewHead || rt.sequence) &&
+      !ctx.manualStarted
+    )
+      throw error;
     const closePending = ctx.s.pending?.kind === 'close' && code === 'close_unconfirmed';
     const state = closePending
       ? 'merged'

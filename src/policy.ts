@@ -367,6 +367,8 @@ export interface State {
     confirmed?: number;
   };
   parentOrder?: string;
+  confirmedOrder?: string;
+  lastNote?: { runId: number; digest: string };
 }
 export const proof = (base: string, head: string) => base + ':' + head;
 export function charge(s: State, key: string, max: number) {

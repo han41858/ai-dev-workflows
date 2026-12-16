@@ -107,6 +107,10 @@ test('GHCR 인증 호출부의 설치 검증과 버전 갱신', (t) => {
     .replace(/^(          stage: (?:develop|complete))$/gm, "$1\n          private-ghcr: 'true'");
   writeFileSync(caller, authenticated);
   assert.equal(check(root).pin, previous);
+  writeFileSync(
+    caller,
+    authenticated.replace(/      development_note:[\s\S]*?\n\npermissions:/, '\npermissions:'),
+  );
   assert.equal(install(root, fixed), 3);
   assert.equal(readFileSync(caller, 'utf8'), authenticated.replaceAll(previous, fixed));
   assert.equal(check(root).pin, fixed);
@@ -155,5 +159,19 @@ test('검증 게시 워크플로 누락과 지원 이벤트가 없는 설정을 
   writeFileSync(join(root, '.github/dependabot.yml'), 'on: issues');
   assert.throws(() => check(root), { code: 'publisher_workflow' });
   writeFileSync(join(dir, 'dependabot.yml'), 'on: issues');
+  assert.equal(check(root).pin, fixed);
+});
+
+test('이전 기본 호출부만 수동 재개 입력을 포함하도록 갱신한다', (t) => {
+  const { root, dir } = target(t, 'automatic');
+  install(root, previous);
+  const path = join(dir, 'ai-development.yml');
+  const old =
+    readFileSync(path, 'utf8').split('      development_note:')[0] +
+    '\npermissions: {}\n' +
+    readFileSync(path, 'utf8').split('permissions: {}\n')[1];
+  writeFileSync(path, old);
+  assert.equal(install(root, fixed), 3);
+  assert.match(readFileSync(path, 'utf8'), /manual_ci_attempt:/);
   assert.equal(check(root).pin, fixed);
 });

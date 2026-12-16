@@ -181,13 +181,24 @@ export async function summarize(repo: GitHub, c: Policy, key: string, policy: st
   if (!plan) return;
   const rows = [];
   let done = 0;
-  for (const child of plan.children) {
+  // A completed, signed reconfirmation covers only its predecessors.
+  let confirmedPrefix = false;
+  for (const child of [...plan.children].reverse()) {
     const record = await new Journal(repo, child.number, key).predecessor(
       child.state === 'closed' && c.dependencies?.githubCompletion === true,
     );
     const ok =
       record?.status === 'completed' &&
-      (await verifiedChild(repo, c, key, policy, child.number, plan.order));
+      (await verifiedChild(
+        repo,
+        c,
+        key,
+        policy,
+        child.number,
+        confirmedPrefix ? undefined : plan.order,
+      ));
+    if (ok && record.parentOrder === plan.order && record.confirmedOrder === plan.order)
+      confirmedPrefix = true;
     if (ok) done++;
     const status = ok
       ? '완료'
@@ -199,7 +210,7 @@ export async function summarize(repo: GitHub, c: Policy, key: string, policy: st
           : record?.reasonCode ||
             record?.status ||
             (developmentLabel(child) ? '승인 확인 대기' : '개발 승인 대기');
-    rows.push('- #' + child.number + ' · ' + status);
+    rows.unshift('- #' + child.number + ' · ' + status);
   }
   const marker = '<!-- ai-sequence:' + id + ' -->';
   const body = [marker, '**순차 개발 진행 ' + done + '/' + rows.length + '**', ...rows].join('\n');

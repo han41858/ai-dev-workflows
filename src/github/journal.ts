@@ -58,6 +58,9 @@ export function display(s: State) {
     links.join(' · ') +
     '\n\n' +
     counts +
+    (s.lastNote
+      ? '\n\n최근 개발 메모 · 실행 ' + s.lastNote.runId + ' · SHA-256 `' + s.lastNote.digest + '`'
+      : '') +
     (s.reason ? '\n\n' + s.reason : '') +
     guidance
   );
@@ -146,13 +149,16 @@ export class Journal {
       legacy &&
       !('engine' in legacy) &&
       !('signature' in legacy) &&
-      legacy.version === 1 &&
       legacy.issue === this.issue &&
-      legacy.status === 'completed' &&
-      positive(legacy.pr) &&
       legacy.common?.issue === this.issue &&
-      legacy.common?.status === 'completed' &&
-      legacy.common?.pullNumber === legacy.pr
+      legacy.common?.status === legacy.status &&
+      positive(legacy.common?.pullNumber) &&
+      ((legacy.version === 1 &&
+        legacy.status === 'completed' &&
+        legacy.common.pullNumber === legacy.pr) ||
+        (legacy.schemaVersion === 1 &&
+          legacy.status === 'merged' &&
+          legacy.common.pullNumber === legacy.pullNumber))
     )
       return;
     return decode(c.body, this.api.repo, this.issue, this.key);

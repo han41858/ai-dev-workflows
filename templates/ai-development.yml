@@ -14,6 +14,18 @@ on:
         description: 사람 확인 후 수동 재개
         type: boolean
         default: false
+      development_note:
+        description: 수동 재개 시 개발자가 참고할 메모
+        type: string
+      review_head:
+        description: 실행 한도 소진 후 독립 리뷰를 한 번 더 요청할 전체 HEAD SHA
+        type: string
+      manual_ci_attempt:
+        description: 추가 수정할 최신 실패 CI의 실행 ID/시도 번호
+        type: string
+      confirm_sequence:
+        description: 다음 하위 작업의 순서 재확정 (상위번호/쉼표로 구분한 전체 하위 번호)
+        type: string
 
 permissions: {}
 concurrency:

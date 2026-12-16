@@ -70,3 +70,178 @@ test('머지 차례에 수동 머지 전환, 이어서 중단', async (t) => {
   assert.equal((await run(rt, 'complete', hooks)).status, 'stopped');
   assert.equal(l.mergeCount, 0);
 });
+
+test('검증된 후보의 단계별 증거를 리뷰어에게만 제공한다', async (t) => {
+  const { rt, hooks } = project(t, 'automatic');
+  const requests = [];
+  const request = hooks.request;
+  hooks.request = async (url, opts) => {
+    requests.push(JSON.stringify(JSON.parse(opts.body)).replaceAll('\\', ''));
+    return request(url, opts);
+  };
+  const s = await run(rt, 'develop', hooks);
+  assert.doesNotMatch(requests[0], /candidateValidation/);
+  for (const value of ['candidateValidation', s.base, s.head, 'node --test', 'passed'])
+    assert.ok(requests[1].includes(value), value);
+});
+
+test('소진된 실행의 독립 리뷰는 서명된 동일 후보에만 한 번 더 허용한다', async (t) => {
+  const { local, rt, hooks } = project(t, 'manual');
+  rt.config.limits.attempts = 1;
+  local.respond = (dev, result) =>
+    dev ? result : { status: 'needs_human', summary: '확인 요청', findings: [] };
+  const blocked = await run(rt, 'develop', hooks);
+  assert.equal(blocked.reasonCode, 'review_blocked');
+  const retry = { ...rt, runId: 124, resume: true, reviewHead: blocked.head };
+  await assert.rejects(run({ ...retry, resume: false }, 'develop', hooks), {
+    code: 'manual_input',
+  });
+  await assert.rejects(run({ ...retry, reviewHead: '0'.repeat(40) }, 'develop', hooks), {
+    code: 'review_candidate',
+  });
+  assert.equal(local.modelCalls, 2);
+  const limit = rt.config.limits.requests;
+  rt.config.limits.requests = blocked.counts.requests;
+  const before = local.comment.body;
+  await assert.rejects(run(retry, 'develop', hooks), { code: 'review_candidate' });
+  assert.equal(local.comment.body, before);
+  rt.config.limits.requests = limit;
+  local.respond = undefined;
+  const s = await run(retry, 'develop', hooks);
+  assert.equal(s.reviewed, blocked.validated);
+  assert.equal(s.counts.development_runs, 1);
+  assert.equal(s.counts.manual_review, 1);
+  assert.equal(s.counts.requests, 3);
+  assert.equal((await run(rt, 'complete', hooks)).reasonCode, 'manual_merge');
+  assert.equal(local.mergeCount, 0);
+});
+
+test('CI 실패 시도 대조, 개발 메모 격리, 수정 후 새 HEAD 검증과 재리뷰', async (t) => {
+  const { local, rt, hooks } = project(t, 'automatic');
+  const first = await run(rt, 'develop', hooks);
+  local.ci = 'failed';
+  assert.equal((await run(rt, 'complete', hooks)).status, 'ci_failed');
+  const retry = { ...rt, resume: true, runId: 125, ciAttempt: '42/2', note: 'operator-example' };
+  let attempt = 1;
+  rt.repo.ciRun = async (c, sha, pr) => {
+    assert.equal(sha, first.head);
+    assert.equal(pr, 8);
+    return { id: 42, run_attempt: attempt, status: 'completed', conclusion: 'failure' };
+  };
+  await assert.rejects(run(retry, 'develop', hooks), { code: 'ci_attempt' });
+  const list = rt.repo.list;
+  rt.repo.list = async (path, ...args) =>
+    path === '/actions/runs/43/attempts/1/jobs'
+      ? []
+      : path === '/actions/runs/42/attempts/2/jobs'
+        ? ['failure', 'success'].map((conclusion, i) => ({
+            name: 'CI-job-' + i,
+            conclusion,
+            head_sha: first.head,
+            run_attempt: 2,
+            steps: [
+              { name: 'compile', conclusion: 'failure' },
+              { name: 'ignored', conclusion: 'success' },
+            ],
+          }))
+        : list(path, ...args);
+  attempt = 2;
+  local.respond = (dev, result, body) => {
+    assert.equal(body.includes(retry.note), dev);
+    if (dev) {
+      assert.match(body, /failedCI/);
+      assert.match(body, /CI-job-0/);
+      assert.match(body, /compile/);
+      assert.doesNotMatch(body, /CI-job-1|ignored/);
+      result.edits[0] = { path: 'src/sum.mjs', before: 'a - b;', after: '(a - b);' };
+    }
+    return result;
+  };
+  const fixed = await run(retry, 'develop', hooks);
+  assert.equal(fixed.status, 'waiting_merge');
+  assert.notEqual(fixed.head, first.head);
+  assert.equal(fixed.reviewed, fixed.base + ':' + fixed.head);
+  assert.equal(fixed.counts.manual_ci, 1);
+  assert.equal(fixed.lastNote.runId, 125);
+  assert.match(local.comment.body, /개발 메모/);
+  assert.doesNotMatch(local.comment.body, /operator-example/);
+  assert.equal(fixed.counts.requests, 4);
+  assert.equal(local.mergeCount, 0);
+  assert.equal((await run(rt, 'complete', hooks)).status, 'ci_failed');
+  rt.repo.ciRun = async () => ({
+    id: 43,
+    run_attempt: 1,
+    status: 'completed',
+    conclusion: 'failure',
+  });
+  assert.equal(
+    (await run({ ...retry, ciAttempt: '43/1' }, 'develop', hooks)).reasonCode,
+    'budget_exhausted',
+  );
+  assert.equal(local.modelCalls, 4);
+});
+
+test('검사 통과 뒤에도 변경 요청이 있으면 수정하고 새 후보를 다시 리뷰한다', async (t) => {
+  const { local, rt, hooks } = project(t, 'automatic');
+  let reviews = 0;
+  local.respond = (dev, result, body) => {
+    if (dev && reviews)
+      result.edits[0] = { path: 'src/sum.mjs', before: 'a - b;', after: '(a - b);' };
+    if (!dev) {
+      assert.match(body, /candidateValidation/);
+      if (++reviews === 1)
+        return {
+          status: 'changes_requested',
+          summary: '수정 요청',
+          findings: [
+            {
+              path: 'src/sum.mjs',
+              line: 2,
+              defect: '괄호 누락',
+              impact: '가독성',
+              evidence: '식 확인',
+              fix: '괄호 추가',
+            },
+          ],
+        };
+    }
+    return result;
+  };
+  const s = await run(rt, 'develop', hooks);
+  assert.equal(reviews, 2);
+  assert.equal(s.counts.repairs, 1);
+  assert.equal(s.reviewed, s.base + ':' + s.head);
+});
+
+test('추가 수정 도중 CI가 다시 실행되면 수정한 트리를 게시하지 않는다', async (t) => {
+  const { local, rt, hooks } = project(t, 'automatic');
+  hooks.runner = () => ({ ok: true });
+  const s = await run(rt, 'develop', hooks);
+  local.ci = 'failed';
+  await run(rt, 'complete', hooks);
+  const list = rt.repo.list;
+  rt.repo.list = async (path, ...args) => (path.endsWith('/jobs') ? [] : list(path, ...args));
+  let attempt = 1;
+  rt.repo.ciRun = async () => ({
+    id: 42,
+    run_attempt: attempt,
+    status: 'completed',
+    conclusion: 'failure',
+  });
+  local.respond = (dev, result) => {
+    attempt++;
+    result.edits[0] = { path: 'src/sum.mjs', before: 'a - b;', after: '(a - b);' };
+    return result;
+  };
+  await assert.rejects(run({ ...rt, resume: true, ciAttempt: '42/1' }, 'develop', hooks), {
+    code: 'ci_candidate',
+  });
+  const rejected = await run(
+    { ...rt, resume: true, ciAttempt: '42/1', note: '실패 요약' },
+    'develop',
+    hooks,
+  );
+  assert.equal(rejected.reasonCode, 'ci_attempt');
+  assert.equal(local.git('rev-parse', 'ai/issue-7'), s.head);
+  assert.equal(rejected.counts.manual_ci, 1);
+});
