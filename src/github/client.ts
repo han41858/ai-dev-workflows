@@ -65,6 +65,7 @@ export class GitHub {
       method,
       headers: {
         authorization: 'Bearer ' + this.token,
+        'user-agent': 'ai-dev-workflows',
         accept: 'application/vnd.github+json',
         'content-type': 'application/json',
       },
@@ -82,7 +83,7 @@ export class GitHub {
         : (path.match(
             /^\/(issues|pulls|actions|git|commits|deployments|branches|collaborators|rules)(?:[/?]|$)/,
           )?.[1] ?? 'repository');
-      const log = (result: string, retries: number, reason?: string) =>
+      const log = (result: string, retries: number, reason?: string, httpStatus?: number) =>
         console.error(
           JSON.stringify({
             event: 'github_request',
@@ -92,6 +93,7 @@ export class GitHub {
             retries,
             elapsedMs: Math.floor(elapsed()),
             code: reason,
+            httpStatus,
           }),
         );
       if (
@@ -117,7 +119,7 @@ export class GitHub {
           throw new GithubUnavailable('GitHub GET failed', { cause: retryError });
         throw retryError;
       }
-      log(response.ok ? 'response' : 'http_error', 1);
+      log(response.ok ? 'response' : 'http_error', 1, undefined, response.status);
     }
     if (optional && response.status === 404) return null;
     if (!response.ok) {

@@ -217,6 +217,11 @@ test('새 HTTPS 연결에서 분할된 JSON 본문을 읽고 리다이렉트를 
     { cert, key: readFileSync(join(dir, 'key.pem')) },
     (req, res) => {
       requests++;
+      if (req.headers['user-agent'] !== 'ai-dev-workflows' || req.url.endsWith('/9')) {
+        res.writeHead(403);
+        res.end('private-response');
+        return;
+      }
       if (req.url.endsWith('/8')) {
         res.writeHead(302, { location: '/repos/a/b/issues/7' });
         res.end();
@@ -229,8 +234,8 @@ test('새 HTTPS 연결에서 분할된 JSON 본문을 읽고 리다이렉트를 
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.close());
-  t.mock.method(console, 'error', () => {});
-  t.mock.method(globalThis, 'fetch', async () => {
+  const logs = t.mock.method(console, 'error', () => {});
+  const initial = t.mock.method(globalThis, 'fetch', async () => {
     throw broken();
   });
   // Change only the destination and trust anchor. Keep the real HTTPS transport.
@@ -245,7 +250,13 @@ test('새 HTTPS 연결에서 분할된 JSON 본문을 읽고 리다이렉트를 
   const api = new GitHub('a/b', 'stub');
   assert.deepEqual(await api.call('/issues/7'), { title: '조회' });
   await assert.rejects(api.call('/issues/8'), /GitHub redirect/);
-  assert.equal(requests, 2);
+  await assert.rejects(api.call('/issues/9'), { code: 'github_403' });
+  assert.equal(requests, 3);
+  assert.equal(initial.mock.calls[0].arguments[1].headers['user-agent'], 'ai-dev-workflows');
+  const events = logs.mock.calls.map((c) => JSON.parse(c.arguments[0]));
+  assert.equal(events.find((e) => e.result === 'response').httpStatus, 200);
+  assert.equal(events.find((e) => e.result === 'http_error').httpStatus, 403);
+  assert.doesNotMatch(JSON.stringify(events), /private-response|stub|issues\//);
 });
 
 test('30초 예산이 끝나면 타이머 콜백이 늦어도 ETIMEDOUT을 재시도하지 않는다', async (t) => {
