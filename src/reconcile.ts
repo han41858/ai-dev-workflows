@@ -74,7 +74,9 @@ export async function reconcile(
       );
       if (history.some((r) => r.status !== 'completed' || Date.parse(r.created_at) > now - 180000))
         continue;
-      const state = await new Journal(repo, id, key).load();
+      const state = await new Journal(repo, id, key).predecessor(
+        issue.state === 'closed' && c.dependencies?.githubCompletion === true,
+      );
       if (issue.state === 'closed' && (!state?.pullNumber || state.status === 'completed'))
         continue;
       if (!developmentLabel(issue)) continue;
@@ -180,7 +182,9 @@ export async function summarize(repo: GitHub, c: Policy, key: string, policy: st
   const rows = [];
   let done = 0;
   for (const child of plan.children) {
-    const record = await new Journal(repo, child.number, key).load();
+    const record = await new Journal(repo, child.number, key).predecessor(
+      child.state === 'closed' && c.dependencies?.githubCompletion === true,
+    );
     const ok =
       record?.status === 'completed' &&
       (await verifiedChild(repo, c, key, policy, child.number, plan.order));
@@ -189,7 +193,8 @@ export async function summarize(repo: GitHub, c: Policy, key: string, policy: st
       ? '완료'
       : has(child, 'ai:stop')
         ? '중단'
-        : record?.status === 'completed'
+        : record?.status === 'completed' ||
+            (!record && child.state === 'closed' && c.dependencies?.githubCompletion)
           ? '완료 근거 확인 필요'
           : record?.reasonCode ||
             record?.status ||

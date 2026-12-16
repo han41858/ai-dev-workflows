@@ -1,3 +1,4 @@
+import { blockers, mergedOnBase, completedOnGitHub } from './dependencies.ts';
 import {
   charge,
   hash,
@@ -280,7 +281,8 @@ export class Session {
 }
 
 export async function planFor(repo: GitHub, config: Policy, key: string, s: State, issue: Json) {
-  const deps: Json[] = await repo.list('/issues/' + s.issue + '/dependencies/blocked_by');
+  const body = config.dependencies?.body === true;
+  const { issues: deps, pulls } = await blockers(repo, issue, body);
   const children = await repo.list('/issues/' + s.issue + '/sub_issues');
   requireThat(
     !children.length && !has(issue, 'ai:sequential'),
@@ -326,7 +328,10 @@ export async function planFor(repo: GitHub, config: Policy, key: string, s: Stat
     if (!s.parentOrder) {
       for (const sibling of order) {
         if (sibling === s.issue) continue;
-        const record = await new Journal(repo, sibling, key).load();
+        const record = await new Journal(repo, sibling, key).predecessor(
+          config.dependencies?.githubCompletion === true &&
+            order.indexOf(sibling) < order.indexOf(s.issue),
+        );
         requireThat(
           !record || record.parentOrder === signature,
           'sequence_changed',
@@ -350,27 +355,44 @@ export async function planFor(repo: GitHub, config: Policy, key: string, s: Stat
     );
     previous.add(d.number);
   }
-  if (deps.length) {
+  if (deps.length || (body && previous.size)) {
     const done = new Set<number>();
     const visit = async (n: number, stack: Set<number>): Promise<void> => {
       requireThat(!stack.has(n), 'dependency_cycle', '순환하는 선행 관계입니다.');
       if (done.has(n)) return;
-      const nested = await repo.list('/issues/' + n + '/dependencies/blocked_by');
-      const path = new Set([...stack, n]);
-      for (const prev of nested) {
+      const node = body ? await repo.call('/issues/' + n) : { number: n };
+      if (body)
         requireThat(
-          prev.repository_url === issue.repository_url && positive(prev.number),
+          node.number === n && !node.pull_request && node.repository_url === issue.repository_url,
+          'dependency',
+          '같은 저장소의 선행 이슈를 확인하세요.',
+        );
+      const nested = await blockers(repo, node, body);
+      const path = new Set([...stack, n]);
+      for (const prev of nested.issues) {
+        requireThat(
+          prev.repository_url === issue.repository_url &&
+            positive(prev.number) &&
+            !prev.pull_request,
           'dependency',
           '같은 저장소의 선행 이슈만 처리합니다.',
+        );
+        requireThat(
+          !order.includes(prev.number) || order.indexOf(prev.number) < order.indexOf(s.issue),
+          'dependency_order',
+          '선행 순서를 확인하세요.',
         );
         await visit(prev.number, path);
       }
       done.add(n);
     };
-    for (const d of deps) await visit(d.number, new Set([s.issue]));
+    for (const n of body ? previous : deps.map((d) => d.number)) await visit(n, new Set([s.issue]));
   }
-  const plan = hash(JSON.stringify([parent?.number, order, [...previous]]));
+  const plan = hash(
+    JSON.stringify([parent?.number, order, [...previous], ...(pulls.length ? [pulls] : [])]),
+  );
   requireThat(!s.plan || s.plan === plan, 'sequence_changed', '순서나 선행 관계가 바뀌었습니다.');
+  for (const n of pulls) if (!(await mergedOnBase(repo, config, n))) return { plan, ready: false };
   for (const n of previous) {
     if (
       !(await verifiedChild(
@@ -380,6 +402,7 @@ export async function planFor(repo: GitHub, config: Policy, key: string, s: Stat
         s.policy,
         n,
         order.includes(n) ? s.parentOrder : undefined,
+        config.dependencies?.githubCompletion === true,
       ))
     )
       return { plan, ready: false };
@@ -393,9 +416,12 @@ export async function verifiedChild(
   policy: string,
   n: number,
   order?: string,
+  githubCompletion = false,
 ) {
-  const predecessor = await new Journal(repo, n, key).load();
+  const predecessor = await new Journal(repo, n, key).predecessor(githubCompletion);
   const prevIssue = await repo.call('/issues/' + n);
+  if (!predecessor && githubCompletion && prevIssue.number === n && !has(prevIssue, 'ai:stop'))
+    return completedOnGitHub(repo, config, prevIssue);
   if (
     !predecessor ||
     predecessor.status !== 'completed' ||

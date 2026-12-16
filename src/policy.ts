@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, matchesGlob } from 'node:path';
 
 export class Halt extends Error {
   code: string;
@@ -41,6 +41,15 @@ export interface Policy {
         environment: string;
         vercel: { project: string; scope: string; publisher?: PreviewPublisher };
       };
+  dependencies?: { body?: boolean; githubCompletion?: boolean; previousBases?: string[] };
+  edits?: {
+    extensions?: string[];
+    extraFiles?: string[];
+    excludeHidden?: boolean;
+    excludePatterns?: string[];
+    strictNames?: boolean;
+    maxPathLength?: number;
+  };
   allow: string[];
   protect: string[];
   image: string;
@@ -118,6 +127,50 @@ export function parsePolicy(raw: string): Policy {
     'policy',
     '개발자·머지·순차 처리 설정을 확인하세요.',
   );
+  const deps = c.dependencies;
+  if (deps !== undefined)
+    requireThat(
+      deps &&
+        typeof deps === 'object' &&
+        !Array.isArray(deps) &&
+        Object.keys(deps).every((k) => ['body', 'githubCompletion', 'previousBases'].includes(k)) &&
+        [deps.body, deps.githubCompletion].every(
+          (v) => v === undefined || typeof v === 'boolean',
+        ) &&
+        (deps.previousBases === undefined ||
+          (validList(deps.previousBases) &&
+            deps.previousBases.every((v) => safePath(v) && /^[a-zA-Z0-9][\w./-]*$/.test(v)))),
+      'dependency_config',
+      '선행 작업 설정을 확인하세요.',
+    );
+  const e = c.edits;
+  if (e !== undefined)
+    requireThat(
+      e &&
+        typeof e === 'object' &&
+        !Array.isArray(e) &&
+        Object.keys(e).every((k) =>
+          [
+            'extensions',
+            'extraFiles',
+            'excludeHidden',
+            'excludePatterns',
+            'strictNames',
+            'maxPathLength',
+          ].includes(k),
+        ) &&
+        [e.excludeHidden, e.strictNames].every((v) => v === undefined || typeof v === 'boolean') &&
+        (e.maxPathLength === undefined || positive(e.maxPathLength)) &&
+        (e.extensions === undefined ||
+          (validList(e.extensions) && e.extensions.every((x) => /^\.[a-zA-Z0-9]+$/.test(x)))) &&
+        (e.extraFiles === undefined ||
+          (e.extensions && validList(e.extraFiles) && e.extraFiles.every(safePath))) &&
+        (e.excludePatterns === undefined ||
+          (validList(e.excludePatterns) &&
+            e.excludePatterns.every((x) => /^[a-zA-Z0-9_.*-]+$/.test(x) && !x.includes('**')))),
+      'edit_config',
+      '편집 범위 설정을 확인하세요.',
+    );
   const p = c.preview;
   if (p !== undefined)
     requireThat(
@@ -199,6 +252,23 @@ export function parsePolicy(raw: string): Policy {
   return c;
 }
 
+function withinEditRules(p: string, e: Policy['edits']) {
+  if (!e) return true;
+  if (e.maxPathLength && p.length > e.maxPathLength) return false;
+  if (e.extensions && !e.extensions.some((x) => p.endsWith(x)) && !e.extraFiles?.includes(p))
+    return false;
+  return p
+    .split('/')
+    .every(
+      (part) =>
+        !(e.excludeHidden && part.startsWith('.')) &&
+        (!e.strictNames || /^[\p{L}\p{N}_.-]+$/u.test(part)) &&
+        !e.excludePatterns?.some((pattern) =>
+          matchesGlob(part.toLowerCase(), pattern.toLowerCase()),
+        ),
+    );
+}
+
 export function allowed(p: string, c: Policy) {
   const matches = (v: string) => (v.endsWith('/') ? p.startsWith(v) : p === v);
   return (
@@ -207,7 +277,8 @@ export function allowed(p: string, c: Policy) {
       p,
     ) &&
     c.allow.some(matches) &&
-    !c.protect.some(matches)
+    !c.protect.some(matches) &&
+    withinEditRules(p, c.edits)
   );
 }
 
