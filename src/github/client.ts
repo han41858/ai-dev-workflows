@@ -1,7 +1,7 @@
 import https from 'node:https';
 import { Readable } from 'node:stream';
 import { GithubUnavailable, errorCode, isNetworkCode } from '../diagnostic.ts';
-import { positive, Halt, requireThat, type Policy, type Ci } from '../policy.ts';
+import { isSha, positive, Halt, requireThat, type Policy, type Ci } from '../policy.ts';
 
 // A second fetch can reuse another stale pooled socket. Use a one-shot TLS
 // connection for this GET only. https.get never follows redirects.
@@ -184,17 +184,47 @@ export class GitHub {
     const url =
       '/actions/workflows/' + policy.ci.workflow + '/runs?event=pull_request&head_sha=' + head;
     const runs = await this.list(url, 'workflow_runs');
-    const run = runs
+    const candidates = runs
       .filter(
         (r) =>
           r.head_sha === head &&
           r.head_repository?.full_name === this.repo &&
           r.event === 'pull_request' &&
-          r.path === '.github/workflows/' + policy.ci.workflow &&
-          r.pull_requests?.some((p: Json) => p.number === pr && p.head?.sha === head),
+          r.path === '.github/workflows/' + policy.ci.workflow,
       )
-      .sort((a, b) => b.id - a.id)[0];
-    return run;
+      .sort((a, b) => b.id - a.id);
+    const direct = candidates.find((r) =>
+      r.pull_requests?.some((p: Json) => p.number === pr && p.head?.sha === head),
+    );
+
+    // A merged run can lose its PR links. Only inspect runs that could
+    // supersede the direct match, before considering any conclusions.
+    const unlinked = candidates.filter(
+      (r) =>
+        Array.isArray(r.pull_requests) && r.pull_requests.length === 0 && r.id > (direct?.id ?? 0),
+    );
+    if (!unlinked.length || !isSha(head)) return direct;
+    const pull = await this.call('/pulls/' + pr);
+    if (pull.merged !== true) return direct;
+    const branch = pull.head?.ref;
+    if (pull.number !== pr || !branch || !matchesPull(pull, this.repo, branch, policy.base, head))
+      return undefined;
+    const created = Date.parse(pull.created_at);
+    const merged = Date.parse(pull.merged_at);
+    if (!(created <= merged)) return undefined;
+    for (const run of unlinked) {
+      if (!run.head_branch) return undefined;
+      if (run.head_branch !== branch) continue;
+      const time = Date.parse(run.created_at);
+      if (!Number.isFinite(time)) return undefined;
+      if (time < created || time > merged) continue;
+      const related = await this.list('/commits/' + head + '/pulls');
+      // Ambiguous evidence must not revive an older successful run.
+      if (related.length !== 1 || related[0].number !== pr || related[0].head?.sha !== head)
+        return undefined;
+      return run;
+    }
+    return direct;
   }
   async ci(policy: Policy, head: string, pr: number): Promise<Ci> {
     const run = await this.ciRun(policy, head, pr);

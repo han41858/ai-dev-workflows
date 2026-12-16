@@ -38,6 +38,14 @@
 - 진행 댓글과 Job Summary에서 이슈·PR·실행 ID·시도·단계·해당 단계에서 확인된 모델과 누적 횟수를 확인합니다. 모델 응답 전에는 설정값으로 실제 모델을 추정하지 않습니다. 서명된 counts의 codex_observed_tokens와 claude_observed_tokens는 완전한 응답 중 총량을 확인한 합계입니다. measured와 requests가 다르면 부분 집계이며 금액을 뜻하지 않습니다. 공급자별 요청 사용량은 `model_usage_attempt`와 Job Summary에 남기고 미확인 값을 0으로 합산하지 않습니다.
 - 댓글의 `common.version=1`은 [외부 관측용](https://github.com/han41858/ai-native/blob/main/docs/ai-automation-state.md)입니다. 엔진은 봇 댓글의 `engine.version=1`과 저장소·이슈·서명을 별도로 검사합니다. Base64는 암호화가 아닙니다. 댓글을 수정·삭제하거나 키를 교체하면 자동 복구가 불가능할 수 있습니다.
 
+## 머지 후 필수 CI 확인
+
+머지 전에는 실행에 직접 연결된 PR 번호와 HEAD가 일치해야 합니다. 머지 후 완료 처리와 순차 검증에서는 GitHub가 실행의 PR 연결을 빈 배열로 반환할 수 있습니다. 이때 최종 HEAD에 연결된 PR이 대상 한 건뿐이고 저장소·기준 브랜치·작업 브랜치가 일치하며 PR 생성부터 머지 사이에 생성된 실행만 대체 근거로 사용합니다.
+
+같은 워크플로와 HEAD의 적격 실행 중 최신 실행을 먼저 선택하고 해당 시도의 필수 Job을 검사합니다. 최신 실행이 실패하거나 필수 Job이 누락돼도 과거 성공으로 대체하지 않습니다.
+
+최종 HEAD에 연결된 PR이 여러 건이면 대체 검증을 보류합니다. 이때 자식 종료는 `needs_human · merge_ci`에서 멈추고 순차 작업은 선행 완료를 기다립니다. `GET /repos/{owner}/{repo}/commits/{head_sha}/pulls`의 전체 목록과 최신 CI 실행의 PR 번호·HEAD·필수 Job을 대조하세요. 직접 연결이 복구되거나 대상 PR 한 건만 확인되고 나머지 조건도 충족되면 해당 자식 이슈를 수동 재개하세요. 연결이 계속 모호하면 반복 실행하지 말고 PR 번호와 실행 ID를 기록해 유지보수자에게 인계하세요.
+
 ## 중단과 재개
 
 GitHub REST GET은 응답 전에 `EPIPE`, `ECONNRESET`, `UND_ERR_SOCKET`, `ETIMEDOUT`, `UND_ERR_CONNECT_TIMEOUT`이 발생하면 새 연결로 한 번 재시도합니다. 두 시도는 30초 제한을 공유하며, 요청이 취소됐거나 30초가 지났으면 재시도하지 않습니다. 쓰기 요청과 GraphQL, HTTP 오류, 응답 본문 오류에는 이 재시도를 적용하지 않습니다. Actions 로그의 `github_request`에서 요청 종류와 첫 요청부터의 경과 시간(`elapsedMs`), 재시도 결과를 확인할 수 있습니다. 최초 요청과 새 연결 모두 `User-Agent: ai-dev-workflows`를 보내며, 재시도 응답에는 HTTP 상태 코드(`httpStatus`)를 기록합니다.
