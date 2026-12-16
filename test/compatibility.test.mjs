@@ -1,0 +1,283 @@
+import { run } from '../src/pipeline.ts';
+import { join } from 'node:path';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { allowed, parsePolicy } from '../src/policy.ts';
+import { planFor } from '../src/session.ts';
+import { GitHub } from '../src/github/client.ts';
+import { Journal } from '../src/github/journal.ts';
+import { project, readConfig } from './fixtures.mjs';
+import { edit, validate } from '../src/workspace.ts';
+import { Development } from '../src/development.ts';
+const raw = JSON.parse(readConfig('automatic'));
+const config = {
+  ...raw,
+  dependencies: { body: true, githubCompletion: true, previousBases: ['dev'] },
+};
+const key = 'a'.repeat(32),
+  merged = '1'.repeat(40),
+  tip = '2'.repeat(40);
+const record = {
+  version: 1,
+  issue: 5,
+  status: 'completed',
+  pr: 6,
+  common: { issue: 5, status: 'completed', pullNumber: 6 },
+};
+function fixture(body = '선행 이슈: #5') {
+  const issue = { number: 9, body, repository_url: 'local', labels: [] };
+  const old = {
+    ...issue,
+    number: 5,
+    body: '',
+    state: 'closed',
+    state_reason: 'completed',
+    node_id: 'I_5',
+  };
+  const pr = {
+    number: 6,
+    base: { ref: 'main', repo: { full_name: config.repository } },
+    merged: true,
+    merge_commit_sha: merged,
+  };
+  const links = [{ number: 6, repository: { nameWithOwner: config.repository } }];
+  const native = [];
+  const compare = { status: 'ahead', merge_base_commit: { sha: merged } };
+  const comments = [];
+  const api = new GitHub(config.repository, 'test', async (url, opts) => {
+    assert.equal(url, 'https://api.github.com/graphql');
+    assert.equal(JSON.parse(opts.body).variables.id, old.node_id);
+    return Response.json({
+      data: {
+        node: {
+          closedByPullRequestsReferences: { nodes: links, pageInfo: { hasNextPage: false } },
+        },
+      },
+    });
+  });
+  api.head = async () => tip;
+  api.call = async (p) => {
+    if (p.endsWith('/parent')) return null;
+    if (p === '/issues/5') return old;
+    if (p === '/pulls/6') return pr;
+    if (p === '/compare/' + merged + '...' + tip + '?per_page=1') return compare;
+    assert.fail(p);
+  };
+  api.list = async (p) =>
+    p === '/issues/9/dependencies/blocked_by' ? native : p === '/issues/5/comments' ? comments : [];
+  const state = { issue: 9 };
+  const run = (c = config) => planFor(api, c, key, state, issue);
+  const mark = (data) =>
+    comments.push({
+      id: 1,
+      user: { login: 'github-actions[bot]' },
+      body:
+        '<!-- automatic-ai-state:' + Buffer.from(JSON.stringify(data)).toString('base64') + ' -->',
+    });
+  return { issue, old, pr, links, native, compare, run, state, mark, api };
+}
+test('기존 완료 이슈는 실제 종료 PR과 이력으로만 확인하며 상태 복원에 사용하지 않는다', async () => {
+  const f = fixture();
+  f.mark(record);
+  assert.ok((await f.run()).ready);
+  await assert.rejects(new Journal(f.api, 5, key).load(), { code: 'state_incompatible' });
+  f.links.pop();
+  assert.equal((await f.run()).ready, false);
+});
+test('유효하지 않은 엔진 기록을 GitHub 완료 근거로 우회하지 않는다', async () => {
+  const f = fixture();
+  f.mark({ ...record, engine: { version: 1 }, signature: 'invalid' });
+  await assert.rejects(f.run(), { code: 'state_incompatible' });
+});
+test('본문·네이티브 관계를 모두 검사하고 선행 PR 변경과 순환을 차단한다', async () => {
+  const f = fixture('선행 PR: #6\n선행 PR: #6');
+  f.native.push(f.old);
+  const plan = await f.run();
+  assert.ok(plan.ready);
+  f.old.state_reason = 'not_planned';
+  assert.equal((await f.run()).ready, false);
+  f.old.state_reason = 'completed';
+  f.old.body = '선행 이슈: #9';
+  await assert.rejects(f.run(), { code: 'dependency_cycle' });
+  f.old.body = '';
+  f.state.plan = plan.plan;
+  f.issue.body = '';
+  await assert.rejects(f.run(), { code: 'sequence_changed' });
+});
+test('본문 해석과 GitHub 완료 인정은 선택 사항이며 잘못된 선언은 차단한다', async () => {
+  for (const body of [
+    '선행 이슈 #1',
+    '선행 PR: #9',
+    '선행 이슈: 다른곳#2',
+    '선행 PR: #1 #2',
+    '선행 이슈: #0',
+  ]) {
+    const f = fixture(body);
+    assert.ok((await f.run(raw)).ready);
+    await assert.rejects(f.run(), { code: 'dependency_reference' });
+  }
+  assert.equal((await fixture().run({ ...raw, dependencies: { body: true } })).ready, false);
+});
+test('수동 PR과 이슈의 종료 PR 모두 실제 머지·기본 브랜치 포함·대상 저장소를 검사한다', async () => {
+  for (const body of ['선행 PR: #6', '선행 이슈: #5']) {
+    const f = fixture(body);
+    f.pr.base.ref = 'dev';
+    assert.ok((await f.run()).ready);
+    f.pr.base.ref = 'other';
+    assert.equal((await f.run()).ready, false);
+    f.pr.base.ref = 'main';
+    f.pr.merged = false;
+    assert.equal((await f.run()).ready, false);
+    f.pr.merged = true;
+    f.compare.status = 'diverged';
+    assert.equal((await f.run()).ready, false);
+    f.compare.status = 'ahead';
+    f.pr.base.repo.full_name = 'other/repo';
+    assert.equal((await f.run()).ready, false);
+  }
+});
+const edits = {
+  extensions: ['.md', '.ts', '.tsx', '.css'],
+  extraFiles: ['tests/rules.mjs'],
+  excludeHidden: true,
+  excludePatterns: ['*.config', '*.config.*'],
+  strictNames: true,
+  maxPathLength: 250,
+};
+const c = parsePolicy(JSON.stringify({ ...config, allow: ['tests/', 'src/', 'README.md'], edits }));
+test('편집 예외는 확장자에만 적용하고 경로·숨김·설정·보호 제한을 유지한다', () => {
+  for (const p of [
+    'tests/rules.mjs',
+    'src/문서.md',
+    'README.md',
+    'tests/a.ts',
+    'src/a.tsx',
+    'src/a.css',
+  ])
+    assert.ok(allowed(p, c), p);
+  for (const p of [
+    'tests/a.json',
+    'tests/b.mjs',
+    'tests/.a/b.ts',
+    'tests/.foo.ts',
+    'src/a.CONFIG.ts',
+    'src/a.config/b.ts',
+    'src/a b.ts',
+    'src/' + 'a'.repeat(250) + '.ts',
+    'src/internal/a.ts',
+    'docs/a.md',
+  ])
+    assert.equal(allowed(p, c), false, p);
+  assert.equal(allowed('tests/rules.mjs', { ...c, protect: ['tests/'] }), false);
+  assert.throws(() => edit('', [{ path: 'tests/a.json', before: null, after: '{}' }], c), {
+    code: 'protected_path',
+  });
+  assert.throws(() => validate('', new Map([['tests/a.json', null]]), c), {
+    code: 'protected_path',
+  });
+});
+test('게시 직전 삭제·이름 변경의 양쪽 경로를 검사한다', async () => {
+  const work = {
+    git(args) {
+      assert.ok(args.includes('--no-renames'));
+      return 'tests/a.json\0src/a.ts\0';
+    },
+  };
+  await assert.rejects(
+    Development.prototype.publish.call(
+      { work, ctx: { config: c, s: {} } },
+      'tree',
+      [],
+      'base',
+      'message',
+    ),
+    { code: 'protected_path' },
+  );
+});
+
+test('순차 선행 작업과 본문 PR이 동시에 준비돼야 하며 뒤에 있는 형제를 참조하지 못한다', async () => {
+  const f = fixture('선행 PR: #6');
+  const parent = { ...f.issue, number: 1, state: 'open', labels: [{ name: 'ai:sequential' }] };
+  const call = f.api.call,
+    list = f.api.list;
+  f.api.call = async (p) => (p === '/issues/9/parent' ? parent : call(p));
+  f.api.writer = async () => true;
+  f.api.list = async (p) =>
+    p === '/issues/1/events'
+      ? [{ event: 'labeled', id: 1, actor: { login: 'user' }, label: parent.labels[0] }]
+      : p === '/issues/1/sub_issues'
+        ? [f.old, f.issue, { ...f.issue, number: 10 }]
+        : list(p);
+  f.mark(record);
+  assert.ok((await f.run()).ready);
+  f.old.state = 'open';
+  assert.equal((await f.run()).ready, false);
+  f.issue.body = '선행 이슈: #10';
+  await assert.rejects(f.run(), { code: 'dependency_order' });
+});
+
+test('잘못된 옵션은 무시하지 않고 설정 오류로 처리한다', () => {
+  for (const dependencies of [
+    { body: 'true' },
+    { githubCompletion: 1 },
+    { previousBases: ['*'] },
+    { unknown: true },
+  ]) {
+    assert.throws(() => parsePolicy(JSON.stringify({ ...raw, dependencies })), {
+      code: 'dependency_config',
+    });
+  }
+  for (const edits of [
+    { extensions: [] },
+    { extensions: ['ts'] },
+    { extraFiles: ['src/one'] },
+    { excludePatterns: ['**'] },
+    { maxPathLength: -1 },
+    { excludeHidden: 'false' },
+  ]) {
+    assert.throws(() => parsePolicy(JSON.stringify({ ...raw, edits })), { code: 'edit_config' });
+  }
+});
+
+test('포맷 단계가 기존 JSON을 수정해도 후보를 거부한다', (t) => {
+  const { local } = project(t, 'automatic');
+  const path = join(local.dir, 'src', 'settings.json');
+  writeFileSync(path, '{}');
+  assert.throws(
+    () =>
+      validate(local.dir, new Map([['src/file.ts', 'export {}']]), c, (dir) => {
+        writeFileSync(join(dir, 'src', 'settings.json'), '[]');
+        return { ok: true };
+      }),
+    { code: 'format_scope' },
+  );
+  assert.equal(readFileSync(path, 'utf8'), '{}');
+});
+
+test('선행 PR이 열려 있으면 모델을 호출하지 않고, 완료 증거가 사라지면 머지하지 않는다', async (t) => {
+  const { rt, hooks, local } = project(t, 'automatic');
+  hooks.runner = () => ({ ok: true });
+  rt.config.dependencies = { body: true };
+  local.issue.body = '선행 PR: #6';
+  const call = rt.repo.call;
+  let ready = false;
+  rt.repo.call = async (p, ...args) =>
+    p === '/pulls/6'
+      ? {
+          number: 6,
+          merged: ready,
+          base: { ref: raw.base, repo: { full_name: raw.repository } },
+          merge_commit_sha: local.git('rev-parse', raw.base),
+        }
+      : call(p, ...args);
+  assert.equal((await run(rt, 'develop', hooks)).status, 'waiting_dependency');
+  assert.equal(local.modelCalls, 0);
+  ready = true;
+  await run(rt, 'develop', hooks);
+  assert.equal(local.prCount, 1);
+  ready = false;
+  const state = await run(rt, 'complete', hooks);
+  assert.equal(state.status, 'waiting_dependency');
+  assert.equal(local.mergeCount, 0);
+});

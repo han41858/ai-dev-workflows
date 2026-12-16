@@ -1,6 +1,21 @@
 import { has, type Json } from './github/client.ts';
+import { verifiedDeployment } from './verified-deployment.ts';
 import { positive, requireThat } from './policy.ts';
 import type { Session } from './session.ts';
+
+function publisherBot(author: Json | undefined, actions: boolean) {
+  if (actions)
+    return (
+      author?.id === 41898282 && author.login === 'github-actions[bot]' && author.type === 'Bot'
+    );
+  return author?.id === 35613825 && author.login === 'vercel[bot]' && author.type === 'Bot';
+}
+
+function vercelHost(host: string, { project, scope }: { project: string; scope: string }) {
+  // Only the generated deployment ID varies. Branch aliases can move to another HEAD.
+  const build = host.slice(project.length + 1, -`-${scope}.vercel.app`.length);
+  return /^[a-z0-9]{9}$/.test(build) && host === `${project}-${build}-${scope}.vercel.app`;
+}
 
 // Consume GitHub metadata only. No candidate files, artifact downloads or outbound requests to preview URLs.
 export async function result(ctx: Session) {
@@ -41,9 +56,11 @@ export async function result(ctx: Session) {
     const d = deployments.find(
       (v) => v.sha === s.head && v.environment === p.environment && positive(v.id),
     );
-    if (!d) return;
+    const publisher = 'vercel' in p ? p.vercel.publisher : undefined;
+    if (!d || ('vercel' in p && !publisherBot(d.creator, !!publisher))) return;
     const [status] = await repo.list('/deployments/' + d.id + '/statuses');
     if (status?.state !== 'success' || !status.environment_url) return;
+    if ('vercel' in p && !publisherBot(status.creator, !!publisher)) return;
     const u = new URL(status.environment_url);
     requireThat(
       u.protocol === 'https:' &&
@@ -52,12 +69,20 @@ export async function result(ctx: Session) {
         !u.port &&
         !u.search &&
         !u.hash &&
-        (u.hostname === p.host || u.hostname.endsWith('.' + p.host)),
+        ('vercel' in p
+          ? vercelHost(u.hostname, p.vercel)
+          : u.hostname === p.host || u.hostname.endsWith('.' + p.host)),
       'preview_host',
       '배포 URL과 허용 호스트를 확인하세요.',
     );
+    let identity = 'deployment:' + d.id;
+    if (publisher) {
+      const verified = await verifiedDeployment(ctx, publisher, d, status, u);
+      if (!verified) return;
+      identity += ':' + verified;
+    }
     return {
-      identity: 'deployment:' + d.id,
+      identity,
       url: u.href.replaceAll(')', '%29').replaceAll('(', '%28'),
     };
   }

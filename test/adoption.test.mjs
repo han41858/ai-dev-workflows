@@ -113,3 +113,47 @@ test('GHCR 인증 호출부의 설치 검증과 버전 갱신', (t) => {
   writeFileSync(caller, readFileSync(caller, 'utf8').replace('packages: read', 'packages: write'));
   assert.throws(() => check(root), { code: 'caller' });
 });
+
+test('검증 게시 워크플로 누락과 지원 이벤트가 없는 설정을 설치·검사에서 거부한다', (t) => {
+  const { root, dir } = target(t, 'manual');
+  const config = JSON.parse(readConfig('manual'));
+  config.preview = {
+    environment: 'app-preview',
+    vercel: {
+      project: 'app',
+      scope: 'team',
+      publisher: { workflow: 'publish.yml', projectId: 'prj_123' },
+    },
+  };
+  writeFileSync(join(root, '.github/ai-development.json'), JSON.stringify(config));
+  const path = join(dir, 'publish.yml');
+  assert.throws(() => install(root, fixed), { code: 'publisher_workflow' });
+  assert.throws(() => check(root), { code: 'publisher_workflow' });
+  const workflow = (events) =>
+    writeFileSync(
+      path,
+      'on: ' +
+        events +
+        '\njobs:\n  publish:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n',
+    );
+  workflow('workflow_dispatch');
+  assert.throws(() => install(root, fixed), { code: 'publisher_event' });
+  workflow('repository_dispatch');
+  install(root, fixed);
+  for (const events of [
+    'repository_dispatch',
+    '[issues, workflow_dispatch]',
+    '{workflow_run: {workflows: [Build], types: [completed]}}',
+  ]) {
+    workflow(events);
+    assert.equal(check(root).pin, fixed);
+  }
+  workflow('[pull_request, workflow_dispatch]');
+  assert.throws(() => check(root), { code: 'publisher_event' });
+  config.preview.vercel.publisher.workflow = 'dependabot.yml';
+  writeFileSync(join(root, '.github/ai-development.json'), JSON.stringify(config));
+  writeFileSync(join(root, '.github/dependabot.yml'), 'on: issues');
+  assert.throws(() => check(root), { code: 'publisher_workflow' });
+  writeFileSync(join(dir, 'dependabot.yml'), 'on: issues');
+  assert.equal(check(root).pin, fixed);
+});

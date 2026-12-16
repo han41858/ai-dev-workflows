@@ -48,7 +48,7 @@ Actions의 성공은 실행 자체의 결과입니다. `needs_human`은 담당�
 | `building_preview`, `preview_limit`                                                         | 현재 HEAD의 CI 산출물·배포 상태를 확인합니다. 한도에 도달하면 결과물을 준비한 뒤 수동 재개합니다.         |
 | `waiting_preview`                                                                           | 이슈에 게시된 현재 결과물을 확인하고 라벨을 제거합니다. 이미 제거했으면 다시 붙여 제거합니다.             |
 | `manual_release`                                                                            | 쓰기 권한자가 수동 머지 보류 라벨을 다시 붙여 해제한 뒤 수동 재개합니다.                                  |
-| `preview_config`, `preview_host`                                                            | 산출물 이름 또는 배포 환경과 전용 HTTPS 호스트를 확인합니다. 정책 변경 시 기존 작업을 인계합니다.         |
+| `preview_config`, `preview_host`                                                            | 산출물 이름·배포 환경·호스트와 아래 Vercel 점검 항목을 확인합니다. 정책 변경 시 기존 작업을 인계합니다.   |
 | `policy_version`                                                                            | 설정과 세 호출부의 v2 전환 여부를 확인합니다.                                                             |
 | `duplicate_summary`                                                                         | 상위 진행 댓글이 여러 개입니다. 담당자가 원본과 이력을 대조해 진행 표시를 하나만 남긴 뒤 다시 대조합니다. |
 | `missing_model`, `missing_key`, `target_access`, `github_401`, `github_403`                 | 변수, Environment 범위와 역할별 권한 확인                                                                 |
@@ -60,4 +60,12 @@ Actions의 성공은 실행 자체의 결과입니다. `needs_human`은 담당�
 | `uncertain_push`, `uncertain_pr`, `uncertain_ready`, `uncertain_merge`, `close_unconfirmed` | 실제 브랜치, PR 대상·HEAD, Draft 여부, 머지 SHA와 완료 종료를 확인                                        |
 | `manual_merge`, `ci_running`, `ci_unknown`, `required_ci_failed`, `strict_checks`           | 수동 머지 여부, 해당 HEAD의 최신 PR 실행과 필수 Job, 보호 규칙 확인                                       |
 
+[Actions 검증 게시](adoption.md)에서는 두 작성자가 모두 `github-actions[bot]`인지 확인합니다. Status의 `log_url`이 가리키는 지정 워크플로가 기본 브랜치에서 성공했고 현재 시도에 해당하는 검증 아티팩트가 하나만 남아 있어야 합니다. 누락·만료되면 프로젝트에서 배포를 다시 검증하고 게시하세요.
+
+Vercel 직접 게시가 보류되면 Deployment와 최신 Status의 작성자가 모두 `vercel[bot]`(Bot, ID 35613825)이고 최신 상태가 `success`인지 확인합니다. URL의 프로젝트·소유자와 빌드 ID(소문자 영숫자 9자리)를 확인합니다. 봇 ID나 주소 규격 변경이 의심되면 실제 응답을 `src/preview.ts` 및 `src/policy.ts`와 대조합니다.
+
 서명이 없거나 정책·요청·누적 한도를 안전하게 인계할 수 없는 경우 수동 재개로 이를 우회할 수 없습니다. 기존 기록을 보존하고 담당자가 완료하거나 정리한 뒤 필요한 작업만 새 이슈로 승인합니다.
+
+## 선행 작업 호환성
+
+`waiting_dependency`에서는 대상 PR의 실제 머지 여부, 현재 기본 브랜치에서 도달 가능한 머지 커밋, 이슈의 완료 사유와 종료 PR을 확인합니다. 정기 대조는 조건이 충족되면 기존 승인 작업을 재개합니다. `dependency_reference`는 잘못된 선언이나 자기 참조, `dependency_order`는 순서 충돌, `dependency_cycle`은 순환을 나타냅니다. 본문을 고치면 기존 승인이 무효가 되므로 작업과 사용량을 대조한 후 다시 승인합니다. 기존 완료 기록으로 후속 작업이 가능해도 상위 자동 종료에는 서명된 하위 작업 완료가 필요합니다.

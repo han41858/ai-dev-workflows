@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, matchesGlob } from 'node:path';
 
 export class Halt extends Error {
   code: string;
@@ -28,11 +28,28 @@ export function safePath(p: string) {
 export type Agent = 'claude' | 'codex';
 export const other = (a: Agent): Agent => (a === 'codex' ? 'claude' : 'codex');
 export type Stage = { name: string; command: string; timeoutSeconds: number };
+export const publisherEvents = ['workflow_run', 'repository_dispatch', 'issues'] as const;
+export type PreviewPublisher = { workflow: string; projectId: string };
 export interface Policy {
   version: 2;
   repository: string;
   base: string;
-  preview?: { artifact: string } | { environment: string; host: string };
+  preview?:
+    | { artifact: string }
+    | { environment: string; host: string }
+    | {
+        environment: string;
+        vercel: { project: string; scope: string; publisher?: PreviewPublisher };
+      };
+  dependencies?: { body?: boolean; githubCompletion?: boolean; previousBases?: string[] };
+  edits?: {
+    extensions?: string[];
+    extraFiles?: string[];
+    excludeHidden?: boolean;
+    excludePatterns?: string[];
+    strictNames?: boolean;
+    maxPathLength?: number;
+  };
   allow: string[];
   protect: string[];
   image: string;
@@ -74,6 +91,21 @@ function stage(s: Stage) {
     s.timeoutSeconds <= 3600
   );
 }
+function validSlug(value: unknown) {
+  return typeof value === 'string' && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(value);
+}
+
+function validPublisher(p?: PreviewPublisher) {
+  return (
+    p &&
+    Object.keys(p).length === 2 &&
+    typeof p.workflow === 'string' &&
+    /^[a-zA-Z0-9_-]+[.]ya?ml$/.test(p.workflow) &&
+    typeof p.projectId === 'string' &&
+    /^prj_[a-zA-Z0-9]+$/.test(p.projectId)
+  );
+}
+
 export function parsePolicy(raw: string): Policy {
   const c: Policy = JSON.parse(raw);
 
@@ -95,6 +127,50 @@ export function parsePolicy(raw: string): Policy {
     'policy',
     '개발자·머지·순차 처리 설정을 확인하세요.',
   );
+  const deps = c.dependencies;
+  if (deps !== undefined)
+    requireThat(
+      deps &&
+        typeof deps === 'object' &&
+        !Array.isArray(deps) &&
+        Object.keys(deps).every((k) => ['body', 'githubCompletion', 'previousBases'].includes(k)) &&
+        [deps.body, deps.githubCompletion].every(
+          (v) => v === undefined || typeof v === 'boolean',
+        ) &&
+        (deps.previousBases === undefined ||
+          (validList(deps.previousBases) &&
+            deps.previousBases.every((v) => safePath(v) && /^[a-zA-Z0-9][\w./-]*$/.test(v)))),
+      'dependency_config',
+      '선행 작업 설정을 확인하세요.',
+    );
+  const e = c.edits;
+  if (e !== undefined)
+    requireThat(
+      e &&
+        typeof e === 'object' &&
+        !Array.isArray(e) &&
+        Object.keys(e).every((k) =>
+          [
+            'extensions',
+            'extraFiles',
+            'excludeHidden',
+            'excludePatterns',
+            'strictNames',
+            'maxPathLength',
+          ].includes(k),
+        ) &&
+        [e.excludeHidden, e.strictNames].every((v) => v === undefined || typeof v === 'boolean') &&
+        (e.maxPathLength === undefined || positive(e.maxPathLength)) &&
+        (e.extensions === undefined ||
+          (validList(e.extensions) && e.extensions.every((x) => /^\.[a-zA-Z0-9]+$/.test(x)))) &&
+        (e.extraFiles === undefined ||
+          (e.extensions && validList(e.extraFiles) && e.extraFiles.every(safePath))) &&
+        (e.excludePatterns === undefined ||
+          (validList(e.excludePatterns) &&
+            e.excludePatterns.every((x) => /^[a-zA-Z0-9_.*-]+$/.test(x) && !x.includes('**')))),
+      'edit_config',
+      '편집 범위 설정을 확인하세요.',
+    );
   const p = c.preview;
   if (p !== undefined)
     requireThat(
@@ -107,8 +183,19 @@ export function parsePolicy(raw: string): Policy {
           : Object.keys(p).length === 2 &&
             typeof p.environment === 'string' &&
             !!p.environment.trim() &&
-            typeof p.host === 'string' &&
-            /^[a-z0-9-]+(?:[.][a-z0-9-]+)+$/.test(p.host)),
+            ('vercel' in p
+              ? p.vercel &&
+                typeof p.vercel === 'object' &&
+                ('publisher' in p.vercel
+                  ? Object.keys(p.vercel).length === 3 && validPublisher(p.vercel.publisher)
+                  : Object.keys(p.vercel).length === 2) &&
+                validSlug(p.vercel.project) &&
+                validSlug(p.vercel.scope) &&
+                // DNS label includes two separators and the nine-character build ID.
+                p.vercel.project.length + p.vercel.scope.length + 2 + 9 <= 63
+              : typeof p.host === 'string' &&
+                p.host !== 'vercel.app' &&
+                /^[a-z0-9-]+(?:[.][a-z0-9-]+)+$/.test(p.host))),
       'preview_config',
       '산출물 이름 또는 배포 환경과 호스트를 확인하세요.',
     );
@@ -165,6 +252,23 @@ export function parsePolicy(raw: string): Policy {
   return c;
 }
 
+function withinEditRules(p: string, e: Policy['edits']) {
+  if (!e) return true;
+  if (e.maxPathLength && p.length > e.maxPathLength) return false;
+  if (e.extensions && !e.extensions.some((x) => p.endsWith(x)) && !e.extraFiles?.includes(p))
+    return false;
+  return p
+    .split('/')
+    .every(
+      (part) =>
+        !(e.excludeHidden && part.startsWith('.')) &&
+        (!e.strictNames || /^[\p{L}\p{N}_.-]+$/u.test(part)) &&
+        !e.excludePatterns?.some((pattern) =>
+          matchesGlob(part.toLowerCase(), pattern.toLowerCase()),
+        ),
+    );
+}
+
 export function allowed(p: string, c: Policy) {
   const matches = (v: string) => (v.endsWith('/') ? p.startsWith(v) : p === v);
   return (
@@ -173,7 +277,8 @@ export function allowed(p: string, c: Policy) {
       p,
     ) &&
     c.allow.some(matches) &&
-    !c.protect.some(matches)
+    !c.protect.some(matches) &&
+    withinEditRules(p, c.edits)
   );
 }
 

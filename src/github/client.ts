@@ -1,4 +1,4 @@
-import { Halt, requireThat, type Policy, type Ci } from '../policy.ts';
+import { positive, Halt, requireThat, type Policy, type Ci } from '../policy.ts';
 
 export type Json = Record<string, any>;
 export class GitHub {
@@ -117,6 +117,53 @@ export class GitHub {
       if (matches[0].conclusion !== 'success') return 'failed';
     }
     return 'pass';
+  }
+  async closingPulls(node: string) {
+    const numbers = new Set<number>();
+    let cursor: string | null = null;
+    do {
+      const response = await this.fetcher('https://api.github.com/graphql', {
+        method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.timeout(30000),
+        headers: { authorization: 'Bearer ' + this.token, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          query: `query($id: ID!, $cursor: String) {
+            node(id: $id) {
+              ... on Issue {
+                closedByPullRequestsReferences(first: 50, after: $cursor) {
+                  nodes { number repository { nameWithOwner } }
+                  pageInfo { hasNextPage endCursor }
+                }
+              }
+            }
+          }`,
+          variables: { id: node, cursor },
+        }),
+      });
+      const data = (await response.json()) as Json;
+      const connection = data.data?.node?.closedByPullRequestsReferences;
+      requireThat(
+        response.ok &&
+          !data.errors &&
+          Array.isArray(connection?.nodes) &&
+          typeof connection.pageInfo?.hasNextPage === 'boolean',
+        'dependency',
+        '선행 이슈의 종료 PR을 확인할 수 없습니다.',
+      );
+      for (const pr of connection.nodes)
+        if (pr?.repository?.nameWithOwner === this.repo && positive(pr.number))
+          numbers.add(pr.number);
+      if (!connection.pageInfo.hasNextPage) break;
+      const next = connection.pageInfo.endCursor;
+      requireThat(
+        typeof next === 'string' && next && next !== cursor,
+        'pagination',
+        '종료 PR 목록을 확인하세요.',
+      );
+      cursor = next;
+    } while (cursor);
+    return numbers;
   }
   async lastEdit(node: string): Promise<string | null> {
     const response = await this.fetcher('https://api.github.com/graphql', {
