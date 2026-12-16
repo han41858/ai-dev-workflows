@@ -44,6 +44,8 @@
 
 같은 워크플로와 HEAD의 적격 실행 중 최신 실행을 먼저 선택하고 해당 시도의 필수 Job을 검사합니다. 최신 실행이 실패하거나 필수 Job이 누락돼도 과거 성공으로 대체하지 않습니다.
 
+최종 HEAD에 연결된 PR이 여러 건이면 대체 검증을 보류합니다. 이때 자식 종료는 `needs_human · merge_ci`에서 멈추고 순차 작업은 선행 완료를 기다립니다. `GET /repos/{owner}/{repo}/commits/{head_sha}/pulls`의 전체 목록과 최신 CI 실행의 PR 번호·HEAD·필수 Job을 대조하세요. 직접 연결이 복구되거나 대상 PR 한 건만 확인되고 나머지 조건도 충족되면 해당 자식 이슈를 수동 재개하세요. 연결이 계속 모호하면 반복 실행하지 말고 PR 번호와 실행 ID를 기록해 유지보수자에게 인계하세요.
+
 ## 중단과 재개
 
 GitHub REST GET은 응답 전에 `EPIPE`, `ECONNRESET`, `UND_ERR_SOCKET`, `ETIMEDOUT`, `UND_ERR_CONNECT_TIMEOUT`이 발생하면 새 연결로 한 번 재시도합니다. 두 시도는 30초 제한을 공유하며, 요청이 취소됐거나 30초가 지났으면 재시도하지 않습니다. 쓰기 요청과 GraphQL, HTTP 오류, 응답 본문 오류에는 이 재시도를 적용하지 않습니다. Actions 로그의 `github_request`에서 요청 종류와 첫 요청부터의 경과 시간(`elapsedMs`), 재시도 결과를 확인할 수 있습니다. 최초 요청과 새 연결 모두 `User-Agent: ai-dev-workflows`를 보내며, 재시도 응답에는 HTTP 상태 코드(`httpStatus`)를 기록합니다.

@@ -145,3 +145,16 @@ test('최신 실행이나 현재 시도의 필수 Job을 이전 성공으로 대
   e.related.push({ number: 9 });
   assert.equal(await e.check(), 'unknown');
 });
+
+test('다른 브랜치 또는 PR 기간 밖의 최신 빈 연결 실행은 직접 연결된 성공을 대체하지 않는다', async () => {
+  for (const mismatch of [
+    { head_branch: 'ai/issue-9' },
+    { created_at: '2024-12-31T23:59:59Z' },
+    { created_at: '2025-01-01T00:20:01Z' },
+  ]) {
+    const e = evidence();
+    e.runs.push(e.direct);
+    Object.assign(e.candidate, mismatch, { conclusion: 'failure' });
+    assert.equal(await e.check(), 'pass', JSON.stringify(mismatch));
+  }
+});
