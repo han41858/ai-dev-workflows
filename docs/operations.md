@@ -40,6 +40,12 @@
 
 ## 중단과 재개
 
+GitHub REST GET은 응답 전에 `EPIPE`, `ECONNRESET`, `UND_ERR_SOCKET`이 발생하면 기존 30초 제한 안에서 새 연결로 한 번 재시도합니다. 쓰기 요청과 GraphQL, HTTP 오류, 응답 본문 오류에는 이 재시도를 적용하지 않습니다. Actions 로그의 `github_request`에서 요청 종류와 재시도 결과를 확인할 수 있습니다.
+
+재시도는 Node.js 전역 에이전트를 사용하지 않는 일회용 HTTPS 연결입니다. 프록시가 필수인 자체 호스팅 러너에서는 전역 에이전트나 환경 변수의 프록시 설정이 적용되지 않을 수 있으므로 도입 전에 재시도 경로를 확인하세요.
+
+연결 장애로 `failed`가 저장되면 수동 재개가 필요합니다. 상태 저장도 실패하면 대조 워크플로가 마지막 저장 상태를 기준으로 중단된 작업을 재개할 수 있으므로 수동 실행 전에 진행 중인 실행을 확인하세요.
+
 Actions의 성공은 실행 자체의 결과입니다. `needs_human`은 담당자 확인, `failed`는 실행 오류, `ci_failed`는 필수 검사 실패입니다. `merged`는 실제 머지가 확인된 상태이고 `completed`는 이슈의 완료 종료까지 확인한 상태입니다. 사람 확인 상태는 뒤늦은 CI 성공이나 재실행으로 해제되지 않습니다.
 
 1. `AI 후속 작업 대조`가 별도로 실행됩니다. 열려 있는 개발 승인 이슈와 최근 24시간에 갱신된 완료 후보를 최근 실행·PR·CI와 비교합니다. 시작 실패, 취소·강제 종료 후에도 서명된 상태가 있을 때만 재개합니다. 실행 제목만으로 대상 작업을 시작하지 않습니다.
@@ -73,6 +79,7 @@ Actions의 성공은 실행 자체의 결과입니다. `needs_human`은 담당�
 | `duplicate_summary`                                                                         | 상위 진행 댓글이 여러 개입니다. 담당자가 원본과 이력을 대조해 진행 표시를 하나만 남긴 뒤 다시 대조합니다. |
 | `missing_model`, `missing_key`, `target_access`, `github_401`, `github_403`                 | 변수, Environment 범위와 역할별 권한 확인                                                                 |
 | `provider_quota`, `provider_timeout`, `provider_transport`, `provider_<HTTP 상태>`          | 결제·한도 또는 실패한 시도 확인. 짧은 일시적 429·503·529만 한 번 재시도                                   |
+| `github_unavailable`                                                                        | GitHub REST GET 재시도에서도 연결·DNS 오류 등이 발생함. 연결 복구와 마지막 상태를 확인하고 수동 재개      |
 | `validation_missing`, `validation_unavailable`, `baseline_failed`, `format_scope`           | 검증 명령·이미지·기준의 실패·포맷 범위 확인. 게시 전 검사를 생략하지 않음                                 |
 | `budget_exhausted`, `repeated_review`, `developer_blocked`, `review_blocked`                | 범위 축소와 직접 검토. 남은 예산이 없으면 기존 작업을 정리하고 별도 승인                                  |
 | `scope_changed`, `policy_changed`, `sequence_changed`, `dependency_cycle`                   | 변경 전 요청·정책·선행 관계와 비교. 기존 결과를 새 요청에 재사용하지 않음                                 |
