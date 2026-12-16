@@ -18,7 +18,7 @@ function broken(code = 'EPIPE') {
     cause: Object.assign(new Error('private-token'), { code }),
   });
 }
-for (const code of ['EPIPE', 'ECONNRESET', 'UND_ERR_SOCKET']) {
+for (const code of ['EPIPE', 'ECONNRESET', 'UND_ERR_SOCKET', 'ETIMEDOUT']) {
   test(code + ' · 조회만 새 연결로 한 번 복구한다', async (t) => {
     const logs = t.mock.method(console, 'error', () => {});
     let signal;
@@ -49,11 +49,11 @@ for (const code of ['EPIPE', 'ECONNRESET', 'UND_ERR_SOCKET']) {
     assert.doesNotMatch(messages, /private|issues\/7/);
   });
 }
-test('쓰기, 시간 초과, HTTP 오류와 본문 오류는 재시도하지 않는다', async (t) => {
+test('쓰기, DNS 오류, HTTP 오류와 본문 오류는 재시도하지 않는다', async (t) => {
   t.mock.method(console, 'error', () => {});
   for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'GET']) {
     const fetcher = t.mock.fn(async () => {
-      throw broken(method === 'GET' ? 'ETIMEDOUT' : 'EPIPE');
+      throw broken(method === 'GET' ? 'ENOTFOUND' : 'ETIMEDOUT');
     });
     await assert.rejects(new GitHub('a/b', 'stub', fetcher).call('/issues', method), TypeError);
     assert.equal(fetcher.mock.callCount(), 1);
@@ -240,4 +240,28 @@ test('새 HTTPS 연결에서 분할된 JSON 본문을 읽고 리다이렉트를 
   assert.deepEqual(await api.call('/issues/7'), { title: '조회' });
   await assert.rejects(api.call('/issues/8'), /GitHub redirect/);
   assert.equal(requests, 2);
+});
+
+test('30초 예산이 끝나면 타이머 콜백이 늦어도 ETIMEDOUT을 재시도하지 않는다', async (t) => {
+  const logs = t.mock.method(console, 'error', () => {});
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const fetcher = t.mock.fn(async () => {
+    now = 30000;
+    throw broken('ETIMEDOUT');
+  });
+  await assert.rejects(new GitHub('a/b', 'stub', fetcher).call('/issues/7'), TypeError);
+  assert.equal(fetcher.mock.callCount(), 1);
+  assert.equal(JSON.parse(logs.mock.calls[0].arguments[0]).elapsedMs, 30000);
+});
+test('이미 취소된 GET은 ETIMEDOUT이 발생해도 재시도하지 않는다', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const controller = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', () => controller.signal);
+  const fetcher = t.mock.fn(async () => {
+    controller.abort();
+    throw broken('ETIMEDOUT');
+  });
+  await assert.rejects(new GitHub('a/b', 'stub', fetcher).call('/issues/7'), TypeError);
+  assert.equal(fetcher.mock.callCount(), 1);
 });
