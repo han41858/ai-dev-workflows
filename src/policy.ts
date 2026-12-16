@@ -28,6 +28,8 @@ export function safePath(p: string) {
 export type Agent = 'claude' | 'codex';
 export const other = (a: Agent): Agent => (a === 'codex' ? 'claude' : 'codex');
 export type Stage = { name: string; command: string; timeoutSeconds: number };
+export const publisherEvents = ['workflow_run', 'repository_dispatch', 'issues'] as const;
+export type PreviewPublisher = { workflow: string; projectId: string };
 export interface Policy {
   version: 2;
   repository: string;
@@ -35,7 +37,10 @@ export interface Policy {
   preview?:
     | { artifact: string }
     | { environment: string; host: string }
-    | { environment: string; vercel: { project: string; scope: string } };
+    | {
+        environment: string;
+        vercel: { project: string; scope: string; publisher?: PreviewPublisher };
+      };
   allow: string[];
   protect: string[];
   image: string;
@@ -81,6 +86,17 @@ function validSlug(value: unknown) {
   return typeof value === 'string' && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(value);
 }
 
+function validPublisher(p?: PreviewPublisher) {
+  return (
+    p &&
+    Object.keys(p).length === 2 &&
+    typeof p.workflow === 'string' &&
+    /^[a-zA-Z0-9_-]+[.]ya?ml$/.test(p.workflow) &&
+    typeof p.projectId === 'string' &&
+    /^prj_[a-zA-Z0-9]+$/.test(p.projectId)
+  );
+}
+
 export function parsePolicy(raw: string): Policy {
   const c: Policy = JSON.parse(raw);
 
@@ -116,7 +132,10 @@ export function parsePolicy(raw: string): Policy {
             !!p.environment.trim() &&
             ('vercel' in p
               ? p.vercel &&
-                Object.keys(p.vercel).length === 2 &&
+                typeof p.vercel === 'object' &&
+                ('publisher' in p.vercel
+                  ? Object.keys(p.vercel).length === 3 && validPublisher(p.vercel.publisher)
+                  : Object.keys(p.vercel).length === 2) &&
                 validSlug(p.vercel.project) &&
                 validSlug(p.vercel.scope) &&
                 // DNS label includes two separators and the nine-character build ID.
