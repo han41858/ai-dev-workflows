@@ -28,6 +28,7 @@ export function safePath(p: string) {
 export type Agent = 'claude' | 'codex';
 export const other = (a: Agent): Agent => (a === 'codex' ? 'claude' : 'codex');
 export type Stage = { name: string; command: string; timeoutSeconds: number };
+export const publisherEvents = ['workflow_run', 'repository_dispatch', 'issues'] as const;
 export type PreviewPublisher = { workflow: string; projectId: string };
 export interface Policy {
   version: 2;

@@ -1,18 +1,15 @@
 import { existsSync, readFileSync, lstatSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { parse } from 'yaml';
-import { isSha, parsePolicy, positive, requireThat } from '../src/policy.ts';
+import { isSha, parsePolicy, positive, publisherEvents, requireThat } from '../src/policy.ts';
 
 const callers = ['ai-development.yml', 'ai-reconcile.yml', 'ai-compatibility.yml'];
 const engine = /han41858\/ai-dev-workflows@([0-9a-f]{40,64})\b/g;
 const template = (name: string) =>
   readFileSync(join(import.meta.dirname, '../templates', name), 'utf8');
-const pathFor = (root: string, name: string) => {
+const pathFor = (root: string, ...parts: string[]) => {
   let path = root;
-  const pieces =
-    name === 'dependabot.yml' || name === 'ai-development.json'
-      ? ['.github', name]
-      : ['.github', 'workflows', name];
+  const pieces = ['.github', ...parts];
   for (const item of pieces) {
     path = join(path, item);
     requireThat(
@@ -23,17 +20,34 @@ const pathFor = (root: string, name: string) => {
   }
   return path;
 };
-const read = (root: string, file: string) => readFileSync(pathFor(root, file), 'utf8');
+const readWorkflow = (root: string, file: string) =>
+  readFileSync(pathFor(root, 'workflows', file), 'utf8');
+function workflowEvents(on: unknown): string[] {
+  if (typeof on === 'string') return [on];
+  if (Array.isArray(on)) return on;
+  return Object.keys(on ?? {});
+}
 function configuration(root: string) {
-  const c = parsePolicy(read(root, 'ai-development.json'));
-  const ci = parse(read(root, c.ci.workflow));
-  const events = Array.isArray(ci?.on)
-    ? ci.on
-    : typeof ci?.on === 'string'
-      ? [ci.on]
-      : Object.keys(ci?.on ?? {});
+  const c = parsePolicy(readFileSync(pathFor(root, 'ai-development.json'), 'utf8'));
+  const ci = parse(readWorkflow(root, c.ci.workflow));
+  const preview = c.preview;
+  const publisher = preview && 'vercel' in preview ? preview.vercel.publisher : undefined;
+  if (publisher) {
+    const path = pathFor(root, 'workflows', publisher.workflow);
+    requireThat(
+      lstatSync(path, { throwIfNoEntry: false })?.isFile(),
+      'publisher_workflow',
+      '프리뷰 게시 워크플로 파일을 확인하세요. ' + publisher.workflow,
+    );
+    const events = workflowEvents(parse(readFileSync(path, 'utf8'))?.on);
+    requireThat(
+      publisherEvents.some((event) => events.includes(event)),
+      'publisher_event',
+      publisher.workflow + '에 프리뷰 게시 이벤트가 필요합니다. ' + publisherEvents.join(', '),
+    );
+  }
   requireThat(
-    events.includes('pull_request'),
+    workflowEvents(ci?.on).includes('pull_request'),
     'ci_event',
     '필수 CI는 pull_request에서 실행해야 합니다.',
   );
@@ -60,7 +74,7 @@ export function check(root: string) {
   const c = configuration(root);
   const refs = new Set<string>();
   for (const name of callers) {
-    const content = read(root, name);
+    const content = readWorkflow(root, name);
     const normalized = content.replace(engine, (_m, ref) => {
       requireThat(isSha(ref), 'pin', '전체 커밋 SHA를 지정하세요.');
       refs.add(ref);
@@ -80,7 +94,7 @@ export function install(root: string, pin: string, updates = false) {
   configuration(root);
   const changes = new Map<string, string>();
   for (const name of [...callers, ...(updates ? ['dependabot.yml'] : [])]) {
-    const path = pathFor(root, name);
+    const path = name === 'dependabot.yml' ? pathFor(root, name) : pathFor(root, 'workflows', name);
     const original = existsSync(path) ? readFileSync(path, 'utf8') : undefined;
     const source = template(name);
     const next = source.replaceAll('ENGINE_SHA', pin);

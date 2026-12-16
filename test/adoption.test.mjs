@@ -93,3 +93,47 @@ test('게시와 머지는 단일 PAT를 쓰고 독립 대조와 호환성 검사
     assert.doesNotMatch(caller(name), /AI_(GITHUB|PUBLISH|MERGE)_TOKEN/);
   }
 });
+
+test('검증 게시 워크플로 누락과 지원 이벤트가 없는 설정을 설치·검사에서 거부한다', (t) => {
+  const { root, dir } = target(t, 'manual');
+  const config = JSON.parse(readConfig('manual'));
+  config.preview = {
+    environment: 'app-preview',
+    vercel: {
+      project: 'app',
+      scope: 'team',
+      publisher: { workflow: 'publish.yml', projectId: 'prj_123' },
+    },
+  };
+  writeFileSync(join(root, '.github/ai-development.json'), JSON.stringify(config));
+  const path = join(dir, 'publish.yml');
+  assert.throws(() => install(root, fixed), { code: 'publisher_workflow' });
+  assert.throws(() => check(root), { code: 'publisher_workflow' });
+  const workflow = (events) =>
+    writeFileSync(
+      path,
+      'on: ' +
+        events +
+        '\njobs:\n  publish:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n',
+    );
+  workflow('workflow_dispatch');
+  assert.throws(() => install(root, fixed), { code: 'publisher_event' });
+  workflow('repository_dispatch');
+  install(root, fixed);
+  for (const events of [
+    'repository_dispatch',
+    '[issues, workflow_dispatch]',
+    '{workflow_run: {workflows: [Build], types: [completed]}}',
+  ]) {
+    workflow(events);
+    assert.equal(check(root).pin, fixed);
+  }
+  workflow('[pull_request, workflow_dispatch]');
+  assert.throws(() => check(root), { code: 'publisher_event' });
+  config.preview.vercel.publisher.workflow = 'dependabot.yml';
+  writeFileSync(join(root, '.github/ai-development.json'), JSON.stringify(config));
+  writeFileSync(join(root, '.github/dependabot.yml'), 'on: issues');
+  assert.throws(() => check(root), { code: 'publisher_workflow' });
+  writeFileSync(join(dir, 'dependabot.yml'), 'on: issues');
+  assert.equal(check(root).pin, fixed);
+});

@@ -1,5 +1,5 @@
 import type { Json } from './github/client.ts';
-import { hash, isSha, positive, type PreviewPublisher } from './policy.ts';
+import { hash, isSha, positive, publisherEvents, type PreviewPublisher } from './policy.ts';
 import type { Session } from './session.ts';
 
 // A status link is only a locator. Never fetch the supplied URL or trust a bot name alone.
@@ -30,7 +30,7 @@ export async function verifiedDeployment(
     !positive(run.run_attempt) ||
     run.status !== 'completed' ||
     run.conclusion !== 'success' ||
-    !['workflow_run', 'repository_dispatch', 'issues'].includes(run.event) ||
+    !publisherEvents.includes(run.event) ||
     run.path !== '.github/workflows/' + publisher.workflow ||
     run.head_branch !== config.base ||
     !isSha(run.head_sha) ||
