@@ -241,6 +241,8 @@ export function validate(
   runner: Runner = docker,
   baseDir = dir,
 ) {
+  for (const path of changes.keys())
+    requireThat(allowed(path, c), 'protected_path', '검증 대상에 보호된 경로가 있습니다.');
   const candidate = fs.mkdtempSync(join(tmpdir(), 'ai-candidate-'));
   try {
     fs.cpSync(dir, candidate, { recursive: true });

@@ -12,6 +12,7 @@ import {
   proof,
   requireThat,
   type Agent,
+  type Policy,
 } from './policy.ts';
 import { Snapshot, edit, explorer, validate, type Edit, type Runner } from './workspace.ts';
 import type { Session } from './session.ts';
@@ -38,6 +39,16 @@ export interface Hooks {
   runner?: Runner;
   snapshot?: () => Snapshot;
 }
+function checkedPaths(work: Snapshot, config: Policy, base: string, tree: string) {
+  const paths = work
+    .git(['diff', '--no-renames', '--name-only', '-z', base, tree, '--'])
+    .split('\0')
+    .filter(Boolean);
+  for (const path of paths)
+    requireThat(allowed(path, config), 'protected_path', '변경에 보호된 파일이 있습니다.');
+  return paths;
+}
+
 export class Development {
   ctx: Session;
   work: Snapshot;
@@ -115,6 +126,7 @@ export class Development {
         projectRules: rules,
         allowedPaths: config.allow,
         protectedPaths: config.protect,
+        editRules: config.edits,
         validationStages: config.checks.map((c) => c.name),
         diffStart: diff.slice(0, 12000),
         ...extra,
@@ -126,7 +138,7 @@ export class Development {
     const { work, ctx } = this;
     const { s } = ctx;
     requireThat(
-      work.diff(base, tree).length,
+      checkedPaths(work, ctx.config, base, tree).length && work.diff(base, tree).length,
       'empty_diff',
       '기준과 같은 트리는 게시하지 않습니다.',
     );
@@ -278,14 +290,10 @@ export class Development {
     work.git(['merge-base', '--is-ancestor', s.base!, newBase]);
     const tree = work.mergeTree(s.head!, newBase);
     work.checkout(tree);
-    const paths = work
-      .git(['diff', '--name-only', '-z', newBase, tree, '--'])
-      .split('\0')
-      .filter(Boolean);
+    const paths = checkedPaths(work, c, newBase, tree);
     const changes = new Map<string, string | null>();
     for (const p of paths) {
       const file = join(work.dir, p);
-      requireThat(allowed(p, c), 'protected_path', '최신 기준에서 보호된 파일입니다.');
       changes.set(p, existsSync(file) ? readFileSync(file, 'utf8') : null);
     }
     const final = work.withBaseline(newBase, (dir) =>

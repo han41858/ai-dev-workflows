@@ -132,6 +132,31 @@ export class Journal {
     requireThat(matches.length < 2, 'duplicate_state', '중복 상태 댓글을 확인하세요.');
     return matches[0];
   }
+  // Never convert a legacy comment into resumable state. Only the dependency
+  // reader may treat this specific unsigned envelope as absent and recheck GitHub.
+  async predecessor(compatibility: boolean) {
+    if (!compatibility) return this.load();
+    const c = await this.find();
+    if (!c) return;
+    const prefix = '<!-- ' + this.api.repo.split('/')[1] + '-ai-state:';
+    const parts = c.body.split(prefix);
+    requireThat(parts.length === 2, 'duplicate_state', '중복 상태 표식을 확인하세요.');
+    const legacy = JSON.parse(Buffer.from(parts[1].split(' -->')[0], 'base64').toString('utf8'));
+    if (
+      legacy &&
+      !('engine' in legacy) &&
+      !('signature' in legacy) &&
+      legacy.version === 1 &&
+      legacy.issue === this.issue &&
+      legacy.status === 'completed' &&
+      positive(legacy.pr) &&
+      legacy.common?.issue === this.issue &&
+      legacy.common?.status === 'completed' &&
+      legacy.common?.pullNumber === legacy.pr
+    )
+      return;
+    return decode(c.body, this.api.repo, this.issue, this.key);
+  }
   async load() {
     const c = await this.find();
     if (!c) return;

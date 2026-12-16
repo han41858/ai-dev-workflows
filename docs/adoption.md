@@ -120,3 +120,40 @@ Vercel 모드에서는 `sample-app-<빌드 ID>-demo-team.vercel.app`처럼 빌�
 ```
 
 위 예시의 아티팩트 이름은 `ai-preview-v1-dpl_test-22b184a8ec81b63af4c005b0813ad685555853912c18175e560d143bdb7be46e`입니다. 해시는 기록을 대조하는 값입니다. 게시 출처는 GitHub API에서 지정 워크플로의 성공한 실행과 그 실행에 속하는 유효한 아티팩트를 확인해 판정합니다. 엔진은 파일을 내려받지 않고 이름의 해시를 재계산해 대조합니다. 실행의 SHA는 기본 브랜치 코드에 해당하며 PR HEAD는 검증 기록에 별도로 포함됩니다. 재실행, 새 Status 또는 배포 변경으로 기록이 바뀌면 승인을 다시 받습니다.
+
+## 선행 작업과 편집 범위 호환 설정
+
+기존 개발 규칙을 유지해야 하는 저장소만 `.github/ai-development.json`에 아래 항목을 추가합니다. 두 옵션을 생략하면 기존 v2 선행 작업 규칙과 경로 목록을 그대로 사용합니다. 예시의 브랜치와 파일 목록은 프로젝트에 맞게 바꾸세요.
+
+```json
+{
+  "dependencies": {
+    "body": true,
+    "githubCompletion": true,
+    "previousBases": ["dev"]
+  },
+  "allow": ["src/", "docs/", "tests/", "README.md"],
+  "protect": ["docs/operations.md"],
+  "edits": {
+    "extensions": [".md", ".ts", ".tsx", ".css"],
+    "extraFiles": ["tests/rules.mjs"],
+    "excludeHidden": true,
+    "excludePatterns": ["*.config", "*.config.*"],
+    "strictNames": true,
+    "maxPathLength": 250
+  }
+}
+```
+
+### 선행 작업
+
+- `body`를 켜면 같은 저장소의 이슈 본문에 `선행 이슈: #12` 또는 `선행 PR: #15`를 한 줄에 하나씩 적습니다. 같은 참조는 한 번만 반영합니다. GitHub의 차단 관계, 순차 상위에서 앞선 하위 이슈, 본문에 지정한 이슈와 PR을 모두 확인합니다. 예시로 적은 선언도 해석되므로 실제 조건만 기재하세요.
+- 직접 지정한 PR은 해당 저장소에 머지되어야 합니다. 기본 브랜치 또는 `previousBases`에 명시한 과거 기준 브랜치로 머지한 커밋이 현재 기본 브랜치 이력에 있어야 합니다. 과거 브랜치를 PR 대상으로 사용하도록 변경하지 않습니다.
+- `githubCompletion`은 선행 이슈에 공통 엔진 기록이 없거나 지원하는 구형 완료 형식만 있는 경우에 사용합니다. GitHub에서 완료로 닫혔고 중단 라벨이 없으며, GraphQL의 `closedByPullRequestsReferences`에서 확인한 같은 저장소의 PR 중 하나 이상이 위 머지 조건을 충족해야 합니다. 단순 언급이나 댓글의 PR 번호만으로 인정하지 않습니다.
+- 구형 완료 형식은 서명과 engine 필드가 없고 최상위 version이 1이며 issue, pr, completed 상태가 common의 issue, pullNumber, status와 일치하는 기록입니다. 서명된 기록은 기존 검증을 유지합니다. 손상된 서명이나 중복 기록에는 대체 경로가 없습니다. 이 옵션으로 구형 작업을 재개하거나 머지·상위 자동 종료를 승인하지 않습니다.
+
+### 편집 제한
+
+- `extensions`는 대소문자를 구분하며 `extraFiles`는 확장자만 예외로 허용하는 정확한 파일 경로입니다. 모든 파일은 기존 `allow` 안에 있어야 하고 내장 보호 규칙, `protect` 및 다른 제외 조건이 우선합니다.
+- `excludeHidden`은 점으로 시작하는 경로 요소를 차단합니다. `excludePatterns`는 각 디렉터리명과 파일명에 대소문자를 구분하지 않고 적용합니다. 영문·숫자와 점, 밑줄, 하이픈, 단일 별표를 사용할 수 있습니다. `strictNames`는 유니코드 문자·숫자와 점, 밑줄, 하이픈만 허용합니다. `maxPathLength`는 저장소 상대 경로의 최대 길이입니다.
+- 편집, 포맷 결과, 기준 갱신 및 게시 직전의 변경 경로를 검사합니다. 삭제도 검사하며 이름 변경은 원래 경로와 새 경로를 모두 확인합니다.
