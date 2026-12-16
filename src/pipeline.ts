@@ -191,12 +191,43 @@ async function advance(ctx: Session, stage: 'develop' | 'complete', hooks: Hooks
   // A confirmed comment write probes issue permissions before the first paid request.
   let failure;
   if (rt.ciAttempt) {
-    requireThat(s.status === 'ci_failed', 'ci_candidate', 'CI 실패 상태를 확인하세요.');
-    failure = await ctx.failedCI();
+    requireThat(
+      s.status === 'ci_failed' && (s.counts.requests ?? 0) < c.limits.requests,
+      'ci_candidate',
+      'CI 실패 상태를 확인하세요.',
+    );
+    const failed = await ctx.failedCI();
+    const jobs = await ctx.repo.list(
+      '/actions/runs/' + failed.runId + '/attempts/' + failed.attempt + '/jobs',
+      'jobs',
+    );
+    const failedJobs = jobs
+      .filter(
+        (job) =>
+          job.head_sha === failed.head &&
+          job.run_attempt === failed.attempt &&
+          job.conclusion === 'failure' &&
+          typeof job.name === 'string',
+      )
+      .slice(0, 8)
+      .map((job) => ({
+        name: job.name.slice(0, 120),
+        steps: (Array.isArray(job.steps) ? job.steps : [])
+          .filter((step: Json) => step.conclusion === 'failure' && typeof step.name === 'string')
+          .slice(0, 8)
+          .map((step: Json) => step.name.slice(0, 120)),
+      }));
+    requireThat(
+      failedJobs.length || rt.note,
+      'ci_candidate',
+      '실패한 작업을 확인할 수 없으면 개발 메모에 실패 요약을 입력하세요.',
+    );
+    failure = { ...failed, failedJobs };
     charge(s, 'manual_ci', 1);
   } else if (rt.reviewHead) {
     requireThat(
       s.head === rt.reviewHead &&
+        (s.counts.requests ?? 0) < c.limits.requests &&
         s.base &&
         s.pullNumber &&
         s.validated === proof(s.base, s.head) &&

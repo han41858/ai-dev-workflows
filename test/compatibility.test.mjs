@@ -317,3 +317,19 @@ test('검증 누락과 다른 기준 또는 HEAD의 검증은 리뷰 요청 전�
     });
   }
 });
+
+test('독립 실행 도중 순차 라벨을 잘못 적용해도 원래 계획으로만 복귀한다', async () => {
+  const f = fixture('');
+  const parent = { number: 1, repository_url: 'local', state: 'open', labels: [] };
+  const events = [];
+  f.api.call = async () => parent;
+  f.api.list = async (path) => (path === '/issues/1/events' ? events : []);
+  f.state.plan = (await f.run()).plan;
+  parent.labels = [{ name: 'ai:sequential' }];
+  await assert.rejects(f.run(), { code: 'sequence_changed' });
+  parent.labels = [];
+  events.push({ event: 'unlabeled', label: { name: 'ai:sequential' } });
+  assert.ok((await f.run()).ready);
+  delete f.state.plan;
+  await assert.rejects(f.run(), { code: 'sequence_changed' });
+});

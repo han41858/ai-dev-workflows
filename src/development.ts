@@ -70,6 +70,8 @@ export class Development {
       beforeCall: async (role: string, _input: string) => {
         await ctx.guard();
         charge(s, 'requests', limits.requests);
+        if (role === 'development' && ctx.rt.note)
+          s.lastNote = { runId: s.runId, digest: hash(ctx.rt.note) };
         s.counts[role] = (s.counts[role] ?? 0) + 1;
         await ctx.save();
       },

@@ -1,8 +1,13 @@
 import { existsSync, readFileSync, lstatSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { parse } from 'yaml';
-import { isSha, parsePolicy, positive, publisherEvents, requireThat } from '../src/policy.ts';
+import { hash, isSha, parsePolicy, positive, publisherEvents, requireThat } from '../src/policy.ts';
 
+// SHA-256 of each supported caller after normalizing the engine pin.
+const priorDevelopmentCallers = new Map([
+  ['da623ee0cb6fee5d509c035ff6a5ef1ecfc3925ed3baef9cf92029efce893f72', 'standard'],
+  ['ab77908a8a27ed4982c7798f23dc100e317ba7a7651551c5e15b8603328cc3a2', 'private-ghcr'],
+]);
 const callers = ['ai-development.yml', 'ai-reconcile.yml', 'ai-compatibility.yml'];
 const engine = /han41858\/ai-dev-workflows@([0-9a-f]{40,64})\b/g;
 const template = (name: string) =>
@@ -106,19 +111,21 @@ export function install(root: string, pin: string, updates = false) {
     const original = existsSync(path) ? readFileSync(path, 'utf8') : undefined;
     const [standard, authenticated] = callerTemplates(name, c.image);
     const normalized = original?.replace(engine, 'han41858/ai-dev-workflows@ENGINE_SHA');
-    // Upgrade only the exact previous caller, preserving private package access.
-    const previous = (text: string) =>
-      name === 'ai-development.yml'
-        ? text.replace(/      development_note:[\s\S]*?\n\npermissions:/, '\npermissions:')
-        : text;
+    const previous =
+      name === 'ai-development.yml' && normalized
+        ? priorDevelopmentCallers.get(hash(normalized))
+        : undefined;
     const source =
-      authenticated && (normalized === authenticated || normalized === previous(authenticated))
+      authenticated && (normalized === authenticated || previous === 'private-ghcr')
         ? authenticated
         : standard;
     const next = source.replaceAll('ENGINE_SHA', pin);
     if (original === next) continue;
     requireThat(
-      original === undefined || normalized === source || normalized === previous(source),
+      original === undefined ||
+        normalized === source ||
+        previous === 'standard' ||
+        (previous === 'private-ghcr' && !!authenticated),
       'conflict',
       name + '에 별도 변경이 있습니다. templates와 비교해 수동으로 통합하세요.',
     );

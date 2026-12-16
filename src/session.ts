@@ -352,12 +352,18 @@ export async function planFor(
       );
       const events = await repo.list('/issues/' + parent.number + '/events');
       requireThat(
-        !events.some((e) => e.label?.name === 'ai:sequential' && e.event === 'unlabeled'),
+        s.plan || !events.some((e) => e.label?.name === 'ai:sequential' && e.event === 'unlabeled'),
         'sequence_changed',
         '순차 라벨 제거로 기존 계획을 해제할 수 없습니다.',
       );
     }
   } else {
+    // Keep the signed independent plan intact if a parent is switched mid-run.
+    requireThat(
+      !s.plan || s.parentOrder || confirmation,
+      'sequence_changed',
+      '기존 독립 작업의 계획을 확인하세요.',
+    );
     const parentGrant = await approval(repo, parent, 'ai:sequential');
     requireThat(
       config.sequential &&

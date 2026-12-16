@@ -58,6 +58,9 @@ export function display(s: State) {
     links.join(' · ') +
     '\n\n' +
     counts +
+    (s.lastNote
+      ? '\n\n최근 개발 메모 · 실행 ' + s.lastNote.runId + ' · SHA-256 `' + s.lastNote.digest + '`'
+      : '') +
     (s.reason ? '\n\n' + s.reason : '') +
     guidance
   );

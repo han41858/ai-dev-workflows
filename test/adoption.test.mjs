@@ -107,6 +107,10 @@ test('GHCR 인증 호출부의 설치 검증과 버전 갱신', (t) => {
     .replace(/^(          stage: (?:develop|complete))$/gm, "$1\n          private-ghcr: 'true'");
   writeFileSync(caller, authenticated);
   assert.equal(check(root).pin, previous);
+  writeFileSync(
+    caller,
+    authenticated.replace(/      development_note:[\s\S]*?\n\npermissions:/, '\npermissions:'),
+  );
   assert.equal(install(root, fixed), 3);
   assert.equal(readFileSync(caller, 'utf8'), authenticated.replaceAll(previous, fixed));
   assert.equal(check(root).pin, fixed);
