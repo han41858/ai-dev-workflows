@@ -94,6 +94,26 @@ test('게시와 머지는 단일 PAT를 쓰고 독립 대조와 호환성 검사
   }
 });
 
+test('GHCR 인증 호출부의 설치 검증과 버전 갱신', (t) => {
+  const { root, dir } = target(t, 'manual');
+  const configPath = join(root, '.github/ai-development.json');
+  const config = JSON.parse(readFileSync(configPath, 'utf8'));
+  config.image = 'ghcr.io/example/checks@sha256:' + 'a'.repeat(64);
+  writeFileSync(configPath, JSON.stringify(config));
+  install(root, previous);
+  const caller = join(dir, 'ai-development.yml');
+  const authenticated = readFileSync(caller, 'utf8')
+    .replaceAll('      deployments: read\n', '      deployments: read\n      packages: read\n')
+    .replace(/^(          stage: (?:develop|complete))$/gm, "$1\n          private-ghcr: 'true'");
+  writeFileSync(caller, authenticated);
+  assert.equal(check(root).pin, previous);
+  assert.equal(install(root, fixed), 3);
+  assert.equal(readFileSync(caller, 'utf8'), authenticated.replaceAll(previous, fixed));
+  assert.equal(check(root).pin, fixed);
+  writeFileSync(caller, readFileSync(caller, 'utf8').replace('packages: read', 'packages: write'));
+  assert.throws(() => check(root), { code: 'caller' });
+});
+
 test('검증 게시 워크플로 누락과 지원 이벤트가 없는 설정을 설치·검사에서 거부한다', (t) => {
   const { root, dir } = target(t, 'manual');
   const config = JSON.parse(readConfig('manual'));
