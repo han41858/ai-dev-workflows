@@ -40,7 +40,7 @@
 
 ## 중단과 재개
 
-GitHub REST GET은 응답 전에 `EPIPE`, `ECONNRESET`, `UND_ERR_SOCKET`이 발생하면 기존 30초 제한 안에서 새 연결로 한 번 재시도합니다. 쓰기 요청과 GraphQL, HTTP 오류, 응답 본문 오류에는 이 재시도를 적용하지 않습니다. Actions 로그의 `github_request`에서 요청 종류와 재시도 결과를 확인할 수 있습니다.
+GitHub REST GET은 응답 전에 `EPIPE`, `ECONNRESET`, `UND_ERR_SOCKET`, `ETIMEDOUT`, `UND_ERR_CONNECT_TIMEOUT`이 발생하면 새 연결로 한 번 재시도합니다. 두 시도는 30초 제한을 공유하며, 요청이 취소됐거나 30초가 지났으면 재시도하지 않습니다. 쓰기 요청과 GraphQL, HTTP 오류, 응답 본문 오류에는 이 재시도를 적용하지 않습니다. Actions 로그의 `github_request`에서 요청 종류와 첫 요청부터의 경과 시간(`elapsedMs`), 재시도 결과를 확인할 수 있습니다.
 
 재시도는 Node.js 전역 에이전트를 사용하지 않는 일회용 HTTPS 연결입니다. 프록시가 필수인 자체 호스팅 러너에서는 전역 에이전트나 환경 변수의 프록시 설정이 적용되지 않을 수 있으므로 도입 전에 재시도 경로를 확인하세요.
 

@@ -37,7 +37,13 @@ function freshGet(
 }
 function connectionCode(error: unknown) {
   const code = errorCode(error);
-  return code === 'EPIPE' || code === 'ECONNRESET' || code === 'UND_ERR_SOCKET' ? code : undefined;
+  return code === 'EPIPE' ||
+    code === 'ECONNRESET' ||
+    code === 'UND_ERR_SOCKET' ||
+    code === 'ETIMEDOUT' ||
+    code === 'UND_ERR_CONNECT_TIMEOUT'
+    ? code
+    : undefined;
 }
 export type Json = Record<string, any>;
 export class GitHub {
@@ -52,6 +58,9 @@ export class GitHub {
   }
   async call(path: string, method = 'GET', body?: unknown, optional = false): Promise<any> {
     const endpoint = 'https://api.github.com/repos/' + this.repo + path;
+    const timeoutMs = 30000;
+    const started = performance.now();
+    const elapsed = () => performance.now() - started;
     const options = {
       method,
       headers: {
@@ -61,7 +70,7 @@ export class GitHub {
       },
       body: body === undefined ? undefined : JSON.stringify(body),
       redirect: 'error' as const,
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.timeout(timeoutMs),
     };
     let response: Response;
     try {
@@ -81,10 +90,17 @@ export class GitHub {
             method: ['GET', 'POST', 'PATCH', 'DELETE', 'PUT'].includes(method) ? method : 'other',
             result,
             retries,
+            elapsedMs: Math.floor(elapsed()),
             code: reason,
           }),
         );
-      if (method !== 'GET' || body !== undefined || !code || options.signal.aborted) {
+      if (
+        method !== 'GET' ||
+        body !== undefined ||
+        !code ||
+        options.signal.aborted ||
+        elapsed() >= timeoutMs
+      ) {
         log('failed', 0, errorCode(error));
         throw error;
       }
