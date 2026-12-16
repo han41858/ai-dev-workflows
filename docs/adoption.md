@@ -82,10 +82,39 @@ node scripts/adopt.ts ../project --check
 }
 ```
 
-Vercel 모드에서는 `sample-app-<빌드 ID>-demo-team.vercel.app`처럼 빌드 ID만 소문자 영숫자 9자리로 바뀌는 주소를 허용합니다. 브랜치 별칭이나 이름이 잘린 주소는 지원하지 않습니다. 현재 PR HEAD와 환경이 일치하는 Deployment와 그 최신 Status의 작성자가 모두 GitHub의 `vercel[bot]`(Bot, ID 35613825)이고 최신 상태가 성공해야 합니다. 작성자가 다르거나 최신 상태가 실패하면 이전 성공 기록을 사용하지 않고 머지를 보류합니다.
+Vercel 모드에서는 `sample-app-<빌드 ID>-demo-team.vercel.app`처럼 빌드 ID만 소문자 영숫자 9자리로 바뀌는 주소를 허용합니다. 브랜치 별칭이나 이름이 잘린 주소는 지원하지 않습니다. 기본 직접 게시 모드에서는 현재 PR HEAD와 환경이 일치하는 Deployment와 그 최신 Status의 작성자가 모두 GitHub의 `vercel[bot]`(Bot, ID 35613825)이고 최신 상태가 성공해야 합니다. 작성자가 다르거나 최신 상태가 실패하면 이전 성공 기록을 사용하지 않고 머지를 보류합니다.
 
 호스트 형식은 URL 범위를 제한합니다. 배포 출처는 Deployment와 최신 Status의 작성자를 모두 검사해 확인합니다. 동일한 SHA와 환경에서 GitHub가 반환한 첫 배포만 검사하므로 여러 프로젝트가 한 환경을 공유하는 구성은 지원하지 않습니다. 프로젝트별로 환경을 구분하세요.
 
 병렬 PR을 지원하려면 다른 PR의 배포 후에도 기존 배포 상태가 `success`로 유지되는지 확인하세요. 최신 상태가 `inactive`로 바뀌면 해당 PR의 머지를 보류합니다.
 
 - 프로젝트의 프리뷰는 운영 데이터와 비밀값에 접근하지 않도록 분리합니다. 대상 접근 권한과 결과물 내용을 사람이 확인합니다. 만료되었거나 생성되지 않은 산출물은 프로젝트에서 재생성하고 같은 이슈 번호로 대조합니다.
+
+### GitHub Actions가 Vercel API 검증 후 게시하는 경우
+
+프로젝트의 보호된 기본 브랜치에서 검증을 담당하는 워크플로를 지정합니다. `publisher`를 생략하면 기존 Vercel 직접 게시만 허용합니다. 두 방식 사이에 자동 전환은 없습니다.
+
+```json
+{
+  "preview": {
+    "environment": "app-preview",
+    "vercel": {
+      "project": "sample-app",
+      "scope": "demo-team",
+      "publisher": { "workflow": "publish.yml", "projectId": "prj_123" }
+    }
+  }
+}
+```
+
+1. 지정 워크플로는 `issues`, `workflow_run` 또는 `repository_dispatch`로 기본 브랜치에서 실행합니다. 후보 코드를 실행하거나 임의 입력으로 검증 기록을 생성할 수 없도록 워크플로 전체와 사용 Actions를 보호합니다. PR의 저장소와 현재 HEAD를 다시 조회하고 Vercel API에서 프로젝트 ID, 커밋, 비운영 배포, READY 상태, 배포 ID와 고유 URL을 확인합니다.
+2. 기본 `GITHUB_TOKEN`으로 현재 HEAD에 `production_environment: false`인 Deployment와 같은 환경의 성공 Status를 게시합니다. 두 작성자 모두 `github-actions[bot]`(Bot, ID 41898282)이어야 합니다. Status의 `environment_url`에는 경로나 끝 슬래시 없는 고유 HTTPS 주소를, `log_url`에는 `https://github.com/OWNER/REPO/actions/runs/RUN_ID`를 지정합니다. 이전 기록을 재사용할 때도 검증 근거가 일치해야 합니다. 근거가 없으면 다시 검증한 후 새 Status와 기록을 발행하세요.
+3. 아래 순서의 JSON 배열을 UTF-8로 공백·개행 없이 직렬화해 SHA-256 소문자 16진수 해시를 구합니다. GitHub ID와 번호는 정수입니다. 같은 실행에서 이 배열을 담은 JSON 파일을 `ai-preview-v1-<Vercel 배포 ID>-<해시>` 이름의 Actions 아티팩트로 업로드합니다. 한 실행에 여러 PR이 있으면 각 결과를 별도로 게시합니다.
+
+배열 순서는 저장소 전체 이름, PR 번호, PR HEAD 전체 SHA, 환경, Vercel 프로젝트 ID, Vercel 배포 ID, 고유 URL, GitHub Deployment ID, 최신 Status ID, 워크플로 실행 ID, 실행 시도 번호입니다.
+
+```text
+["example/manual",8,"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","app-preview","prj_123","dpl_test","https://sample-app-a1b2c3d4e-demo-team.vercel.app",21,31,17,1]
+```
+
+위 예시의 아티팩트 이름은 `ai-preview-v1-dpl_test-22b184a8ec81b63af4c005b0813ad685555853912c18175e560d143bdb7be46e`입니다. 해시는 기록을 대조하는 값입니다. 게시 출처는 GitHub API에서 지정 워크플로의 성공한 실행과 그 실행에 속하는 유효한 아티팩트를 확인해 판정합니다. 엔진은 파일을 내려받지 않고 이름의 해시를 재계산해 대조합니다. 실행의 SHA는 기본 브랜치 코드에 해당하며 PR HEAD는 검증 기록에 별도로 포함됩니다. 재실행, 새 Status 또는 배포 변경으로 기록이 바뀌면 승인을 다시 받습니다.

@@ -60,6 +60,8 @@ Actions의 성공은 실행 자체의 결과입니다. `needs_human`은 담당�
 | `uncertain_push`, `uncertain_pr`, `uncertain_ready`, `uncertain_merge`, `close_unconfirmed` | 실제 브랜치, PR 대상·HEAD, Draft 여부, 머지 SHA와 완료 종료를 확인                                        |
 | `manual_merge`, `ci_running`, `ci_unknown`, `required_ci_failed`, `strict_checks`           | 수동 머지 여부, 해당 HEAD의 최신 PR 실행과 필수 Job, 보호 규칙 확인                                       |
 
-Vercel 프리뷰가 보류되면 Deployment와 최신 Status의 작성자가 모두 `vercel[bot]`(Bot, ID 35613825)이고 최신 상태가 `success`인지 확인합니다. URL의 프로젝트·소유자와 빌드 ID(소문자 영숫자 9자리)를 확인합니다. 봇 ID나 주소 규격 변경이 의심되면 실제 응답을 `src/preview.ts` 및 `src/policy.ts`와 대조합니다.
+[Actions 검증 게시](adoption.md)에서는 두 작성자가 모두 `github-actions[bot]`인지 확인합니다. Status의 `log_url`이 가리키는 지정 워크플로가 기본 브랜치에서 성공했고 현재 시도에 해당하는 검증 아티팩트가 하나만 남아 있어야 합니다. 누락·만료되면 프로젝트에서 배포를 다시 검증하고 게시하세요.
+
+Vercel 직접 게시가 보류되면 Deployment와 최신 Status의 작성자가 모두 `vercel[bot]`(Bot, ID 35613825)이고 최신 상태가 `success`인지 확인합니다. URL의 프로젝트·소유자와 빌드 ID(소문자 영숫자 9자리)를 확인합니다. 봇 ID나 주소 규격 변경이 의심되면 실제 응답을 `src/preview.ts` 및 `src/policy.ts`와 대조합니다.
 
 서명이 없거나 정책·요청·누적 한도를 안전하게 인계할 수 없는 경우 수동 재개로 이를 우회할 수 없습니다. 기존 기록을 보존하고 담당자가 완료하거나 정리한 뒤 필요한 작업만 새 이슈로 승인합니다.
