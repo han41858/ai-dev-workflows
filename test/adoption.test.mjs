@@ -204,16 +204,15 @@ test('호환성 검사에 등록한 리뷰 전용 경로를 출력한다', async
       ? Response.json(labels.map((name) => ({ name })))
       : new Response(null, { status: 404 }),
   );
-  const old = process.env.GITHUB_REPOSITORY;
+  const env = process.env;
   const argv = process.argv;
   try {
-    process.env.GITHUB_REPOSITORY = config.repository;
+    process.env = { GITHUB_REPOSITORY: config.repository, GH_TOKEN: 'fixture' };
     process.argv = [...argv.slice(0, 2), root];
     await import('../scripts/check.ts');
   } finally {
     process.argv = argv;
-    if (old === undefined) delete process.env.GITHUB_REPOSITORY;
-    else process.env.GITHUB_REPOSITORY = old;
+    process.env = env;
   }
   for (const file of config.reviewReadOnly) assert.ok(lines.some((line) => line.includes(file)));
 });
