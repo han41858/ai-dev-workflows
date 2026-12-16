@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/logo.svg" alt="AI 개발 워크플로 로고" width="160">
+</p>
+
 # AI 개발 워크플로
 
 한 프로젝트에서 발견한 자동 개발 장애를 한 번 고치고, 여러 저장소가 고정 SHA를 갱신해 같은 수정과 회귀 검사를 받아 쓰는 GitHub Action입니다. 공통 운영 기준은 [ai-native](https://github.com/han41858/ai-native/blob/main/docs/ai-automation.md), 설계 근거는 [이슈 31](https://github.com/han41858/ai-native/issues/31)에 있습니다.
@@ -10,6 +14,13 @@
 2. Draft PR을 열고 개발과 다른 공급자가 독립 리뷰합니다. 차단 지적만 한도 안에서 보완합니다.
 3. 필수 CI와 독립 리뷰를 확인합니다. `preview`가 있으면 작업 브랜치 결과물을 제공하고 사람 확인을 기다립니다. 자동 머지는 대상 브랜치별로 직렬화하고 기준 갱신 시 다시 검사합니다.
 4. 별도 워크플로가 실행 누락과 중단을 찾아 실제 이슈·PR과 대조합니다. 머지가 확인되면 이슈의 완료 종료까지 확인합니다.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/flow-dark.svg">
+    <img src="docs/flow-light.svg" alt="개발 라벨 부여에서 개발 Job과 완료 Job을 거쳐 이슈 완료 종료까지의 동작 순서도" width="760">
+  </picture>
+</p>
 
 ## 시작하기
 

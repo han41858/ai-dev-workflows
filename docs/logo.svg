@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 66 512 380" width="512" height="380" role="img" aria-labelledby="t d">
+  <title id="t">ai-dev-workflows</title>
+  <desc id="d">앞으로 나아가는 화살괄호 세 개가 그려진 보라색 이슈 라벨</desc>
+  <g transform="rotate(-12 256 256) translate(256 256) scale(1.108) translate(-274 -256)">
+    <path fill="#7C4DFF" fill-rule="evenodd" stroke="#7C4DFF" stroke-width="44" stroke-linejoin="round"
+          d="M150 150 H456 V362 H150 L92 304 V208 Z M183 256 a37 37 0 1 0 -74 0 a37 37 0 1 0 74 0 Z"/>
+    <g fill="none" stroke="#FFFFFF" stroke-width="36" stroke-linecap="round" stroke-linejoin="round">
+      <path stroke-opacity=".45" d="M232 190 L292 256 L232 322"/>
+      <path stroke-opacity=".75" d="M302 190 L362 256 L302 322"/>
+      <path d="M372 190 L432 256 L372 322"/>
+    </g>
+  </g>
+</svg>
