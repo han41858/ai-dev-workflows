@@ -77,11 +77,15 @@ node scripts/adopt.ts ../project --check
 {
   "preview": {
     "environment": "Preview",
-    "vercel": { "project": "commit-trail", "scope": "han41858" }
+    "vercel": { "project": "sample-app", "scope": "demo-team" }
   }
 }
 ```
 
-Vercel 모드에서는 `commit-trail-<빌드 ID>-han41858.vercel.app`처럼 빌드 ID만 소문자 영숫자 9자리로 바뀌는 주소를 허용합니다. 브랜치 별칭이나 이름이 잘린 주소는 지원하지 않습니다. 현재 PR HEAD와 환경이 일치하는 Deployment와 그 최신 Status의 작성자가 모두 GitHub의 `vercel[bot]`(Bot, ID 35613825)이고 최신 상태가 성공해야 합니다. 작성자가 다르거나 최신 상태가 실패하면 이전 성공 기록을 사용하지 않고 머지를 보류합니다.
+Vercel 모드에서는 `sample-app-<빌드 ID>-demo-team.vercel.app`처럼 빌드 ID만 소문자 영숫자 9자리로 바뀌는 주소를 허용합니다. 브랜치 별칭이나 이름이 잘린 주소는 지원하지 않습니다. 현재 PR HEAD와 환경이 일치하는 Deployment와 그 최신 Status의 작성자가 모두 GitHub의 `vercel[bot]`(Bot, ID 35613825)이고 최신 상태가 성공해야 합니다. 작성자가 다르거나 최신 상태가 실패하면 이전 성공 기록을 사용하지 않고 머지를 보류합니다.
+
+호스트 형식은 URL 범위를 제한합니다. 배포 출처는 Deployment와 최신 Status의 작성자를 모두 검사해 확인합니다. 동일한 SHA와 환경에서 GitHub가 반환한 첫 배포만 검사하므로 여러 프로젝트가 한 환경을 공유하는 구성은 지원하지 않습니다. 프로젝트별로 환경을 구분하세요.
+
+병렬 PR을 지원하려면 다른 PR의 배포 후에도 기존 배포 상태가 `success`로 유지되는지 확인하세요. 최신 상태가 `inactive`로 바뀌면 해당 PR의 머지를 보류합니다.
 
 - 프로젝트의 프리뷰는 운영 데이터와 비밀값에 접근하지 않도록 분리합니다. 대상 접근 권한과 결과물 내용을 사람이 확인합니다. 만료되었거나 생성되지 않은 산출물은 프로젝트에서 재생성하고 같은 이슈 번호로 대조합니다.

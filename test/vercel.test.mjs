@@ -4,38 +4,31 @@ import { parsePolicy } from '../src/policy.ts';
 import { result } from '../src/preview.ts';
 import { readConfig } from './fixtures.mjs';
 
-const vercel = { project: 'commit-trail', scope: 'han41858' };
+const vercel = { project: 'sample-app', scope: 'demo-team' };
 const environment = 'Preview';
 const policy = (preview) =>
   parsePolicy(JSON.stringify({ ...JSON.parse(readConfig('manual')), preview }));
 const creator = { login: 'vercel[bot]', id: 35613825, type: 'Bot' };
-// Public Deployment metadata from han41858/commit-trail#334.
 const samples = [
-  [
-    8575038952,
-    'c5769e012a9aeddbad286e10848b7af97d4b62fa',
-    'https://commit-trail-rg1f2fd62-han41858.vercel.app',
-  ],
-  [
-    8574892236,
-    '0a7dfbdcba84cb8c70ebabf888dc2b356d241b26',
-    'https://commit-trail-11ypyqdat-han41858.vercel.app',
-  ],
+  [101, 'a'.repeat(40), 'https://sample-app-a1b2c3d4e-demo-team.vercel.app'],
+  [102, 'b'.repeat(40), 'https://sample-app-12abcdef3-demo-team.vercel.app'],
 ];
 
 function fixture([id, sha, environment_url] = samples[0]) {
   const deployment = { id, sha, environment, creator };
+  const deployments = [deployment];
   const statuses = [{ state: 'success', environment_url, creator }];
   const s = { head: sha, pullNumber: 8 };
   const repo = {
     async list(path) {
-      if (path === '/deployments?sha=' + s.head + '&environment=Preview') return [deployment];
+      if (path === '/deployments?sha=' + s.head + '&environment=Preview') return deployments;
       assert.equal(path, '/deployments/' + id + '/statuses');
       return statuses;
     },
   };
   return {
     deployment,
+    deployments,
     statuses,
     s,
     read: () => result({ s, repo, config: policy({ environment, vercel }) }),
@@ -80,10 +73,10 @@ test('Deployment와 최신 Status 양쪽 모두 Vercel 봇이 작성해야 한�
 
 test('다른 프로젝트·소유자, 브랜치 별칭과 유사 도메인은 거부한다', async () => {
   for (const host of [
-    'other-rg1f2fd62-han41858.vercel.app',
-    'commit-trail-rg1f2fd62-other.vercel.app',
-    'commit-trail-git-main-han41858.vercel.app',
-    'commit-trail-rg1f2fd62-han41858.vercel.app.example.com',
+    'other-a1b2c3d4e-demo-team.vercel.app',
+    'sample-app-a1b2c3d4e-other.vercel.app',
+    'sample-app-git-main-demo-team.vercel.app',
+    'sample-app-a1b2c3d4e-demo-team.vercel.app.example.com',
   ]) {
     const f = fixture();
     f.statuses[0].environment_url = 'https://' + host;
@@ -102,4 +95,21 @@ test('공용 호스트, 혼합 설정, 와일드카드와 불완전한 범위를
   ]) {
     assert.throws(() => policy({ environment, ...option }), { code: 'preview_config' });
   }
+});
+
+test('같은 HEAD와 환경에서 최신 배포의 작성자가 다르면 이전 Vercel 성공을 사용하지 않는다', async () => {
+  const f = fixture();
+  assert.ok(await f.read());
+  f.deployments.unshift({
+    ...f.deployment,
+    id: f.deployment.id + 1,
+    creator: { ...creator, id: 42, login: 'other[bot]' },
+  });
+  assert.equal(await f.read(), undefined);
+});
+
+test('최신 상태가 inactive이면 과거 성공 주소를 다시 게시하지 않는다', async () => {
+  const f = fixture();
+  f.statuses.unshift({ ...f.statuses[0], state: 'inactive' });
+  assert.equal(await f.read(), undefined);
 });
