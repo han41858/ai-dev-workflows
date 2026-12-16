@@ -1,3 +1,4 @@
+import { GithubUnavailable } from './diagnostic.ts';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { parsePolicy, requireThat, hash, Halt, positive } from './policy.ts';
 import { GitHub } from './github/client.ts';
@@ -121,7 +122,8 @@ async function main() {
 }
 
 main().catch((error) => {
-  const code = error instanceof Halt ? error.code : 'execution_error';
+  const code =
+    error instanceof Halt || error instanceof GithubUnavailable ? error.code : 'execution_error';
   console.error('자동화 실행 중단 · ' + code);
   summary('실행 중단 · ' + code + ' · 설정, 권한과 마지막 상태 기록을 확인하세요.');
   process.exitCode = 1;

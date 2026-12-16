@@ -1,5 +1,44 @@
+import https from 'node:https';
+import { Readable } from 'node:stream';
+import { GithubUnavailable, errorCode } from '../diagnostic.ts';
 import { positive, Halt, requireThat, type Policy, type Ci } from '../policy.ts';
 
+// A second fetch can reuse another stale pooled socket. Use a one-shot TLS
+// connection for this GET only. https.get never follows redirects.
+function freshGet(
+  url: string,
+  options: { headers: Record<string, string>; signal: AbortSignal },
+): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    https
+      .get(url, { headers: options.headers, signal: options.signal, agent: false }, (res) => {
+        const status = res.statusCode!;
+        if (status >= 300 && status < 400) {
+          res.resume();
+          reject(new TypeError('GitHub redirect'));
+          return;
+        }
+        const headers = new Headers();
+        for (const key of ['x-ratelimit-remaining', 'retry-after']) {
+          const value = res.headers[key];
+          if (typeof value === 'string') headers.set(key, value);
+        }
+        const empty = status >= 400 || status === 204 || status === 205;
+        if (empty) res.resume();
+        resolve(
+          new Response(empty ? null : (Readable.toWeb(res) as ReadableStream<Uint8Array>), {
+            status,
+            headers,
+          }),
+        );
+      })
+      .on('error', reject);
+  });
+}
+function connectionCode(error: unknown) {
+  const code = errorCode(error);
+  return code === 'EPIPE' || code === 'ECONNRESET' || code === 'UND_ERR_SOCKET' ? code : undefined;
+}
 export type Json = Record<string, any>;
 export class GitHub {
   repo: string;
@@ -13,7 +52,7 @@ export class GitHub {
   }
   async call(path: string, method = 'GET', body?: unknown, optional = false): Promise<any> {
     const endpoint = 'https://api.github.com/repos/' + this.repo + path;
-    const response = await this.fetcher(endpoint, {
+    const options = {
       method,
       headers: {
         authorization: 'Bearer ' + this.token,
@@ -21,9 +60,49 @@ export class GitHub {
         'content-type': 'application/json',
       },
       body: body === undefined ? undefined : JSON.stringify(body),
-      redirect: 'error',
+      redirect: 'error' as const,
       signal: AbortSignal.timeout(30000),
-    });
+    };
+    let response: Response;
+    try {
+      response = await this.fetcher(endpoint, options);
+    } catch (error) {
+      const code = connectionCode(error);
+      const operation = /^\/issues\/\d+(?:\?|$)/.test(path)
+        ? 'issue'
+        : (path.match(
+            /^\/(issues|pulls|actions|git|commits|deployments|branches|collaborators|rules)(?:[/?]|$)/,
+          )?.[1] ?? 'repository');
+      const log = (result: string, retries: number, reason?: string) =>
+        console.error(
+          JSON.stringify({
+            event: 'github_request',
+            operation,
+            method: ['GET', 'POST', 'PATCH', 'DELETE', 'PUT'].includes(method) ? method : 'other',
+            result,
+            retries,
+            code: reason,
+          }),
+        );
+      if (method !== 'GET' || body !== undefined || !code || options.signal.aborted) {
+        log('failed', 0, errorCode(error));
+        throw error;
+      }
+      log('retry', 1, code);
+      try {
+        response =
+          this.fetcher === fetch
+            ? await freshGet(endpoint, options)
+            : await this.fetcher(endpoint, options);
+      } catch (retryError) {
+        const second = connectionCode(retryError);
+        log('failed', 1, errorCode(retryError));
+        if (second && !options.signal.aborted)
+          throw new GithubUnavailable('GitHub GET failed', { cause: retryError });
+        throw retryError;
+      }
+      log(response.ok ? 'response' : 'http_error', 1);
+    }
     if (optional && response.status === 404) return null;
     if (!response.ok) {
       const rate =

@@ -1,3 +1,4 @@
+import { GithubUnavailable, reportError } from './diagnostic.ts';
 import { charge, decide, Halt, isSha, proof, requireThat, type State } from './policy.ts';
 import { developmentLabel, has, type Json } from './github/client.ts';
 import { Development, type Hooks } from './development.ts';
@@ -264,7 +265,8 @@ export async function run(
     await advance(ctx, stage, hooks);
   } catch (error) {
     const halt = error instanceof Halt;
-    const code = halt ? error.code : 'execution_error';
+    const code = halt || error instanceof GithubUnavailable ? error.code : 'execution_error';
+    if (!halt) reportError(error, stage, ctx.s.phase);
     // Reject a bad dispatch without replacing the recoverable checkpoint.
     if (
       halt &&
