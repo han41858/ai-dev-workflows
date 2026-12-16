@@ -32,7 +32,10 @@ export interface Policy {
   version: 2;
   repository: string;
   base: string;
-  preview?: { artifact: string } | { environment: string; host: string };
+  preview?:
+    | { artifact: string }
+    | { environment: string; host: string }
+    | { environment: string; vercel: { project: string; scope: string } };
   allow: string[];
   protect: string[];
   image: string;
@@ -74,6 +77,10 @@ function stage(s: Stage) {
     s.timeoutSeconds <= 3600
   );
 }
+function validSlug(value: unknown) {
+  return typeof value === 'string' && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(value);
+}
+
 export function parsePolicy(raw: string): Policy {
   const c: Policy = JSON.parse(raw);
 
@@ -107,8 +114,16 @@ export function parsePolicy(raw: string): Policy {
           : Object.keys(p).length === 2 &&
             typeof p.environment === 'string' &&
             !!p.environment.trim() &&
-            typeof p.host === 'string' &&
-            /^[a-z0-9-]+(?:[.][a-z0-9-]+)+$/.test(p.host)),
+            ('vercel' in p
+              ? p.vercel &&
+                Object.keys(p.vercel).length === 2 &&
+                validSlug(p.vercel.project) &&
+                validSlug(p.vercel.scope) &&
+                // DNS label includes two separators and the nine-character build ID.
+                p.vercel.project.length + p.vercel.scope.length + 2 + 9 <= 63
+              : typeof p.host === 'string' &&
+                p.host !== 'vercel.app' &&
+                /^[a-z0-9-]+(?:[.][a-z0-9-]+)+$/.test(p.host))),
       'preview_config',
       '산출물 이름 또는 배포 환경과 호스트를 확인하세요.',
     );
