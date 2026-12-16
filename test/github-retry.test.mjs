@@ -1,3 +1,8 @@
+import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { reportError } from '../src/diagnostic.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -146,4 +151,93 @@ test('격리 검사 직후 조회 복구 시 개발과 게시를 반복하지 �
   assert.equal(fetcher.mock.callCount(), 2);
   assert.equal(local.modelCalls, 2);
   assert.equal(local.prCount, 1);
+});
+
+test('재시도 중 다른 네트워크 오류도 같은 사유로 중단하고 추가 요청하지 않는다', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  for (const code of [
+    'ETIMEDOUT',
+    'EAI_AGAIN',
+    'ECONNREFUSED',
+    'ENOTFOUND',
+    'UND_ERR_CONNECT_TIMEOUT',
+    'EACCES',
+    'ABORT_ERR',
+  ]) {
+    const fetcher = t.mock.fn(async () => {
+      throw broken(code);
+    });
+    fetcher.mock.mockImplementationOnce(async () => {
+      throw broken('ECONNRESET');
+    });
+    const result = new GitHub('a/b', 'stub', fetcher).call('/issues/7');
+    await assert.rejects(
+      result,
+      ['EACCES', 'ABORT_ERR'].includes(code) ? TypeError : { code: 'github_unavailable' },
+    );
+    assert.equal(fetcher.mock.callCount(), 2);
+  }
+});
+
+test('새 HTTPS 연결에서 분할된 JSON 본문을 읽고 리다이렉트를 거부한다', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'github-tls-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  execFileSync(
+    'openssl',
+    [
+      'req',
+      '-x509',
+      '-newkey',
+      'ec',
+      '-pkeyopt',
+      'ec_paramgen_curve:P-256',
+      '-nodes',
+      '-days',
+      '1',
+      '-subj',
+      '/CN=localhost',
+      '-addext',
+      'subjectAltName=IP:127.0.0.1',
+      '-keyout',
+      'key.pem',
+      '-out',
+      'cert.pem',
+    ],
+    { cwd: dir, stdio: 'pipe' },
+  );
+  const cert = readFileSync(join(dir, 'cert.pem'));
+  let requests = 0;
+  const server = https.createServer(
+    { cert, key: readFileSync(join(dir, 'key.pem')) },
+    (req, res) => {
+      requests++;
+      if (req.url.endsWith('/8')) {
+        res.writeHead(302, { location: '/repos/a/b/issues/7' });
+        res.end();
+        return;
+      }
+      res.write('{"title":');
+      res.end('"조회"}');
+    },
+  );
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  t.mock.method(console, 'error', () => {});
+  t.mock.method(globalThis, 'fetch', async () => {
+    throw broken();
+  });
+  // Change only the destination and trust anchor. Keep the real HTTPS transport.
+  const get = https.get;
+  t.mock.method(https, 'get', (url, opts, reply) =>
+    get(
+      'https://127.0.0.1:' + server.address().port + new URL(url).pathname,
+      { ...opts, ca: cert },
+      reply,
+    ),
+  );
+  const api = new GitHub('a/b', 'stub');
+  assert.deepEqual(await api.call('/issues/7'), { title: '조회' });
+  await assert.rejects(api.call('/issues/8'), /GitHub redirect/);
+  assert.equal(requests, 2);
 });

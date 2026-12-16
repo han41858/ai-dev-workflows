@@ -1,6 +1,6 @@
 import https from 'node:https';
 import { Readable } from 'node:stream';
-import { GithubUnavailable, errorCode } from '../diagnostic.ts';
+import { GithubUnavailable, errorCode, isNetworkCode } from '../diagnostic.ts';
 import { positive, Halt, requireThat, type Policy, type Ci } from '../policy.ts';
 
 // A second fetch can reuse another stale pooled socket. Use a one-shot TLS
@@ -95,9 +95,9 @@ export class GitHub {
             ? await freshGet(endpoint, options)
             : await this.fetcher(endpoint, options);
       } catch (retryError) {
-        const second = connectionCode(retryError);
-        log('failed', 1, errorCode(retryError));
-        if (second && !options.signal.aborted)
+        const second = errorCode(retryError);
+        log('failed', 1, second);
+        if (isNetworkCode(second) && !options.signal.aborted)
           throw new GithubUnavailable('GitHub GET failed', { cause: retryError });
         throw retryError;
       }

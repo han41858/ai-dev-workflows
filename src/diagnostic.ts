@@ -1,5 +1,5 @@
 // Never serialize arbitrary error messages, URLs, stacks or request data.
-const codes = new Set([
+const networkCodes = new Set([
   'EPIPE',
   'ECONNRESET',
   'UND_ERR_SOCKET',
@@ -8,11 +8,11 @@ const codes = new Set([
   'ECONNREFUSED',
   'ENOTFOUND',
   'UND_ERR_CONNECT_TIMEOUT',
-  'ENOSPC',
-  'EACCES',
-  'ENOENT',
-  'ABORT_ERR',
 ]);
+export function isNetworkCode(code: string | undefined) {
+  return code !== undefined && networkCodes.has(code);
+}
+const codes = new Set([...networkCodes, 'ENOSPC', 'EACCES', 'ENOENT', 'ABORT_ERR']);
 export function errorCode(error: unknown) {
   for (let i = 0; i < 5 && error !== null && typeof error === 'object'; i++) {
     if ('code' in error && typeof error.code === 'string' && codes.has(error.code))
