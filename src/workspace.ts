@@ -101,8 +101,10 @@ function segment(s: string, n: number) {
     .slice(0, 24000);
 }
 export function explorer(dir: string, policy: Policy, diff: string) {
+  // A filename allowlist for writes must not hide dependencies from the reviewer.
+  const readPolicy = { ...policy, edits: { ...policy.edits, patterns: undefined } };
   const paths = files(dir)
-    .filter((p) => allowed(p, policy) || p === 'AGENTS.md')
+    .filter((p) => allowed(p, readPolicy) || p === 'AGENTS.md')
     .sort();
   return (
     name: string,

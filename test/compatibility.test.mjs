@@ -8,7 +8,7 @@ import { planFor } from '../src/session.ts';
 import { GitHub } from '../src/github/client.ts';
 import { Journal } from '../src/github/journal.ts';
 import { project, readConfig } from './fixtures.mjs';
-import { edit, validate } from '../src/workspace.ts';
+import { edit, validate, explorer } from '../src/workspace.ts';
 import { Development } from '../src/development.ts';
 const raw = JSON.parse(readConfig('automatic'));
 const config = {
@@ -177,6 +177,22 @@ test('편집 예외는 확장자에만 적용하고 경로·숨김·설정·보�
     code: 'protected_path',
   });
 });
+test('파일명 편집 제한은 도우미 조회를 막지 않고 기존 보호 범위는 유지한다', (t) => {
+  const { local } = project(t, 'automatic');
+  const policy = {
+    ...raw,
+    protect: ['src/private.ts'],
+    edits: { patterns: { 'src/': ['*.spec.ts'] }, excludePatterns: ['*.config.ts'] },
+  };
+  for (const name of ['helper.ts', 'private.ts', 'a.config.ts'])
+    writeFileSync(join(local.dir, 'src', name), 'fixture');
+  const inspect = explorer(local.dir, policy, '');
+  assert.match(inspect('read_file', { path: 'src/helper.ts', line: 1 }), /fixture/);
+  for (const name of ['private.ts', 'a.config.ts'])
+    assert.doesNotMatch(inspect('read_file', { path: 'src/' + name, line: 1 }), /fixture/);
+  assert.equal(allowed('src/helper.ts', policy), false);
+  assert.equal(allowed('src/a.spec.TS', policy), false);
+});
 test('기존 파일 한정과 경로별 패턴은 전체 허용 범위를 좁힌다', (t) => {
   const { local } = project(t, 'automatic');
   const policy = parsePolicy(
@@ -292,6 +308,7 @@ test('잘못된 옵션은 무시하지 않고 설정 오류로 처리한다', ()
   for (const edits of [
     { existingOnly: ['src'] },
     { existingOnly: ['../'] },
+    { patterns: { 'test/': ['*.ts'], 'test/sub/': ['*.ts'] } },
     { patterns: { 'test/': ['**.ts'] } },
     { patterns: { 'test/': ['sub/*.ts'] } },
     { extensions: [] },

@@ -172,6 +172,9 @@ export function parsePolicy(raw: string): Policy {
             typeof e.patterns === 'object' &&
             !Array.isArray(e.patterns) &&
             Object.keys(e.patterns).length > 0 &&
+            Object.keys(e.patterns).every(
+              (dir, _, dirs) => !dirs.some((other) => other !== dir && dir.startsWith(other)),
+            ) &&
             Object.entries(e.patterns).every(
               ([dir, patterns]) =>
                 directory(dir) &&
