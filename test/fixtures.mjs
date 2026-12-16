@@ -201,7 +201,7 @@ export function project(t, name, format = 'sha1') {
             ],
           }
         : { status: 'pass', summary: '기존 덧셈 유지 확인', findings: [] };
-      const text = JSON.stringify(result);
+      const text = JSON.stringify(local.respond?.(dev, result, opts.body) ?? result);
       return Response.json(
         codex
           ? {

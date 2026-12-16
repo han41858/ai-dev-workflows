@@ -34,6 +34,10 @@ export interface Runtime {
   runId: number;
   attempt: number;
   resume: boolean;
+  note?: string;
+  reviewHead?: string;
+  ciAttempt?: string;
+  sequence?: string;
   followUp?: boolean;
   triggerLabel?: string;
   policySHA: string;
@@ -47,6 +51,12 @@ export async function start(rt: Runtime, mode: 'develop' | 'complete') {
   );
   const journal = new Journal(repo, n, key);
   const prior = await journal.load();
+  if (rt.reviewHead || rt.note || rt.ciAttempt || rt.sequence)
+    requireThat(
+      mode === 'develop' && rt.resume && prior && !prior.pending,
+      'manual_input',
+      '기존 실행의 상태와 승인 범위를 확인하세요.',
+    );
   if (rt.followUp && !prior?.pullNumber) return;
   const issue = await repo.call('/issues/' + n);
   requireThat(!issue.pull_request, 'not_issue', 'PR은 개발 대상이 아닙니다.');
@@ -102,6 +112,7 @@ export async function start(rt: Runtime, mode: 'develop' | 'complete') {
 }
 
 export class Session {
+  manualStarted = false;
   rt: Runtime;
   journal: Journal;
   s: State;
@@ -224,6 +235,31 @@ export class Session {
   async plan(issue: Json) {
     return planFor(this.repo, this.config, this.rt.key, this.s, issue);
   }
+  async failedCI() {
+    const { s, config, repo } = this;
+    requireThat(
+      s.head &&
+        s.pullNumber &&
+        s.base &&
+        s.base === (await repo.head(config.base)) &&
+        s.validated === proof(s.base, s.head) &&
+        s.reviewed === s.validated &&
+        (await this.pull()).state === 'open',
+      'ci_candidate',
+      '검증·리뷰와 최신 기준을 확인하세요.',
+    );
+    const run = await repo.ciRun(config, s.head, s.pullNumber);
+    requireThat(
+      run?.status === 'completed' &&
+        run.conclusion === 'failure' &&
+        positive(run.id) &&
+        positive(run.run_attempt) &&
+        this.rt.ciAttempt === run.id + '/' + run.run_attempt,
+      'ci_attempt',
+      '현재 HEAD의 최신 실패 실행과 시도를 확인하세요.',
+    );
+    return { workflow: config.ci.workflow, runId: run.id, attempt: run.run_attempt, head: s.head };
+  }
   async reserve(intent: Intent) {
     requireThat(!this.s.pending, 'uncertain', '이전 쓰기 결과를 먼저 대조하세요.');
     charge(this.s, 'write_' + intent.kind, this.config.limits.attempts);
@@ -280,7 +316,14 @@ export class Session {
   }
 }
 
-export async function planFor(repo: GitHub, config: Policy, key: string, s: State, issue: Json) {
+export async function planFor(
+  repo: GitHub,
+  config: Policy,
+  key: string,
+  s: State,
+  issue: Json,
+  confirmation?: string,
+) {
   const body = config.dependencies?.body === true;
   const { issues: deps, pulls } = await blockers(repo, issue, body);
   const children = await repo.list('/issues/' + s.issue + '/sub_issues');
@@ -292,7 +335,29 @@ export async function planFor(repo: GitHub, config: Policy, key: string, s: Stat
   const parent = await repo.call('/issues/' + s.issue + '/parent', 'GET', undefined, true);
   const previous = new Set<number>();
   let order: number[] = [];
-  if (parent) {
+  if (!parent || !has(parent, 'ai:sequential')) {
+    requireThat(
+      !s.parentOrder && !confirmation,
+      'sequence_changed',
+      '기존 순차 계획을 확인하세요.',
+    );
+    if (parent) {
+      requireThat(
+        parent.repository_url === issue.repository_url &&
+          parent.state === 'open' &&
+          !has(parent, 'ai:stop') &&
+          !developmentLabel(parent),
+        'parent_policy',
+        '상위 이슈 상태를 확인하세요.',
+      );
+      const events = await repo.list('/issues/' + parent.number + '/events');
+      requireThat(
+        !events.some((e) => e.label?.name === 'ai:sequential' && e.event === 'unlabeled'),
+        'sequence_changed',
+        '순차 라벨 제거로 기존 계획을 해제할 수 없습니다.',
+      );
+    }
+  } else {
     const parentGrant = await approval(repo, parent, 'ai:sequential');
     requireThat(
       config.sequential &&
@@ -320,6 +385,21 @@ export async function planFor(repo: GitHub, config: Policy, key: string, s: Stat
     );
     order = siblings.map((v) => v.number);
     const signature = hash(JSON.stringify([parent.number, order]));
+    if (confirmation) {
+      requireThat(
+        confirmation === parent.number + '/' + order.join(',') &&
+          !s.base &&
+          !s.head &&
+          !s.pullNumber &&
+          !s.pending &&
+          ['waiting_dependency', 'needs_human'].includes(s.status),
+        'sequence_changed',
+        '아직 시작하지 않은 다음 작업과 전체 순서를 확인하세요.',
+      );
+      s.confirmedOrder = signature;
+      delete s.parentOrder;
+      delete s.plan;
+    }
     requireThat(
       !s.parentOrder || s.parentOrder === signature,
       'sequence_changed',
@@ -333,7 +413,16 @@ export async function planFor(repo: GitHub, config: Policy, key: string, s: Stat
             order.indexOf(sibling) < order.indexOf(s.issue),
         );
         requireThat(
-          !record || record.parentOrder === signature,
+          confirmation
+            ? order.indexOf(sibling) < order.indexOf(s.issue)
+              ? record?.status === 'completed'
+              : !record ||
+                (!record.base &&
+                  !record.head &&
+                  !record.pullNumber &&
+                  !record.pending &&
+                  ['waiting_dependency', 'needs_human'].includes(record.status))
+            : !record || record.parentOrder === signature,
           'sequence_changed',
           '기존 하위 작업과 순서가 다릅니다.',
         );
@@ -401,8 +490,8 @@ export async function planFor(repo: GitHub, config: Policy, key: string, s: Stat
         key,
         s.policy,
         n,
-        order.includes(n) ? s.parentOrder : undefined,
-        config.dependencies?.githubCompletion === true,
+        order.includes(n) && !s.confirmedOrder ? s.parentOrder : undefined,
+        config.dependencies?.githubCompletion === true && !(s.confirmedOrder && order.includes(n)),
       ))
     )
       return { plan, ready: false };

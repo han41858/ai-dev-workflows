@@ -281,3 +281,39 @@ test('선행 PR이 열려 있으면 모델을 호출하지 않고, 완료 증거
   assert.equal(state.status, 'waiting_dependency');
   assert.equal(local.mergeCount, 0);
 });
+
+test('merged 형식도 종료·연결·머지 검증 후 선행 근거로만 허용한다', async () => {
+  const f = fixture();
+  f.mark({
+    schemaVersion: 1,
+    issue: 5,
+    status: 'merged',
+    pullNumber: 6,
+    common: { issue: 5, status: 'merged', pullNumber: 6 },
+  });
+  assert.ok((await f.run()).ready);
+  await assert.rejects(new Journal(f.api, 5, key).load(), { code: 'state_incompatible' });
+  f.pr.merged = false;
+  assert.equal((await f.run()).ready, false);
+});
+test('독립 하위 실행은 기존 순차 계획을 우회할 수 없다', async () => {
+  const f = fixture('');
+  f.api.call = async () => ({
+    number: 2,
+    state: 'open',
+    repository_url: 'local',
+    labels: [{ name: 'ai:tracking-only' }],
+  });
+  assert.ok((await f.run()).ready);
+  f.state.parentOrder = 'previous';
+  await assert.rejects(f.run(), { code: 'sequence_changed' });
+});
+
+test('검증 누락과 다른 기준 또는 HEAD의 검증은 리뷰 요청 전에 차단한다', async () => {
+  for (const validated of [undefined, 'base:other', 'other:head']) {
+    const ctx = { s: { base: 'base', head: 'head', validated } };
+    await assert.rejects(Development.prototype.review.call({ ctx }), {
+      code: 'missing_validation',
+    });
+  }
+});

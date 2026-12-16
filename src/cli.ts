@@ -79,6 +79,20 @@ async function main() {
       'operator',
       '쓰기 권한이 있는 담당자가 재개해야 합니다.',
     );
+  const manual = stage === 'develop' && !released && !labeled ? event.inputs : {};
+  const note = manual.development_note?.trim() || undefined;
+  const reviewHead = manual.review_head?.trim() || undefined;
+  const ciAttempt = manual.manual_ci_attempt?.trim() || undefined;
+  const sequence = manual.confirm_sequence?.trim() || undefined;
+  requireThat(
+    (!note && !reviewHead && !ciAttempt && !sequence) ||
+      (resume &&
+        (note?.length ?? 0) <= 2000 &&
+        [reviewHead, ciAttempt, sequence].filter(Boolean).length <= 1 &&
+        req('GITHUB_RUN_ATTEMPT') === '1'),
+    'manual_input',
+    '수동 재개와 하나의 승인 대상을 선택하세요.',
+  );
   const pub = new GitHub(repo.repo, req('AI_GITHUB_TOKEN'));
   const s = await run(
     {
@@ -88,6 +102,10 @@ async function main() {
       key,
       issue,
       resume,
+      note,
+      reviewHead,
+      ciAttempt,
+      sequence,
       followUp: released,
       triggerLabel: labeled ? event.label.name : undefined,
       runId: Number(req('GITHUB_RUN_ID')),

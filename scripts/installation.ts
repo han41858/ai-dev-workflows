@@ -106,11 +106,19 @@ export function install(root: string, pin: string, updates = false) {
     const original = existsSync(path) ? readFileSync(path, 'utf8') : undefined;
     const [standard, authenticated] = callerTemplates(name, c.image);
     const normalized = original?.replace(engine, 'han41858/ai-dev-workflows@ENGINE_SHA');
-    const source = authenticated && normalized === authenticated ? authenticated : standard;
+    // Upgrade only the exact previous caller, preserving private package access.
+    const previous = (text: string) =>
+      name === 'ai-development.yml'
+        ? text.replace(/      development_note:[\s\S]*?\n\npermissions:/, '\npermissions:')
+        : text;
+    const source =
+      authenticated && (normalized === authenticated || normalized === previous(authenticated))
+        ? authenticated
+        : standard;
     const next = source.replaceAll('ENGINE_SHA', pin);
     if (original === next) continue;
     requireThat(
-      original === undefined || normalized === source,
+      original === undefined || normalized === source || normalized === previous(source),
       'conflict',
       name + '에 별도 변경이 있습니다. templates와 비교해 수동으로 통합하세요.',
     );

@@ -347,3 +347,59 @@ test('실행 기록이 없는 승인과 확인 대기 중인 프리뷰는 자동
     'preview',
   );
 });
+
+test('순서 재확정은 다음 작업 한 건만 대상으로 하며 과거 완료의 최종 리뷰와 CI를 다시 검사한다', async () => {
+  const parent = {
+    number: 11,
+    repository_url: 'local',
+    state: 'open',
+    labels: [{ name: 'ai:sequential' }],
+  };
+  const previous = {
+    ...state,
+    status: 'completed',
+    parentOrder: 'old',
+    mergedSha: merged,
+    pullNumber: 18,
+    reviewed: base + ':' + head,
+    validated: base + ':' + head,
+  };
+  const child = { ...issue, state: 'closed', state_reason: 'completed' };
+  const next = { ...issue, number: 19 };
+  const siblings = [child, next, { ...next, number: 20 }];
+  const api = {
+    repo: state.repo,
+    writer: async () => true,
+    ci: async () => 'pass',
+    list: async (path) => {
+      if (path === '/issues/11/events') return [{ ...grant, label: parent.labels[0] }];
+      if (path === '/issues/11/sub_issues') return siblings;
+      if (path === '/issues/17/comments') return [comment(previous)];
+      return [];
+    },
+    call: async (path) =>
+      path.endsWith('/parent') ? parent : path === '/issues/17' ? child : completed,
+  };
+  const waiting = {
+    issue: 19,
+    status: 'waiting_dependency',
+    parentOrder: 'old',
+    policy: state.policy,
+    plan: 'old',
+  };
+  const confirm = (order, s = { ...waiting }) => planFor(api, config, key, s, next, order);
+  await assert.rejects(confirm(), { code: 'sequence_changed' });
+  await assert.rejects(confirm('11/17,20,19'), { code: 'sequence_changed' });
+  const s = { ...waiting };
+  const selected = await confirm('11/17,19,20', s);
+  assert.ok(selected.ready);
+  s.plan = selected.plan;
+  assert.ok((await confirm(undefined, s)).ready);
+  api.ci = async () => 'failed';
+  assert.equal((await confirm(undefined, s)).ready, false);
+  api.ci = async () => 'pass';
+  previous.reviewed = undefined;
+  assert.equal((await confirm('11/17,19,20')).ready, false);
+  siblings.reverse();
+  await assert.rejects(confirm(undefined, s), { code: 'sequence_changed' });
+});

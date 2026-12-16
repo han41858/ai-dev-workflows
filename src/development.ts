@@ -23,7 +23,7 @@ const guide =
 const build =
   '완료 조건을 충족하는 최소 변경과 필요한 테스트를 제출하세요. 제목은 실제 GitMoji 영역: 한국어 요약 형식입니다. before는 현재 파일에서 유일하게 일치하는 원문, after는 대체문입니다. 새 파일은 before=null, 삭제는 전체 원문과 after=null입니다. 편집은 순서대로 적용됩니다. 부분 제출은 게시되지 않습니다.';
 const review =
-  '직접 수정하지 말고 read_diff와 관련 소스·호출부·테스트를 확인해 독립적으로 리뷰하세요. 요구사항 누락, 구체적 회귀, 보안·데이터 손실 위험은 changes_requested와 위치·근거·영향·수정 방향을 포함한 findings에 남기세요. 비차단 의견은 summary에만 기록하세요. pass는 findings가 없어야 합니다.';
+  'candidateValidation은 해당 기준과 후보의 게시 전 격리 검사 결과입니다. 단계 성공은 명령 전체의 종료 결과이며 PR CI나 리뷰 승인을 뜻하지 않습니다. 직접 수정하지 말고 read_diff와 관련 소스·호출부·테스트를 확인해 독립적으로 리뷰하세요. 요구사항 누락, 구체적 회귀, 보안·데이터 손실 위험은 changes_requested와 위치·근거·영향·수정 방향을 포함한 findings에 남기세요. 비차단 의견은 summary에만 기록하세요. pass는 findings가 없어야 합니다.';
 export function safeText(value: string) {
   return value
     .normalize('NFC')
@@ -127,7 +127,8 @@ export class Development {
         allowedPaths: config.allow,
         protectedPaths: config.protect,
         editRules: config.edits,
-        validationStages: config.checks.map((c) => c.name),
+        validationStages: mode === 'development' ? config.checks.map((c) => c.name) : undefined,
+        developmentNote: mode === 'development' ? this.ctx.rt.note : undefined,
         diffStart: diff.slice(0, 12000),
         ...extra,
       }),
@@ -153,6 +154,7 @@ export class Development {
     await ctx.guard();
     if (s.pullNumber)
       requireThat((await ctx.pull()).state === 'open', 'pr_closed', 'PR이 닫혔습니다.');
+    if (ctx.rt.ciAttempt && s.reviewed === s.validated) await ctx.failedCI();
     await ctx.save('developing', 'publication');
     await ctx.reserve({ kind: 'push', sha, previous: s.head ?? null, base });
     await ctx.guard();
@@ -245,7 +247,13 @@ export class Development {
       const pr = await ctx.pull();
       requireThat(pr.state === 'open', 'pr_closed', 'PR이 닫혔습니다.');
       if (s.reviewed === s.validated) break;
-      const result = await this.ask('review', {});
+      const result = await this.ask('review', {
+        candidateValidation: {
+          base: s.base,
+          head: s.head,
+          checks: c.checks.map(({ name, command }) => ({ name, command, result: 'passed' })),
+        },
+      });
       await ctx.guard();
       await ctx.pull();
       s.summary = safeText(result.summary);
