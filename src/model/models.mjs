@@ -346,8 +346,12 @@ export function createModels({
     const stage = `${mode === 'review' ? '리뷰' : '개발'} 요청 ${turn}회차`;
     for (let attempt = 0; attempt < 2; attempt++) {
       const serialized = JSON.stringify({ ...body, stream: true });
-      if (Buffer.byteLength(serialized) > limits.inputBytes)
-        throw new Halt('input_limit', '공급자 요청 크기 상한에 도달했습니다.');
+      const size = Buffer.byteLength(serialized);
+      if (size > limits.inputBytes)
+        throw Object.assign(new Halt('input_limit', '공급자 요청 크기 상한에 도달했습니다.'), {
+          limit: limits.inputBytes,
+          size,
+        });
       await beforeCall(mode, serialized);
       const idle = new AbortController();
       let timer;
@@ -572,7 +576,7 @@ export function createModels({
         )
           throw Object.assign(
             new Halt('output_limit', `${agents[agent].name} 응답이 출력 토큰 한도에 도달했습니다.`),
-            { outputLimitReached: true },
+            { outputLimitReached: true, limit: limits.outputTokens },
           );
         let text;
         let remember;

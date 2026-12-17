@@ -1,4 +1,4 @@
-import { GithubUnavailable, reportError } from './diagnostic.ts';
+import { GithubUnavailable, reportError, reportHalt } from './diagnostic.ts';
 import { charge, decide, Halt, isSha, proof, requireThat, type State } from './policy.ts';
 import { developmentLabel, has, type Json } from './github/client.ts';
 import { Development, type Hooks } from './development.ts';
@@ -289,6 +289,16 @@ export async function run(
         : halt
           ? 'needs_human'
           : 'failed';
+    if (halt)
+      reportHalt({
+        stage,
+        phase: ctx.s.phase,
+        issue: ctx.s.issue,
+        status: state,
+        code,
+        limit: error.limit,
+        size: error.size,
+      });
     ctx.s.status = state;
     ctx.s.reasonCode = code;
     // Only engine-owned messages, never raw provider, command or GitHub output.
