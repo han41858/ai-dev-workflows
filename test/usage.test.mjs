@@ -163,6 +163,7 @@ test('retry and terminal response are separate attempts', async () => {
                 type: 'output_text',
                 text: JSON.stringify({
                   status: 'pass',
+                  verdict: 'approve',
                   summary: '검토 완료',
                   findings: [],
                 }),

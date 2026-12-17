@@ -11,6 +11,7 @@ for (const name of ['manual', 'automatic']) {
     let state = await run(rt, 'develop', hooks);
     assert.equal(state.status, 'waiting_merge');
     assert.equal(l.modelCalls, 2);
+    assert.match(l.reports[0].body, /⚪ 미확인.*필수 CI/);
     assert.equal(l.pr.draft, false);
     assert.match(l.git('show', 'ai/issue-7:src/sum.mjs'), /subtract/);
     l.ci = 'waiting';
@@ -28,6 +29,8 @@ for (const name of ['manual', 'automatic']) {
     } else l.failAfter = 'merge';
     const done = await run(rt, 'complete', hooks);
     assert.equal(done.status, 'completed');
+    assert.equal(l.reports.length, 1);
+    assert.match(l.reports[0].body, /🟢 검증 통과.*필수 CI/);
     assert.equal(l.prCount, 1);
     assert.equal(l.mergeCount, 1);
     assert.equal(l.closeCount, 1);
@@ -132,7 +135,7 @@ test('소진된 실행의 독립 리뷰는 서명된 동일 후보에만 한 번
   const { local, rt, hooks } = project(t, 'manual');
   rt.config.limits.attempts = 1;
   local.respond = (dev, result) =>
-    dev ? result : { status: 'needs_human', summary: '확인 요청', findings: [] };
+    dev ? result : { status: 'needs_human', verdict: 'hold', summary: '확인 요청', findings: [] };
   const blocked = await run(rt, 'develop', hooks);
   assert.equal(blocked.reasonCode, 'review_blocked');
   const retry = { ...rt, runId: 124, resume: true, reviewHead: blocked.head };
@@ -228,6 +231,10 @@ test('검사 통과 뒤에도 변경 요청이 있으면 수정하고 새 후보
   const { local, rt, hooks } = project(t, 'automatic');
   let reviews = 0;
   local.respond = (dev, result, body) => {
+    if (dev && reviews) {
+      assert.match(body, /괄호 누락/);
+      assert.doesNotMatch(body, /선택적 리팩터링/);
+    }
     if (dev && reviews)
       result.edits[0] = { path: 'src/sum.mjs', before: 'a - b;', after: '(a - b);' };
     if (!dev) {
@@ -235,15 +242,26 @@ test('검사 통과 뒤에도 변경 요청이 있으면 수정하고 새 후보
       if (++reviews === 1)
         return {
           status: 'changes_requested',
+          verdict: 'minor',
           summary: '수정 요청',
           findings: [
             {
               path: 'src/sum.mjs',
               line: 2,
+              level: 'blocker',
               defect: '괄호 누락',
               impact: '가독성',
               evidence: '식 확인',
               fix: '괄호 추가',
+            },
+            {
+              path: 'src/sum.mjs',
+              line: 2,
+              level: 'suggestion',
+              defect: '선택적 리팩터링',
+              impact: '유지보수',
+              evidence: '식 확인',
+              fix: '추출',
             },
           ],
         };
@@ -252,6 +270,10 @@ test('검사 통과 뒤에도 변경 요청이 있으면 수정하고 새 후보
   };
   const s = await run(rt, 'develop', hooks);
   assert.equal(reviews, 2);
+  assert.equal(local.reports.length, 1);
+  assert.match(local.reports[0].body, /🟢 현재 상태로 머지 권고.*<details>.*괄호 누락/s);
+  assert.ok(local.reports[0].body.includes(s.head));
+  assert.equal(local.modelCalls, 4);
   assert.equal(s.counts.repairs, 1);
   assert.equal(s.reviewed, s.base + ':' + s.head);
 });

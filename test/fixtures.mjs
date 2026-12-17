@@ -41,6 +41,7 @@ export function project(t, name, format = 'sha1') {
     git,
     issue,
     calls,
+    reports: [],
     ci: 'pass',
     prCount: 0,
     mergeCount: 0,
@@ -72,6 +73,7 @@ export function project(t, name, format = 'sha1') {
   api.writer = async (u) => u === 'maintainer';
   api.lastEdit = async () => null;
   api.list = async (path) => {
+    if (path === '/issues/8/comments') return structuredClone(local.reports);
     if (path === '/issues/7/comments') return comment ? [comment] : [];
     if (path === '/issues/7/events')
       return issue.labels.map((l, i) => ({
@@ -107,6 +109,16 @@ export function project(t, name, format = 'sha1') {
   };
   api.call = async (path, method = 'GET', body) => {
     calls.push(method + ' ' + path);
+    if (path === '/issues/8/comments' && method === 'POST') {
+      const report = { id: 88, body: body.body, user: { login: 'github-actions[bot]' } };
+      local.reports.push(report);
+      return reply('report', report);
+    }
+    if (path === '/issues/comments/88' && method === 'PATCH') {
+      const report = local.reports.find((r) => r.id === 88);
+      report.body = body.body;
+      return reply('report', report);
+    }
     if (path.startsWith('/contents/'))
       return { type: 'file', content: Buffer.from(raw).toString('base64') };
     if (path === '/issues/7/parent') return null;
@@ -200,7 +212,7 @@ export function project(t, name, format = 'sha1') {
               },
             ],
           }
-        : { status: 'pass', summary: '기존 덧셈 유지 확인', findings: [] };
+        : { status: 'pass', verdict: 'approve', summary: '기존 덧셈 유지 확인', findings: [] };
       const text = JSON.stringify(local.respond?.(dev, result, opts.body) ?? result);
       return Response.json(
         codex
