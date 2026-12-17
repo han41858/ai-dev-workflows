@@ -115,9 +115,14 @@ test('독립 대조 · 거부된 재확인 요청은 이슈 번호와 사유 코
   t.mock.method(console, 'log', (line) => lines.push(line));
   const rejection = new Halt('github_422', 'GitHub POST HTTP 422');
   const { scan, posted } = mock(state, 'cancelled', ready, rejection);
-  await assert.rejects(scan(), { code: 'dispatch_incomplete' });
+  const summary = [];
+  await assert.rejects(
+    scan((line) => summary.push(line)),
+    { code: 'dispatch_incomplete' },
+  );
   assert.equal(posted.length, 1);
   assert.deepEqual(lines, ['이슈 #17 · 재확인 요청 실패 · github_422']);
+  assert.deepEqual(summary, ['- 이슈 #17 · 재확인 요청 실패 · github_422']);
 });
 test('수동 머지 완료만 종료 처리로 넘기고 잘못된 대상과 오래된 HEAD, 중단은 건너뛴다', async () => {
   const manual = { ...state, status: 'waiting_merge', reasonCode: 'manual_merge', pullNumber: 18 };

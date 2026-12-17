@@ -145,7 +145,9 @@ export async function reconcile(
       console.log('이슈 #' + task.id + ' · ' + task.reason + ' 재확인 요청');
     } catch (error) {
       errors++;
-      console.log('이슈 #' + task.id + ' · 재확인 요청 실패 · ' + failureCode(error));
+      const message = '이슈 #' + task.id + ' · 재확인 요청 실패 · ' + failureCode(error);
+      console.log(message);
+      summary?.('- ' + message);
     }
   }
   requireThat(!errors, 'dispatch_incomplete', '일부 이슈의 후속 요청을 확인하지 못했습니다.');
