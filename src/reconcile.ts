@@ -8,7 +8,14 @@ import {
 } from './github/client.ts';
 import { planFor, verifiedChild } from './session.ts';
 import { Journal } from './github/journal.ts';
-import { hash, positive, requireThat, type Policy, type State } from './policy.ts';
+import { Halt, hash, positive, requireThat, type Policy, type State } from './policy.ts';
+import { errorCode, GithubUnavailable } from './diagnostic.ts';
+
+// Engine-owned codes only, never a GitHub message or response body.
+const failureCode = (error: unknown) =>
+  error instanceof Halt || error instanceof GithubUnavailable
+    ? error.code
+    : (errorCode(error) ?? 'execution_error');
 
 export function resumeReason(state: State | undefined, runs: Json[], pr?: Json) {
   if (runs.some((r) => r.status !== 'completed')) return;
@@ -130,13 +137,17 @@ export async function reconcile(
   }
   for (const task of work.sort((a, b) => a.order.localeCompare(b.order))) {
     try {
+      // GitHub rejects workflow_dispatch inputs that are not strings with HTTP 422.
       await repo.call(workflow + '/dispatches', 'POST', {
         ref: c.base,
-        inputs: { issue: task.id, resume: false },
+        inputs: { issue: String(task.id), resume: 'false' },
       });
       console.log('이슈 #' + task.id + ' · ' + task.reason + ' 재확인 요청');
-    } catch {
+    } catch (error) {
       errors++;
+      const message = '이슈 #' + task.id + ' · 재확인 요청 실패 · ' + failureCode(error);
+      console.log(message);
+      summary?.('- ' + message);
     }
   }
   requireThat(!errors, 'dispatch_incomplete', '일부 이슈의 후속 요청을 확인하지 못했습니다.');

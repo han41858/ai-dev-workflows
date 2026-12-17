@@ -5,6 +5,7 @@ import { encode, decode } from '../src/github/journal.ts';
 import { GitHub } from '../src/github/client.ts';
 import { planFor, scope } from '../src/session.ts';
 import { run } from '../src/pipeline.ts';
+import { Halt } from '../src/policy.ts';
 import { project, readConfig } from './fixtures.mjs';
 const config = JSON.parse(readConfig('automatic'));
 const key = 'x'.repeat(32),
@@ -53,7 +54,7 @@ const ready = {
   body: '<!-- ai-dev-workflows ' + config.repository + ' issue 17 -->',
 };
 const completed = { ...ready, state: 'closed', merged: true, merge_commit_sha: merged };
-function mock(s, conclusion, pr = ready) {
+function mock(s, conclusion, pr = ready, rejection) {
   const history = conclusion
     ? [
         {
@@ -84,6 +85,7 @@ function mock(s, conclusion, pr = ready) {
       assert.equal(path, '/actions/workflows/ai-development.yml/dispatches');
       assert.equal(method, 'POST');
       posted.push(body);
+      if (rejection) throw rejection;
       history.unshift({
         status: 'queued',
         head_branch: config.base,
@@ -105,9 +107,23 @@ for (const [s, conclusion, reason] of [
     const { scan, posted } = mock(s, conclusion);
     assert.equal((await scan())[0].reason, reason);
     assert.deepEqual(await scan(), []);
-    assert.deepEqual(posted, [{ ref: config.base, inputs: { issue: 17, resume: false } }]);
+    assert.deepEqual(posted, [{ ref: config.base, inputs: { issue: '17', resume: 'false' } }]);
   });
 }
+test('독립 대조 · 거부된 재확인 요청은 이슈 번호와 사유 코드를 남기고 실패한다', async (t) => {
+  const lines = [];
+  t.mock.method(console, 'log', (line) => lines.push(line));
+  const rejection = new Halt('github_422', 'GitHub POST HTTP 422');
+  const { scan, posted } = mock(state, 'cancelled', ready, rejection);
+  const summary = [];
+  await assert.rejects(
+    scan((line) => summary.push(line)),
+    { code: 'dispatch_incomplete' },
+  );
+  assert.equal(posted.length, 1);
+  assert.deepEqual(lines, ['이슈 #17 · 재확인 요청 실패 · github_422']);
+  assert.deepEqual(summary, ['- 이슈 #17 · 재확인 요청 실패 · github_422']);
+});
 test('수동 머지 완료만 종료 처리로 넘기고 잘못된 대상과 오래된 HEAD, 중단은 건너뛴다', async () => {
   const manual = { ...state, status: 'waiting_merge', reasonCode: 'manual_merge', pullNumber: 18 };
   for (const pr of [

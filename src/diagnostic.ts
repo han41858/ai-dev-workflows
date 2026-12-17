@@ -24,6 +24,31 @@ export function errorCode(error: unknown) {
 export class GithubUnavailable extends Error {
   readonly code = 'github_unavailable';
 }
+// A halt ends the job successfully, so the state comment would otherwise be its only record.
+export function reportHalt(detail: {
+  stage: string;
+  phase?: string;
+  issue: number;
+  status: string;
+  code: string;
+  limit?: unknown;
+  size?: unknown;
+}) {
+  const count = (value: unknown) =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  console.error(
+    JSON.stringify({
+      event: 'automation_halt',
+      stage: detail.stage,
+      phase: detail.phase,
+      issue: detail.issue,
+      status: detail.status,
+      code: detail.code,
+      limit: count(detail.limit),
+      size: count(detail.size),
+    }),
+  );
+}
 export function reportError(error: unknown, stage: string, phase?: string) {
   const type =
     error instanceof TypeError

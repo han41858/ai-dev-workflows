@@ -133,13 +133,23 @@ test('결제 오류는 재시도하지 않으며, 일시적 실패와 성공 시
 });
 test('입력 초과와 모델 누락은 요청 전 거부, 출력 한도와 끊긴 스트림은 재시도하지 않는다', async () => {
   const small = harness('claude', [], { inputBytes: 3 });
-  await assert.rejects(small.go(), { code: 'input_limit' });
+  await assert.rejects(small.go(), (error) => {
+    assert.equal(error.code, 'input_limit');
+    assert.equal(error.limit, 3);
+    assert.ok(Number.isSafeInteger(error.size) && error.size > 3);
+    return true;
+  });
   assert.equal(small.bodies.length, 0);
   assert.throws(() => harness('codex', [], {}, { modelNames: { codex: 'a' } }).go(), {
     code: 'missing_model',
   });
   const output = harness('claude', [Response.json({ stop_reason: 'max_tokens' })]);
-  await assert.rejects(output.go(), { outputLimitReached: true });
+  await assert.rejects(output.go(), (error) => {
+    assert.equal(error.code, 'output_limit');
+    assert.equal(error.outputLimitReached, true);
+    assert.ok(Number.isSafeInteger(error.limit) && error.limit > 0);
+    return true;
+  });
   const lost = harness('claude', [
     stream([{ type: 'message_start', message: { usage: { input_tokens: 3 } } }]),
   ]);
