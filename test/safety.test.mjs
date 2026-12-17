@@ -214,6 +214,11 @@ test('자동 머지 전 최신 필수 검사 강제가 없으면 머지하지 �
   await run(rt, 'develop', hooks);
   const list = rt.repo.list;
   rt.repo.list = (path) => (path.startsWith('/rules/') ? [] : list(path));
-  assert.equal((await run(rt, 'complete', hooks)).reasonCode, 'strict_checks');
+  const held = await run(rt, 'complete', hooks);
+  assert.equal(held.reasonCode, 'strict_checks');
+  // The PR and its checks are already published. Only the merge is withheld for a person.
+  assert.equal(held.status, 'needs_human');
+  assert.equal(local.prCount, 1);
+  assert.equal(local.pr.draft, false);
   assert.equal(local.mergeCount, 0);
 });
