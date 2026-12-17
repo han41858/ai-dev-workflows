@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { reportError } from '../src/diagnostic.ts';
+import { reportError, reportHalt } from '../src/diagnostic.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import https from 'node:https';
@@ -106,6 +106,27 @@ test('검사 직후 조회 두 번 실패 시 개발을 반복하지 않고 fail
   assert.equal(local.prCount, 0);
 });
 
+test('중단 기록은 사유 코드와 한도 수치만 남기고 숫자가 아닌 값은 버린다', (t) => {
+  const logs = t.mock.method(console, 'error', () => {});
+  reportHalt({
+    stage: 'develop',
+    phase: 'development',
+    issue: 7,
+    status: 'needs_human',
+    code: 'input_limit',
+    limit: 350000,
+    size: 'private-token',
+  });
+  assert.deepEqual(JSON.parse(logs.mock.calls[0].arguments[0]), {
+    event: 'automation_halt',
+    stage: 'develop',
+    phase: 'development',
+    issue: 7,
+    status: 'needs_human',
+    code: 'input_limit',
+    limit: 350000,
+  });
+});
 test('진단은 허용한 코드와 엔진 위치만 남긴다', (t) => {
   const logs = t.mock.method(console, 'error', () => {});
   const error = broken('private-token');

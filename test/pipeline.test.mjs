@@ -54,9 +54,24 @@ test('사람 확인 상태에서 늦은 CI 성공이 작업을 재개하지 않�
   const { local: l, rt, hooks } = project(t, 'automatic');
   l.failAfter = 'comment';
   hooks.runner = (_dir, _image, stage) => ({ ok: stage.name === 'format', diagnosis: 'failed' });
+  const logs = t.mock.method(console, 'error', () => {});
   const s = await run(rt, 'develop', hooks);
   assert.equal(s.status, 'needs_human');
   assert.equal(s.reasonCode, 'baseline_failed');
+  const halts = logs.mock.calls
+    .map((call) => JSON.parse(call.arguments[0]))
+    .filter((line) => line.event === 'automation_halt');
+  assert.deepEqual(halts, [
+    {
+      event: 'automation_halt',
+      stage: 'develop',
+      phase: s.phase,
+      issue: s.issue,
+      status: 'needs_human',
+      code: 'baseline_failed',
+    },
+  ]);
+  logs.mock.restore();
   assert.equal(l.prCount, 0);
   assert.equal(await run(rt, 'complete', hooks), undefined);
   assert.equal(l.modelCalls, 1);
