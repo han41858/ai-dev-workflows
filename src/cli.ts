@@ -44,7 +44,7 @@ async function main() {
   await repo.access(config.base);
   if (stage === 'reconcile') {
     requireThat(
-      ['schedule', 'workflow_dispatch'].includes(req('GITHUB_EVENT_NAME')),
+      ['schedule', 'workflow_dispatch', 'workflow_run'].includes(req('GITHUB_EVENT_NAME')),
       'event',
       '독립 대조 이벤트를 확인하세요.',
     );

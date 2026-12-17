@@ -50,6 +50,72 @@ for (const name of ['automatic', 'manual']) {
     ]);
   });
 }
+test('대조 호출부는 필수 CI 완료에서도 시작하고 CI 표시 이름 변경과 이전 호출부를 다룬다', (t) => {
+  const { root, dir } = target(t, 'automatic');
+  const p = join(dir, 'ai-reconcile.yml');
+  // The caller published before CI completion started the reconcile workflow.
+  writeFileSync(
+    p,
+    "name: AI 후속 작업 대조\nrun-name: AI 후속 실행과 실제 이슈 대조\non:\n  schedule:\n    - cron: '17,47 * * * *'\n  workflow_dispatch:\npermissions: {}\nconcurrency:\n  group: ai-reconcile\n  cancel-in-progress: false\njobs:\n  reconcile:\n    name: 누락된 실행 찾기\n    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)\n    runs-on: ubuntu-24.04\n    timeout-minutes: 15\n    environment: ai-development\n    permissions:\n      actions: write\n      issues: write\n      pull-requests: read\n      contents: read\n    steps:\n      - name: 대기 또는 중단된 이슈 재확인\n        uses: han41858/ai-dev-workflows@ENGINE_SHA\n        with:\n          stage: reconcile\n        env:\n          GH_TOKEN: ${{ github.token }}\n          AI_STATE_KEY: ${{ secrets.AI_STATE_KEY }}\n".replace(
+      'ENGINE_SHA',
+      previous,
+    ),
+  );
+  for (const name of ['ai-development.yml', 'ai-compatibility.yml'])
+    writeFileSync(
+      join(dir, name),
+      readFileSync('templates/' + name, 'utf8').replaceAll('ENGINE_SHA', previous),
+    );
+  assert.throws(() => check(root), { code: 'caller' });
+  assert.equal(install(root, fixed), 3);
+  const doc = parse(readFileSync(p, 'utf8'));
+  assert.deepEqual(doc.on.workflow_run, { workflows: ['예제 검사'], types: ['completed'] });
+  assert.deepEqual(Object.keys(doc.on), ['schedule', 'workflow_dispatch', 'workflow_run']);
+  for (const guard of [
+    "github.event.workflow_run.event == 'pull_request'",
+    'github.event.workflow_run.head_repository.full_name == github.repository',
+    "startsWith(github.event.workflow_run.head_branch, 'ai/issue-')",
+  ])
+    assert.ok(doc.jobs.reconcile.if.includes(guard), guard);
+  assert.deepEqual(doc.jobs.reconcile.permissions, {
+    actions: 'write',
+    issues: 'write',
+    'pull-requests': 'read',
+    contents: 'read',
+  });
+  const ci = join(dir, 'ci.yml'),
+    raw = readFileSync(ci, 'utf8');
+  writeFileSync(ci, raw.replace('name: 예제 검사', "name: It's CI"));
+  assert.throws(() => check(root), { code: 'caller' });
+  assert.equal(install(root, fixed), 1);
+  assert.deepEqual(parse(readFileSync(p, 'utf8')).on.workflow_run.workflows, ["It's CI"]);
+  // Replacement patterns and quotes in the name must reach the caller unchanged.
+  for (const name of ['CI $&', "$' CI $`", 'CI $1 $$', "A', 'B", 'CI ENGINE_SHA']) {
+    writeFileSync(
+      ci,
+      raw.replace('name: 예제 검사', () => 'name: ' + JSON.stringify(name)),
+    );
+    assert.equal(install(root, fixed), 1);
+    assert.deepEqual(parse(readFileSync(p, 'utf8')).on.workflow_run.workflows, [name]);
+    assert.equal(check(root).pin, fixed);
+  }
+  // A list the project extended is not the generated form, so it is kept and reported.
+  writeFileSync(ci, raw);
+  assert.equal(install(root, fixed), 1);
+  const extended = readFileSync(p, 'utf8').replace(
+    "workflows: ['예제 검사']",
+    "workflows: ['예제 검사', 'Extra']",
+  );
+  const emptied = extended.replace("workflows: ['예제 검사', 'Extra']", 'workflows: []');
+  for (const changed of [extended, emptied]) {
+    writeFileSync(p, changed);
+    assert.throws(() => check(root), { code: 'caller' });
+    assert.throws(() => install(root, fixed), { code: 'conflict' });
+    assert.equal(readFileSync(p, 'utf8'), changed);
+  }
+  writeFileSync(ci, raw.replace('name: 예제 검사\n', ''));
+  assert.throws(() => check(root), { code: 'ci_workflow_name' });
+});
 test('버전 혼용, 의도하지 않은 권한·입력·표시 이름 변경, 시간 초과와 설정 충돌을 거부한다', (t) => {
   const { root, dir } = target(t, 'manual');
   install(root, previous);

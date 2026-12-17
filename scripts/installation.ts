@@ -8,12 +8,21 @@ const priorDevelopmentCallers = new Map([
   ['da623ee0cb6fee5d509c035ff6a5ef1ecfc3925ed3baef9cf92029efce893f72', 'standard'],
   ['ab77908a8a27ed4982c7798f23dc100e317ba7a7651551c5e15b8603328cc3a2', 'private-ghcr'],
 ]);
+// The reconcile caller before it also started on required CI completion.
+const priorReconcileCallers = new Set([
+  '95ebcce5dd09655c5ea0a8d1769852d8eb5aadb4c700adfddec2e11c51dc4037',
+]);
 const callers = ['ai-development.yml', 'ai-reconcile.yml', 'ai-compatibility.yml'];
 const engine = /han41858\/ai-dev-workflows@([0-9a-f]{40,64})\b/g;
 const template = (name: string) =>
   readFileSync(join(import.meta.dirname, '../templates', name), 'utf8');
-function callerTemplates(name: string, image: string) {
-  const source = template(name);
+function callerTemplates(name: string, image: string, ciName: string) {
+  // workflow_run matches the CI workflow by its display name, so the caller must carry it.
+  // A replacer function keeps `$&` and similar patterns in the name literal.
+  const source = template(name).replace(
+    'CI_WORKFLOW_NAME',
+    () => "'" + ciName.replaceAll("'", "''") + "'",
+  );
   if (name !== 'ai-development.yml' || !image.startsWith('ghcr.io/')) return [source];
   const authenticated = source
     .replaceAll('      deployments: read\n', '      deployments: read\n      packages: read\n')
@@ -64,6 +73,12 @@ function configuration(root: string) {
     'ci_event',
     '필수 CI는 pull_request에서 실행해야 합니다.',
   );
+  const ciName = ci?.name;
+  requireThat(
+    typeof ciName === 'string' && /^[^\p{Cc}]{1,100}$/u.test(ciName) && ciName === ciName.trim(),
+    'ci_workflow_name',
+    '필수 CI 워크플로의 name을 한 줄로 지정하세요.',
+  );
   const jobs = Object.entries<any>(ci.jobs ?? {});
   for (const name of c.ci.jobs) {
     const selected = jobs.filter(([id, j]) => (j?.name ?? id) === name);
@@ -81,10 +96,10 @@ function configuration(root: string) {
     'timeout',
     'Job 시간 안에 정리 시간을 5분 이상 남기세요.',
   );
-  return c;
+  return { config: c, ciName };
 }
 export function check(root: string) {
-  const c = configuration(root);
+  const { config: c, ciName } = configuration(root);
   const refs = new Set<string>();
   for (const name of callers) {
     const content = readWorkflow(root, name);
@@ -94,7 +109,7 @@ export function check(root: string) {
       return 'han41858/ai-dev-workflows@ENGINE_SHA';
     });
     requireThat(
-      callerTemplates(name, c.image).includes(normalized) && content !== normalized,
+      callerTemplates(name, c.image, ciName).includes(normalized) && content !== normalized,
       'caller',
       name + '의 이벤트·입력·권한·실행 조건을 현재 templates와 대조하세요.',
     );
@@ -104,26 +119,39 @@ export function check(root: string) {
 }
 export function install(root: string, pin: string, updates = false) {
   requireThat(isSha(pin), 'pin', '전체 SHA가 필요합니다.');
-  const c = configuration(root);
+  const { config: c, ciName } = configuration(root);
   const changes = new Map<string, string>();
   for (const name of [...callers, ...(updates ? ['dependabot.yml'] : [])]) {
     const path = name === 'dependabot.yml' ? pathFor(root, name) : pathFor(root, 'workflows', name);
     const original = existsSync(path) ? readFileSync(path, 'utf8') : undefined;
-    const [standard, authenticated] = callerTemplates(name, c.image);
+    const [standard, authenticated] = callerTemplates(name, c.image, ciName);
     const normalized = original?.replace(engine, 'han41858/ai-dev-workflows@ENGINE_SHA');
     const previous =
       name === 'ai-development.yml' && normalized
         ? priorDevelopmentCallers.get(hash(normalized))
-        : undefined;
+        : name === 'ai-reconcile.yml' && normalized && priorReconcileCallers.has(hash(normalized))
+          ? 'standard'
+          : undefined;
     const source =
       authenticated && (normalized === authenticated || previous === 'private-ghcr')
         ? authenticated
         : standard;
-    const next = source.replaceAll('ENGINE_SHA', pin);
+    // Pin only engine references. A CI name may itself contain the placeholder text.
+    const next = source.replaceAll(
+      'han41858/ai-dev-workflows@ENGINE_SHA',
+      () => 'han41858/ai-dev-workflows@' + pin,
+    );
     if (original === next) continue;
+    // Only the generated single CI name may differ after the required CI workflow is renamed.
+    // A list the project extended is its own change and is kept as a conflict.
+    const generatedCiName = /^ {4}workflows: \['(?:[^']|'')*'\]$/m;
+    const sameExceptCiName = (text: string) =>
+      generatedCiName.test(text) &&
+      text.replace(generatedCiName, '') === source.replace(generatedCiName, '');
     requireThat(
       original === undefined ||
         normalized === source ||
+        (name === 'ai-reconcile.yml' && !!normalized && sameExceptCiName(normalized)) ||
         previous === 'standard' ||
         (previous === 'private-ghcr' && !!authenticated),
       'conflict',
