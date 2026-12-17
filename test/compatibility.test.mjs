@@ -163,6 +163,12 @@ test('목록·인용·강조가 붙은 선행 선언도 같은 선언으로 해�
     // Emphasis is removed around words only. Inside a number it makes the reference invalid.
     '선행 이슈: #1_2',
     '- 선행 이슈: #1*2',
+    // A run of several markers is one unit and is never split to join two numbers.
+    '선행 이슈: #1**2',
+    '선행 PR: #1__2',
+    '선행 이슈: #12**34**',
+    '선행 이슈: #1`~2',
+    '선행**이슈: #12',
   ])
     assert.throws(() => parse(body), { code: 'dependency_reference' }, body);
   for (const body of [

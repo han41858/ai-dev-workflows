@@ -3,8 +3,10 @@ import type { GitHub, Json } from './github/client.ts';
 
 // Markdown list, quote, task and heading markers and emphasis do not change what a line declares.
 const marker = /^(?:>\s*|[-*+]\s+|\d{1,9}[.)]\s+|\[[ xX]\]\s+|#{1,6}\s+)/;
-// Emphasis wraps words. A marker between two letters or digits is part of the text, as in #1_2.
-const emphasis = /(?<![\p{L}\p{N}])[*_`~]+|[*_`~]+(?![\p{L}\p{N}])/gu;
+// Emphasis wraps words. A whole run of markers between two letters or digits is part of the
+// text, as in #1_2 or #1**2, so it stays and the reference fails the format check.
+const emphasis = /[*_`~]+/g;
+const word = /[\p{L}\p{N}]/u;
 function undecorated(line: string) {
   let text = line.trim();
   for (let i = 0; i < 8; i++) {
@@ -12,7 +14,11 @@ function undecorated(line: string) {
     if (next === text) break;
     text = next;
   }
-  return text.replace(emphasis, '').trim();
+  return text
+    .replace(emphasis, (run, at: number) =>
+      word.test(text[at - 1] ?? '') && word.test(text[at + run.length] ?? '') ? run : '',
+    )
+    .trim();
 }
 const format = '선행 이슈: #번호 또는 선행 PR: #번호 형식과 자기 참조 여부를 확인하세요.';
 const sectionFormat =
@@ -39,7 +45,9 @@ export function references(issue: Json) {
       'dependency_reference',
       sectionFormat,
     );
-    if (!/^선행\s*(?:이슈|PR)(?=\s|[:：#]|$)/i.test(text)) continue;
+    // Detect a declaration with every marker removed, then parse the conservative text, so a
+    // marker inside the label or the number halts instead of hiding the line.
+    if (!/^선행\s*(?:이슈|PR)(?=\s|[:：#]|$)/i.test(text.replace(emphasis, ''))) continue;
     const match = /^선행 (이슈|PR)\s*:\s*#([1-9]\d*)$/.exec(text);
     const n = Number(match?.[2]);
     requireThat(match && positive(n) && n !== issue.number, 'dependency_reference', format);
