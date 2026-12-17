@@ -1,0 +1,148 @@
+import { Halt } from '../halt.ts';
+import { modelUsageFields, normalizeUsage } from './model-usage.mjs';
+import { callProvider } from './transport.mjs';
+
+const defaults = {
+  inputBytes: 512 * 1024,
+  outputTokens: 4096,
+  requestTimeout: 120000,
+  idleTimeout: 30000,
+};
+const providers = ['openai', 'anthropic', 'xai'];
+
+function extract(provider, data) {
+  if (provider === 'anthropic') {
+    if (
+      data.stop_reason !== 'end_turn' ||
+      data.content.some((b) => !['text', 'thinking', 'redacted_thinking'].includes(b.type))
+    )
+      return;
+    const texts = data.content.filter((b) => b.type === 'text');
+    if (texts.length === 1) return texts[0].text;
+  } else {
+    if (
+      data.status !== 'completed' ||
+      data.output.some((b) => !['reasoning', 'message'].includes(b.type))
+    )
+      return;
+    const messages = data.output.filter((b) => b.type === 'message');
+    const message = messages[0];
+    if (
+      messages.length === 1 &&
+      message.role === 'assistant' &&
+      message.content.length === 1 &&
+      message.content[0].type === 'output_text'
+    )
+      return message.content[0].text;
+  }
+}
+
+// One task, no tools or GitHub access. The caller supplies a trusted local validator.
+export async function runStructured({
+  provider,
+  key,
+  model,
+  instructions,
+  input,
+  schema,
+  validate,
+  limits: overrides,
+  request,
+  usageTracker,
+  beforeCall = () => {},
+  afterCall = () => {},
+}) {
+  const limits = { ...defaults, ...overrides };
+  if (
+    !providers.includes(provider) ||
+    ![key, model, instructions, input].every((s) => typeof s === 'string' && s.trim()) ||
+    !/^[a-zA-Z0-9_.:/-]{1,150}$/.test(model) ||
+    schema?.type !== 'object' ||
+    typeof validate !== 'function' ||
+    !Object.values(limits).every((n) => Number.isSafeInteger(n) && n > 0 && n <= 2147483647)
+  )
+    throw new Halt('invalid_request', '구조화 요청 설정을 확인하세요.');
+  const user = { role: 'user', content: input };
+  const format = { type: 'json_schema', schema };
+  const body =
+    provider === 'anthropic'
+      ? {
+          model,
+          system: instructions,
+          messages: [user],
+          max_tokens: limits.outputTokens,
+          output_config: { format },
+        }
+      : {
+          model,
+          input: [{ role: 'system', content: instructions }, user],
+          store: false,
+          max_output_tokens: limits.outputTokens,
+          text: { format: { ...format, name: 'result', strict: true } },
+        };
+  const data = await callProvider({
+    provider,
+    agent: provider,
+    name: provider,
+    key,
+    body,
+    mode: 'structured',
+    turn: 1,
+    stage: '구조화 요청',
+    limits,
+    request,
+    usageTracker,
+    beforeCall: (_mode, serialized) =>
+      beforeCall({ provider, model, inputBytes: Buffer.byteLength(serialized) }),
+    afterCall,
+  });
+  try {
+    const value = JSON.parse(extract(provider, data));
+    if (
+      value &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      (await validate(value)) === true
+    )
+      return { value, usage: modelUsageFields(data.usage) };
+  } catch {
+    // Parser and validator errors can contain private response data.
+  }
+  throw new Halt('invalid_result', '구조화 결과의 완료 상태 또는 형식을 확인하세요.');
+}
+
+// USD per million tokens. Missing or inconsistent observations are not free calls.
+export function estimateCost(provider, usage, rates) {
+  if (!providers.includes(provider) || !usage || !rates) return;
+  const { input, read, write, output, reasoning, total, cacheMismatch } = normalizeUsage(
+    provider,
+    usage,
+  );
+  if (
+    cacheMismatch ||
+    input === undefined ||
+    read === undefined ||
+    output === undefined ||
+    read > input
+  )
+    return;
+  // Do not guess the price of overlapping OpenAI cache reads/writes.
+  if (provider === 'openai' && (write || reasoning > output)) return;
+  if (provider === 'xai' && (reasoning === undefined || usage.total_tokens === undefined)) return;
+  const written = write ?? 0;
+  const billedOutput = provider === 'xai' ? output + reasoning : output;
+  if (total !== input + billedOutput || read + written > input) return;
+  const parts = [
+    [input - read - written, rates.input],
+    [read, rates.read],
+    [written, rates.write],
+    [billedOutput, rates.output],
+  ];
+  let amount = 0;
+  for (const [tokens, rate] of parts) {
+    if (!tokens) continue;
+    if (!Number.isFinite(rate) || rate < 0) return;
+    amount += tokens * rate;
+  }
+  return amount / 1e6;
+}
