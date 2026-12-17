@@ -3,6 +3,8 @@ import type { GitHub, Json } from './github/client.ts';
 
 // Markdown list, quote, task and heading markers and emphasis do not change what a line declares.
 const marker = /^(?:>\s*|[-*+]\s+|\d{1,9}[.)]\s+|\[[ xX]\]\s+|#{1,6}\s+)/;
+// Emphasis wraps words. A marker between two letters or digits is part of the text, as in #1_2.
+const emphasis = /(?<![\p{L}\p{N}])[*_`~]+|[*_`~]+(?![\p{L}\p{N}])/gu;
 function undecorated(line: string) {
   let text = line.trim();
   for (let i = 0; i < 8; i++) {
@@ -10,35 +12,41 @@ function undecorated(line: string) {
     if (next === text) break;
     text = next;
   }
-  return text.replace(/[*_`~]/g, '').trim();
+  return text.replace(emphasis, '').trim();
 }
+const format = '선행 이슈: #번호 또는 선행 PR: #번호 형식과 자기 참조 여부를 확인하세요.';
+const sectionFormat =
+  '선행 이슈 제목 아래에 선행 이슈: #번호 또는 선행 PR: #번호를 한 줄에 하나씩 적으세요.';
 
 export function references(issue: Json) {
   const issues = new Set<number>(),
     pulls = new Set<number>();
-  let section = false;
+  // Declarations found under the current "선행 이슈" or "선행 PR" heading, if one is open.
+  let section: number | undefined;
+  const close = () => requireThat(section !== 0, 'dependency_reference', sectionFormat);
   for (const line of (issue.body ?? '').split('\n')) {
+    const heading = /^#{1,6}\s/.test(line.trim());
     const text = undecorated(line);
-    if (!/^선행\s*(?:이슈|PR)(?=\s|[:：#]|$)/i.test(text)) continue;
-    // A heading that only names the section is not a declaration, but it must not stay empty.
-    if (/^#{1,6}\s/.test(line.trim()) && /^선행\s*(?:이슈|PR)\s*[:：]?$/i.test(text)) {
-      section = true;
-      continue;
+    if (heading) {
+      close();
+      // A heading that only names the section is not a declaration, but it must not stay empty.
+      section = /^선행\s*(?:이슈|PR)\s*[:：]?$/i.test(text) ? 0 : undefined;
+      if (section === 0) continue;
     }
+    // A bare number under the heading reads as a predecessor but is not a supported declaration.
+    requireThat(
+      section === undefined || !/^#\d+(?:[\s,]+#\d+)*$/.test(text),
+      'dependency_reference',
+      sectionFormat,
+    );
+    if (!/^선행\s*(?:이슈|PR)(?=\s|[:：#]|$)/i.test(text)) continue;
     const match = /^선행 (이슈|PR)\s*:\s*#([1-9]\d*)$/.exec(text);
     const n = Number(match?.[2]);
-    requireThat(
-      match && positive(n) && n !== issue.number,
-      'dependency_reference',
-      '선행 이슈: #번호 또는 선행 PR: #번호 형식과 자기 참조 여부를 확인하세요.',
-    );
+    requireThat(match && positive(n) && n !== issue.number, 'dependency_reference', format);
     (match[1] === 'PR' ? pulls : issues).add(n);
+    if (section !== undefined) section++;
   }
-  requireThat(
-    !section || issues.size + pulls.size > 0,
-    'dependency_reference',
-    '선행 이슈 제목 아래에 선행 이슈: #번호 또는 선행 PR: #번호를 한 줄에 하나씩 적으세요.',
-  );
+  close();
   return { issues, pulls };
 }
 

@@ -138,8 +138,15 @@ test('목록·인용·강조가 붙은 선행 선언도 같은 선언으로 해�
     '`선행 이슈: #12`',
     '  - 선행 이슈: #12\r',
     '## 선행 이슈\n\n- 선행 이슈: #12',
+    '__선행 이슈__: #12',
+    '선행 이슈: **#12**',
+    '## 선행 이슈\n- 선행 이슈: #12\n\n## 배경\n- #13 참고\n#14',
   ])
     assert.deepEqual(parse(body), { issues: [12], pulls: [] }, body);
+  assert.deepEqual(parse('## 선행 이슈\n- 선행 이슈: #11\n## 선행 PR\n- 선행 PR: #12'), {
+    issues: [11],
+    pulls: [12],
+  });
   assert.deepEqual(parse('+ 선행 PR: #15\n- 선행 이슈: #12'), { issues: [12], pulls: [15] });
   for (const body of [
     '- 선행 이슈 #12',
@@ -148,6 +155,14 @@ test('목록·인용·강조가 붙은 선행 선언도 같은 선언으로 해�
     '## 선행 이슈\n#12',
     '## 선행 PR\n없음',
     '- 선행 이슈: #99',
+    // Each section is checked on its own, so a valid declaration elsewhere does not excuse it.
+    '선행 이슈: #11\n## 선행 PR\n- #12',
+    '## 선행 이슈\n- 선행 이슈: #11\n## 선행 PR\n없음',
+    '## 선행 이슈\n- 선행 이슈: #11\n- #13',
+    '선행 이슈: #12\n## 선행 이슈',
+    // Emphasis is removed around words only. Inside a number it makes the reference invalid.
+    '선행 이슈: #1_2',
+    '- 선행 이슈: #1*2',
   ])
     assert.throws(() => parse(body), { code: 'dependency_reference' }, body);
   for (const body of [
