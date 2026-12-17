@@ -9,6 +9,7 @@ import {
   type State,
   type Status,
   type Intent,
+  type Ci,
 } from './policy.ts';
 import {
   developmentLabel,
@@ -113,6 +114,15 @@ export async function start(rt: Runtime, mode: 'develop' | 'complete') {
 
 export class Session {
   manualStarted = false;
+  reviewChanged = false;
+  observedCi?: { proof: string; result: Ci };
+  async checkCi(head: string, pr: number) {
+    const candidate = proof(this.s.base!, head);
+    this.observedCi = { proof: candidate, result: 'unknown' };
+    const result = await this.repo.ci(this.config, head, pr);
+    this.observedCi.result = result;
+    return result;
+  }
   rt: Runtime;
   journal: Journal;
   s: State;

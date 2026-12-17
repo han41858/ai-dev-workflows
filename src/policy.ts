@@ -384,6 +384,8 @@ export interface State {
   summary?: string;
   counts: Record<string, number>;
   lastFinding?: string;
+  // Display only. Never evidence for approval, resumption, or merge.
+  reviewReport?: { proof: string; pr: number; body: string; brief: string; history: string[] };
   plan?: string;
   queueAt?: string;
   preview?: {

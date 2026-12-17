@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createModels } from '../src/model/models.mjs';
 import { readConfig } from './fixtures.mjs';
 import { hash } from '../src/policy.ts';
-const pass = { status: 'pass', findings: [], summary: '확인 완료' };
+const pass = { status: 'pass', verdict: 'approve', findings: [], summary: '확인 완료' };
 const codex = (v) =>
   Response.json({
     status: 'completed',
@@ -164,4 +164,25 @@ test('응답 대기 제한은 진행 중인 호출도 중단한다', async () =>
   const slow = harness('claude', [wait], { idleTimeout: 10 });
   await assert.rejects(slow.go(), /대기 시간 초과/);
   assert.equal(slow.rows.length, 1);
+});
+
+test('형식 교정에서 운영 차단을 개선 권고로 낮추거나 판단 보류를 승인으로 바꾸지 않는다', async () => {
+  const f = {
+    path: 'a.ts',
+    line: 1,
+    defect: '결함',
+    evidence: '근거',
+    impact: '영향',
+    fix: '조치',
+  };
+  for (const broken of [
+    { ...pass, verdict: 'hold' },
+    { ...pass, findings: [{ ...f, level: 'operational' }] },
+  ]) {
+    const { go } = harness('codex', [
+      codex(broken),
+      codex({ ...pass, findings: [{ ...f, level: 'improvement' }] }),
+    ]);
+    await assert.rejects(go(), /보존/);
+  }
 });

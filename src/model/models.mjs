@@ -30,10 +30,12 @@ export const reviewSchema = object({
     enum: ['pass', 'changes_requested', 'needs_human'],
   },
   summary: string,
+  verdict: { type: 'string', enum: ['approve', 'minor', 'major', 'hold'] },
   findings: {
     type: 'array',
     items: object({
       path: string,
+      level: { type: 'string', enum: ['blocker', 'operational', 'improvement', 'suggestion'] },
       line: integer,
       defect: string,
       impact: string,
@@ -172,12 +174,16 @@ function claudeAssistantContent(blocks) {
 
 export function validateReview(value) {
   validate(value, reviewSchema, 'review');
+  const blocking = value.findings.some((f) => f.level === 'blocker');
+  const operational = value.findings.some((f) => f.level === 'operational');
   if (
     !value.summary.trim() ||
     value.summary.length > 900 ||
     value.findings.length > 6 ||
-    (value.status === 'pass' && value.findings.length) ||
-    (value.status === 'changes_requested' && !value.findings.length)
+    (value.status === 'pass' && (value.verdict !== 'approve' || blocking || operational)) ||
+    (value.status === 'changes_requested' &&
+      (!['minor', 'major'].includes(value.verdict) || !blocking || operational)) ||
+    (value.status === 'needs_human' && value.verdict !== 'hold')
   ) {
     throw new Error('리뷰 상태와 지적 사항이 일치하지 않거나 결과가 너무 깁니다.');
   }
@@ -641,8 +647,10 @@ export function createModels({
             originalFindings.some(
               (finding) =>
                 !result.findings?.some(
-                  ({ path, defect }) =>
-                    path === finding.path && defect.trim() === finding.defect.trim(),
+                  ({ path, defect, level }) =>
+                    (!finding.level || level === finding.level) &&
+                    path === finding.path &&
+                    defect.trim() === finding.defect.trim(),
                 ),
             )
           )
@@ -666,7 +674,15 @@ export function createModels({
               typeof finding.defect === 'string' &&
               finding.defect.trim(),
           );
-          if (findings.length && !requiredStatus) requiredStatus = 'changes_requested';
+          // A formatting retry must never turn a blocking or unclassified finding into a pass.
+          if (findings.some((f) => f?.level === 'operational') || value?.verdict === 'hold')
+            requiredStatus = 'needs_human';
+          else if (
+            !requiredStatus &&
+            (findings.some((f) => !['improvement', 'suggestion'].includes(f?.level)) ||
+              ['minor', 'major'].includes(value?.verdict))
+          )
+            requiredStatus = 'changes_requested';
           const correction = requiredStatus ? ` 상태는 ${requiredStatus}로 유지하세요.` : '';
           nextMessage = `출력 형식만 수정하거나 기존 작업을 막는 이유를 설명하세요. ${error.message}${correction} 기존 리뷰 지적은 모두 유지하세요.`;
           remember();

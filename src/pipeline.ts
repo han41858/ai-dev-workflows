@@ -4,6 +4,7 @@ import { developmentLabel, has, type Json } from './github/client.ts';
 import { Development, type Hooks } from './development.ts';
 import { planFor, start, type Runtime, type Session } from './session.ts';
 
+import { publishReview } from './review-report.ts';
 import { previewReady } from './preview.ts';
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function finish(ctx: Session, pr: Json, pause: Hooks['pause'] = wait) {
@@ -22,12 +23,12 @@ async function finish(ctx: Session, pr: Json, pause: Hooks['pause'] = wait) {
   let issue = await repo.call(path);
   if (!s.mergedSha) {
     requireThat(s.pullNumber, 'merge_ci', '머지된 HEAD의 필수 검사를 확인하세요.');
-    let ci = await repo.ci(ctx.config, s.head, s.pullNumber);
+    let ci = await ctx.checkCi(s.head, s.pullNumber);
     // Right after a merge GitHub can drop a run's PR links before the merged-HEAD
     // evidence is readable. Only that undetermined result is worth a short, bounded wait.
     for (let retry = 0; retry < 3 && ci === 'unknown'; retry++) {
       await pause(5000);
-      ci = await repo.ci(ctx.config, s.head, s.pullNumber);
+      ci = await ctx.checkCi(s.head, s.pullNumber);
     }
     requireThat(ci === 'pass', 'merge_ci', '머지된 HEAD의 필수 검사를 확인하세요.');
   }
@@ -67,7 +68,7 @@ async function complete(ctx: Session, hooks: Hooks) {
   const auto = !has(issue, 'ai:manual-merge');
   const latest = await repo.head(c.base);
   requireThat(latest, 'missing_base', '대상 브랜치를 확인하세요.');
-  const ci = await repo.ci(c, s.head, s.pullNumber);
+  const ci = await ctx.checkCi(s.head, s.pullNumber);
   const decision = decide(s, {
     currentHead: pr.head.sha,
     latestBase: latest,
@@ -123,7 +124,7 @@ async function complete(ctx: Session, hooks: Hooks) {
     current.state === 'open' &&
     !current.draft &&
     current.base.sha === s.base &&
-    (await repo.ci(c, s.head, s.pullNumber)) === 'pass' &&
+    (await ctx.checkCi(s.head, s.pullNumber)) === 'pass' &&
     (await merger.access(c.base, true)) === s.base;
   const live = await ctx.guard();
   if (approved) {
@@ -308,6 +309,7 @@ export async function run(
     if (!halt) throw error;
   } finally {
     ctx.summary();
+    await publishReview(ctx);
   }
   return ctx.s;
 }
