@@ -136,18 +136,22 @@ export function install(root: string, pin: string, updates = false) {
       authenticated && (normalized === authenticated || previous === 'private-ghcr')
         ? authenticated
         : standard;
-    const next = source.replaceAll('ENGINE_SHA', pin);
+    // Pin only engine references. A CI name may itself contain the placeholder text.
+    const next = source.replaceAll(
+      'han41858/ai-dev-workflows@ENGINE_SHA',
+      () => 'han41858/ai-dev-workflows@' + pin,
+    );
     if (original === next) continue;
     // Only the generated single CI name may differ after the required CI workflow is renamed.
     // A list the project extended is its own change and is kept as a conflict.
-    const withoutCiName = (text: string) =>
-      text.replace(/^ {4}workflows: \['(?:[^']|'')*'\]$/m, () => '    workflows: []');
+    const generatedCiName = /^ {4}workflows: \['(?:[^']|'')*'\]$/m;
+    const sameExceptCiName = (text: string) =>
+      generatedCiName.test(text) &&
+      text.replace(generatedCiName, '') === source.replace(generatedCiName, '');
     requireThat(
       original === undefined ||
         normalized === source ||
-        (name === 'ai-reconcile.yml' &&
-          !!normalized &&
-          withoutCiName(normalized) === withoutCiName(source)) ||
+        (name === 'ai-reconcile.yml' && !!normalized && sameExceptCiName(normalized)) ||
         previous === 'standard' ||
         (previous === 'private-ghcr' && !!authenticated),
       'conflict',

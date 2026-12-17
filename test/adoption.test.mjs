@@ -90,7 +90,7 @@ test('대조 호출부는 필수 CI 완료에서도 시작하고 CI 표시 이�
   assert.equal(install(root, fixed), 1);
   assert.deepEqual(parse(readFileSync(p, 'utf8')).on.workflow_run.workflows, ["It's CI"]);
   // Replacement patterns and quotes in the name must reach the caller unchanged.
-  for (const name of ['CI $&', "$' CI $`", 'CI $1 $$', "A', 'B"]) {
+  for (const name of ['CI $&', "$' CI $`", 'CI $1 $$', "A', 'B", 'CI ENGINE_SHA']) {
     writeFileSync(
       ci,
       raw.replace('name: 예제 검사', () => 'name: ' + JSON.stringify(name)),
@@ -106,10 +106,13 @@ test('대조 호출부는 필수 CI 완료에서도 시작하고 CI 표시 이�
     "workflows: ['예제 검사']",
     "workflows: ['예제 검사', 'Extra']",
   );
-  writeFileSync(p, extended);
-  assert.throws(() => check(root), { code: 'caller' });
-  assert.throws(() => install(root, fixed), { code: 'conflict' });
-  assert.equal(readFileSync(p, 'utf8'), extended);
+  const emptied = extended.replace("workflows: ['예제 검사', 'Extra']", 'workflows: []');
+  for (const changed of [extended, emptied]) {
+    writeFileSync(p, changed);
+    assert.throws(() => check(root), { code: 'caller' });
+    assert.throws(() => install(root, fixed), { code: 'conflict' });
+    assert.equal(readFileSync(p, 'utf8'), changed);
+  }
   writeFileSync(ci, raw.replace('name: 예제 검사\n', ''));
   assert.throws(() => check(root), { code: 'ci_workflow_name' });
 });
