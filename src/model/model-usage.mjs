@@ -25,29 +25,33 @@ function sum(...values) {
 }
 
 export function normalizeUsage(agent, usage = {}) {
-  const openai = agent === 'codex';
+  const openai = agent === 'codex' || agent === 'openai';
+  const responses = openai || agent === 'xai';
   const input = count(usage.input_tokens);
   const read = count(
-    openai ? usage.input_tokens_details?.cached_tokens : usage.cache_read_input_tokens,
+    responses ? usage.input_tokens_details?.cached_tokens : usage.cache_read_input_tokens,
   );
   const write = count(
-    openai ? usage.input_tokens_details?.cache_write_tokens : usage.cache_creation_input_tokens,
+    responses ? usage.input_tokens_details?.cache_write_tokens : usage.cache_creation_input_tokens,
   );
-  const totalInput = openai ? input : sum(input, read, write);
+  const totalInput = responses ? input : sum(input, read, write);
   const output = count(usage.output_tokens);
   const derivedTotal = sum(totalInput, output);
   let total = derivedTotal;
   if (openai) total = count(usage.total_tokens) ?? derivedTotal;
+  if (agent === 'xai') total = count(usage.total_tokens);
   return {
     input: totalInput,
-    general: openai ? undefined : input,
+    general: responses ? undefined : input,
     read,
     write,
     output,
     reasoning: count(usage.output_tokens_details?.reasoning_tokens),
     total,
     cacheMismatch:
-      openai && sum(read, write) !== undefined && input !== undefined && read + write > input,
+      agent === 'xai'
+        ? read > input
+        : openai && sum(read, write) !== undefined && input !== undefined && read + write > input,
   };
 }
 
@@ -167,10 +171,16 @@ export function createModelUsageTracker({ log = console.log } = {}) {
       if (!rows.length) return heading + '모델 호출 없음.\n';
       const groups = new Map();
       for (const row of rows) {
-        const provider = row.agent === 'codex' ? 'OpenAI' : 'Anthropic';
+        const provider =
+          row.agent === 'xai'
+            ? 'xAI'
+            : row.agent === 'codex' || row.agent === 'openai'
+              ? 'OpenAI'
+              : 'Anthropic';
         const model = row.responseModel ?? row.requestedModel;
         const source = row.responseModel ? '응답' : '요청';
-        const role = row.mode === 'review' ? '리뷰' : '개발';
+        const role =
+          row.mode === 'structured' ? '구조화 요청' : row.mode === 'review' ? '리뷰' : '개발';
         const label = `${provider} · ${role} · ${model} (${source})`;
         if (!groups.has(label)) groups.set(label, []);
         groups.get(label).push(row);
@@ -184,6 +194,9 @@ export function createModelUsageTracker({ log = console.log } = {}) {
         '| 공급자 · 역할 · 모델 | 요청 시도 | 사용량 확인 | 사용량 미확인 | 잠정 시도 | 전체 입력 | 일반 입력 | 캐시 읽기 | 캐시 쓰기 | 출력 | 추론 | 총 토큰 | 관측 적중률 | 캐시 불일치 |',
         '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
         ...groupRows,
+        ...(rows.some((row) => row.agent === 'xai')
+          ? ['', 'xAI 출력과 추론은 별도 열로 표시하며 총량은 공급자 보고값만 사용합니다.']
+          : []),
         '| ' + summaryRow('**전체**', rows) + ' |',
         '',
         '합계와 관측 적중률은 사용량이 확인된 시도만 대상으로 합니다. 사용량 미확인 시도는 별도 건수로 표시하며 실제 총 사용량·적중률은 다를 수 있습니다. 강제 종료 시 기록이 누락될 수 있습니다.',

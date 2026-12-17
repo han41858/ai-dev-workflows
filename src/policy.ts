@@ -1,16 +1,8 @@
 import { createHash } from 'node:crypto';
 import { isAbsolute, matchesGlob } from 'node:path';
 
-export class Halt extends Error {
-  code: string;
-  // Numbers a limit halt may attach for the run log. Never text.
-  limit?: number;
-  size?: number;
-  constructor(code: string, message: string) {
-    super(message);
-    this.code = code;
-  }
-}
+import { Halt } from './halt.mjs';
+export { Halt };
 export function requireThat(ok: unknown, code: string, message: string): asserts ok {
   if (!ok) throw new Halt(code, message);
 }
