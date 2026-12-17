@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { allowed, parsePolicy } from '../src/policy.ts';
 import { planFor } from '../src/session.ts';
+import { references } from '../src/dependencies.ts';
 import { GitHub } from '../src/github/client.ts';
 import { Journal } from '../src/github/journal.ts';
 import { project, readConfig } from './fixtures.mjs';
@@ -118,6 +119,45 @@ test('본문 해석과 GitHub 완료 인정은 선택 사항이며 잘못된 선
     await assert.rejects(f.run(), { code: 'dependency_reference' });
   }
   assert.equal((await fixture().run({ ...raw, dependencies: { body: true } })).ready, false);
+});
+test('목록·인용·강조가 붙은 선행 선언도 같은 선언으로 해석하고 조용히 무시하지 않는다', () => {
+  const parse = (body) => {
+    const found = references({ number: 99, body });
+    return { issues: [...found.issues], pulls: [...found.pulls] };
+  };
+  for (const body of [
+    '선행 이슈: #12',
+    '- 선행 이슈: #12',
+    '* 선행 이슈: #12',
+    '1. 선행 이슈: #12',
+    '- [ ] 선행 이슈: #12',
+    '> - 선행 이슈: #12',
+    '**선행 이슈**: #12',
+    '**선행 이슈: #12**',
+    '- **선행 이슈:** #12',
+    '`선행 이슈: #12`',
+    '  - 선행 이슈: #12\r',
+    '## 선행 이슈\n\n- 선행 이슈: #12',
+  ])
+    assert.deepEqual(parse(body), { issues: [12], pulls: [] }, body);
+  assert.deepEqual(parse('+ 선행 PR: #15\n- 선행 이슈: #12'), { issues: [12], pulls: [15] });
+  for (const body of [
+    '- 선행 이슈 #12',
+    '- 선행 이슈: #12, #13',
+    '**선행 이슈**: 없음',
+    '## 선행 이슈\n#12',
+    '## 선행 PR\n없음',
+    '- 선행 이슈: #99',
+  ])
+    assert.throws(() => parse(body), { code: 'dependency_reference' }, body);
+  for (const body of [
+    '선행 이슈가 끝나면 시작합니다',
+    '- 이 작업은 선행 이슈: #12 뒤에 합니다',
+    '<!-- 선행 이슈: #12 -->',
+    '- 선행 작업: #12',
+    '#12',
+  ])
+    assert.deepEqual(parse(body), { issues: [], pulls: [] }, body);
 });
 test('수동 PR과 이슈의 종료 PR 모두 실제 머지·기본 브랜치 포함·대상 저장소를 검사한다', async () => {
   for (const body of ['선행 PR: #6', '선행 이슈: #5']) {
