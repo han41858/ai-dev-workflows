@@ -1,11 +1,12 @@
-import { GithubUnavailable, reportError } from './diagnostic.ts';
+import { GithubUnavailable, reportError, reportHalt } from './diagnostic.ts';
 import { charge, decide, Halt, isSha, proof, requireThat, type State } from './policy.ts';
 import { developmentLabel, has, type Json } from './github/client.ts';
 import { Development, type Hooks } from './development.ts';
 import { planFor, start, type Runtime, type Session } from './session.ts';
 
 import { previewReady } from './preview.ts';
-async function finish(ctx: Session, pr: Json) {
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+async function finish(ctx: Session, pr: Json, pause: Hooks['pause'] = wait) {
   const { s, repo } = ctx;
   requireThat(
     pr.merged === true &&
@@ -19,12 +20,17 @@ async function finish(ctx: Session, pr: Json) {
   );
   const path = '/issues/' + s.issue;
   let issue = await repo.call(path);
-  if (!s.mergedSha)
-    requireThat(
-      s.pullNumber && (await repo.ci(ctx.config, s.head, s.pullNumber)) === 'pass',
-      'merge_ci',
-      '머지된 HEAD의 필수 검사를 확인하세요.',
-    );
+  if (!s.mergedSha) {
+    requireThat(s.pullNumber, 'merge_ci', '머지된 HEAD의 필수 검사를 확인하세요.');
+    let ci = await repo.ci(ctx.config, s.head, s.pullNumber);
+    // Right after a merge GitHub can drop a run's PR links before the merged-HEAD
+    // evidence is readable. Only that undetermined result is worth a short, bounded wait.
+    for (let retry = 0; retry < 3 && ci === 'unknown'; retry++) {
+      await pause(5000);
+      ci = await repo.ci(ctx.config, s.head, s.pullNumber);
+    }
+    requireThat(ci === 'pass', 'merge_ci', '머지된 HEAD의 필수 검사를 확인하세요.');
+  }
   s.mergedSha = pr.merge_commit_sha;
   await ctx.save('merged', 'completion');
   if (issue.state === 'open') {
@@ -55,7 +61,7 @@ async function complete(ctx: Session, hooks: Hooks) {
   const { s, repo, config: c } = ctx;
   requireThat(s.head && s.base && s.pullNumber, 'missing_pr', '연결 PR을 확인하세요.');
   const pr = await ctx.pull();
-  if (pr.merged) return finish(ctx, pr);
+  if (pr.merged) return finish(ctx, pr, hooks.pause);
   requireThat(pr.state === 'open' && !pr.draft, 'draft', '열린 검토 준비 PR만 처리합니다.');
   const issue = await ctx.guard();
   const auto = !has(issue, 'ai:manual-merge');
@@ -141,7 +147,7 @@ async function complete(ctx: Session, hooks: Hooks) {
   const merged = await ctx.pull();
   requireThat(merged.merged, 'uncertain_merge', '머지 요청 결과를 대조하세요.');
   delete s.pending;
-  await finish(ctx, merged);
+  await finish(ctx, merged, hooks.pause);
 }
 async function advance(ctx: Session, stage: 'develop' | 'complete', hooks: Hooks) {
   const { s, config: c, rt } = ctx;
@@ -153,7 +159,7 @@ async function advance(ctx: Session, stage: 'develop' | 'complete', hooks: Hooks
   await ctx.reconcile(rt.resume);
   if (s.pullNumber) {
     const pr = await ctx.pull();
-    if (pr.merged) return finish(ctx, pr);
+    if (pr.merged) return finish(ctx, pr, hooks.pause);
     requireThat(pr.state === 'open', 'pr_closed', '미머지 상태로 닫힌 PR입니다.');
   }
   if (s.status === 'merged') throw new Halt('merge_changed', '머지 기록과 현재 상태가 다릅니다.');
@@ -283,6 +289,16 @@ export async function run(
         : halt
           ? 'needs_human'
           : 'failed';
+    if (halt)
+      reportHalt({
+        stage,
+        phase: ctx.s.phase,
+        issue: ctx.s.issue,
+        status: state,
+        code,
+        limit: error.limit,
+        size: error.size,
+      });
     ctx.s.status = state;
     ctx.s.reasonCode = code;
     // Only engine-owned messages, never raw provider, command or GitHub output.
