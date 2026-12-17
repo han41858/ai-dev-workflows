@@ -13,7 +13,7 @@
 
 ## 호출부 갱신
 
-필수 CI 완료 대조([#26](https://github.com/han41858/ai-dev-workflows/pull/26))를 처음 도입할 때는 **SHA 교체만으로는 부족합니다.** `ai-reconcile.yml`의 `workflow_run.workflows`가 실제 CI의 최상위 `name`과 일치해야 합니다. 표시 이름만 변경해도 다시 설치합니다.
+필수 CI 완료 대조([#26](https://github.com/han41858/ai-dev-workflows/pull/26))를 처음 도입할 때는 **SHA 교체만으로는 부족합니다.** 필수 CI 워크플로에 최상위 `name`을 지정하고 `ai-reconcile.yml`의 `workflow_run.workflows`와 일치시킵니다. 표시 이름만 변경해도 다시 설치합니다. 설치나 검사에 실패하면 [오류 코드별 조치](troubleshooting.md#설치와-호환성-검사)를 확인하세요.
 
 1. 현재 설정과 호출부를 보관하고 실행 중인 작업을 확인합니다. 설정 해시가 바뀌면 기존 작업을 먼저 마치거나 인계합니다.
 2. 대상 엔진 커밋에서 [설치 명령](adoption.md#설정과-설치)을 실행합니다. 지원하는 이전 표준·비공개 GHCR 양식은 설치기가 인식합니다. `conflict`가 나면 별도 변경을 보존하고 템플릿과 직접 대조합니다.
