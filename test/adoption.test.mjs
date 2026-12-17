@@ -89,6 +89,27 @@ test('대조 호출부는 필수 CI 완료에서도 시작하고 CI 표시 이�
   assert.throws(() => check(root), { code: 'caller' });
   assert.equal(install(root, fixed), 1);
   assert.deepEqual(parse(readFileSync(p, 'utf8')).on.workflow_run.workflows, ["It's CI"]);
+  // Replacement patterns and quotes in the name must reach the caller unchanged.
+  for (const name of ['CI $&', "$' CI $`", 'CI $1 $$', "A', 'B"]) {
+    writeFileSync(
+      ci,
+      raw.replace('name: 예제 검사', () => 'name: ' + JSON.stringify(name)),
+    );
+    assert.equal(install(root, fixed), 1);
+    assert.deepEqual(parse(readFileSync(p, 'utf8')).on.workflow_run.workflows, [name]);
+    assert.equal(check(root).pin, fixed);
+  }
+  // A list the project extended is not the generated form, so it is kept and reported.
+  writeFileSync(ci, raw);
+  assert.equal(install(root, fixed), 1);
+  const extended = readFileSync(p, 'utf8').replace(
+    "workflows: ['예제 검사']",
+    "workflows: ['예제 검사', 'Extra']",
+  );
+  writeFileSync(p, extended);
+  assert.throws(() => check(root), { code: 'caller' });
+  assert.throws(() => install(root, fixed), { code: 'conflict' });
+  assert.equal(readFileSync(p, 'utf8'), extended);
   writeFileSync(ci, raw.replace('name: 예제 검사\n', ''));
   assert.throws(() => check(root), { code: 'ci_workflow_name' });
 });

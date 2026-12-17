@@ -18,9 +18,10 @@ const template = (name: string) =>
   readFileSync(join(import.meta.dirname, '../templates', name), 'utf8');
 function callerTemplates(name: string, image: string, ciName: string) {
   // workflow_run matches the CI workflow by its display name, so the caller must carry it.
+  // A replacer function keeps `$&` and similar patterns in the name literal.
   const source = template(name).replace(
     'CI_WORKFLOW_NAME',
-    "'" + ciName.replaceAll("'", "''") + "'",
+    () => "'" + ciName.replaceAll("'", "''") + "'",
   );
   if (name !== 'ai-development.yml' || !image.startsWith('ghcr.io/')) return [source];
   const authenticated = source
@@ -137,8 +138,10 @@ export function install(root: string, pin: string, updates = false) {
         : standard;
     const next = source.replaceAll('ENGINE_SHA', pin);
     if (original === next) continue;
-    // Only the CI display name may differ after the required CI workflow is renamed.
-    const withoutCiName = (text: string) => text.replace(/^    workflows: \[.*\]$/m, '');
+    // Only the generated single CI name may differ after the required CI workflow is renamed.
+    // A list the project extended is its own change and is kept as a conflict.
+    const withoutCiName = (text: string) =>
+      text.replace(/^ {4}workflows: \['(?:[^']|'')*'\]$/m, () => '    workflows: []');
     requireThat(
       original === undefined ||
         normalized === source ||
