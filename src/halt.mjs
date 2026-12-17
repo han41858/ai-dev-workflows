@@ -1,9 +1,10 @@
 export class Halt extends Error {
-  code: string;
+  code;
   // Numbers a limit halt may attach for the run log. Never text.
-  limit?: number;
-  size?: number;
-  constructor(code: string, message: string) {
+  limit;
+  size;
+
+  constructor(code, message) {
     super(message);
     this.code = code;
   }

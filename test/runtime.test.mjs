@@ -1,3 +1,8 @@
+import { cpSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { Halt } from '../src/policy.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runStructured, estimateCost } from '../src/model/runtime.mjs';
@@ -197,4 +202,36 @@ test('불명확한 캐시 쓰기와 xAI 총량 누락은 비용 미확인으로 
   );
   assert.equal(normalizeUsage('xai', { ...usage, total_tokens: undefined }).total, undefined);
   assert.equal(estimateCost('xai', { ...usage, total_tokens: undefined }, rates), undefined);
+});
+
+test('체크아웃과 node_modules 경로에서 공통 실행기를 불러온다', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'model-runtime-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const src = join(root, 'node_modules', 'ai-dev-workflows', 'src');
+  cpSync(new URL('../src/', import.meta.url), src, { recursive: true });
+  const installed = await import(pathToFileURL(join(src, 'model', 'runtime.mjs')).href);
+  const request = async () => Response.json(answer);
+  for (const run of [runStructured, installed.runStructured]) {
+    assert.deepEqual((await run({ ...options, request })).value, { ok: true });
+  }
+});
+
+test('공급자 오류는 기존 Halt 타입과 공식 표시명을 사용한다', async () => {
+  for (const [provider, name] of Object.entries({
+    openai: 'OpenAI',
+    anthropic: 'Anthropic',
+    xai: 'xAI',
+  })) {
+    await assert.rejects(
+      runStructured({
+        ...options,
+        provider,
+        request: async () => Response.json({}, { status: 401 }),
+      }),
+      (err) =>
+        err instanceof Halt &&
+        err.code === 'provider_401' &&
+        err.message.startsWith(name + ' API HTTP 401'),
+    );
+  }
 });

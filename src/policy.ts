@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isAbsolute, matchesGlob } from 'node:path';
 
-import { Halt } from './halt.ts';
+import { Halt } from './halt.mjs';
 export { Halt };
 export function requireThat(ok: unknown, code: string, message: string): asserts ok {
   if (!ok) throw new Halt(code, message);

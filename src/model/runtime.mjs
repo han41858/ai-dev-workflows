@@ -1,4 +1,4 @@
-import { Halt } from '../halt.ts';
+import { Halt } from '../halt.mjs';
 import { modelUsageFields, normalizeUsage } from './model-usage.mjs';
 import { callProvider } from './transport.mjs';
 
@@ -8,7 +8,11 @@ const defaults = {
   requestTimeout: 120000,
   idleTimeout: 30000,
 };
-const providers = ['openai', 'anthropic', 'xai'];
+const providerNames = new Map([
+  ['openai', 'OpenAI'],
+  ['anthropic', 'Anthropic'],
+  ['xai', 'xAI'],
+]);
 
 function extract(provider, data) {
   if (provider === 'anthropic') {
@@ -54,7 +58,7 @@ export async function runStructured({
 }) {
   const limits = { ...defaults, ...overrides };
   if (
-    !providers.includes(provider) ||
+    !providerNames.has(provider) ||
     ![key, model, instructions, input].every((s) => typeof s === 'string' && s.trim()) ||
     !/^[a-zA-Z0-9_.:/-]{1,150}$/.test(model) ||
     schema?.type !== 'object' ||
@@ -83,7 +87,7 @@ export async function runStructured({
   const data = await callProvider({
     provider,
     agent: provider,
-    name: provider,
+    name: providerNames.get(provider),
     key,
     body,
     mode: 'structured',
@@ -113,7 +117,7 @@ export async function runStructured({
 
 // USD per million tokens. Missing or inconsistent observations are not free calls.
 export function estimateCost(provider, usage, rates) {
-  if (!providers.includes(provider) || !usage || !rates) return;
+  if (!providerNames.has(provider) || !usage || !rates) return;
   const { input, read, write, output, reasoning, total, cacheMismatch } = normalizeUsage(
     provider,
     usage,

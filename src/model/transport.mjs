@@ -1,6 +1,6 @@
 import { modelUsageFields } from './model-usage.mjs';
 import { setTimeout as wait } from 'node:timers/promises';
-import { Halt } from '../halt.ts';
+import { Halt } from '../halt.mjs';
 // Provider text can contain request data. Store only fixed diagnostic labels.
 function providerReason(error) {
   const message = typeof error?.message === 'string' ? error.message : '';
