@@ -36,6 +36,7 @@ export function safeText(value: string) {
 }
 
 export interface Hooks {
+  pause?: (ms: number) => Promise<unknown>;
   request?: typeof fetch;
   runner?: Runner;
   snapshot?: () => Snapshot;

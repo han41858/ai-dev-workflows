@@ -50,6 +50,34 @@ test('대기 중에는 기준을 유지하고 머지 차례에만 새 HEAD를 �
   assert.equal(fresh.reviewed, fresh.validated);
   assert.equal((await run(rt, 'complete', hooks)).status, 'completed');
 });
+for (const [after, expected, pauses] of [
+  [['unknown', 'unknown', 'pass'], 'completed', 2],
+  [['unknown', 'unknown', 'unknown', 'unknown'], 'merge_ci', 3],
+  [['failed'], 'merge_ci', 0],
+  [['waiting'], 'merge_ci', 0],
+]) {
+  test(
+    '머지 직후 CI 판정 ' + after.join('→') + ' · 확인 불가만 제한적으로 다시 조회',
+    async (t) => {
+      const { local: l, rt, hooks } = project(t, 'automatic');
+      assert.equal((await run(rt, 'develop', hooks)).status, 'waiting_merge');
+      const waits = [];
+      const queue = [...after];
+      rt.repo.ci = async () => (l.mergeCount ? (queue.shift() ?? after.at(-1)) : 'pass');
+      const done = await run(rt, 'complete', { ...hooks, pause: async (ms) => waits.push(ms) });
+      assert.equal(l.mergeCount, 1);
+      assert.deepEqual(waits, Array(pauses).fill(5000));
+      if (expected === 'completed') {
+        assert.equal(done.status, 'completed');
+        assert.equal(l.closeCount, 1);
+      } else {
+        assert.equal(done.status, 'needs_human');
+        assert.equal(done.reasonCode, 'merge_ci');
+        assert.equal(l.closeCount, 0);
+      }
+    },
+  );
+}
 test('사람 확인 상태에서 늦은 CI 성공이 작업을 재개하지 않는다', async (t) => {
   const { local: l, rt, hooks } = project(t, 'automatic');
   l.failAfter = 'comment';
