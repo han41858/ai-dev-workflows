@@ -1,3 +1,4 @@
+import type { ReasonDetailCode } from './model/hold.ts';
 import { createHash } from 'node:crypto';
 import { isAbsolute, matchesGlob } from 'node:path';
 
@@ -362,6 +363,7 @@ export interface State {
   status: Status;
   phase: string;
   reasonCode?: string;
+  reasonDetailCode?: ReasonDetailCode;
   reason?: string;
   developer: Agent;
   model?: string;
@@ -377,7 +379,14 @@ export interface State {
   counts: Record<string, number>;
   lastFinding?: string;
   // Display only. Never evidence for approval, resumption, or merge.
-  reviewReport?: { proof: string; pr: number; body: string; brief: string; history: string[] };
+  reviewReport?: {
+    structuredHolds?: true;
+    proof: string;
+    pr: number;
+    body: string;
+    brief: string;
+    history: string[];
+  };
   plan?: string;
   queueAt?: string;
   preview?: {

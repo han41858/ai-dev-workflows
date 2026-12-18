@@ -88,6 +88,10 @@ test('운영 차단은 사람 확인으로 멈추고 승인과 자동 수정을 
   assert.equal(s.reviewed, undefined);
   assert.equal(local.modelCalls, 2);
   assert.match(local.reports[0].body, /⚪ 판단 보류.*🟠 운영 차단/s);
+  assert.doesNotMatch(
+    JSON.stringify([local.reports, s.reviewReport]),
+    /부호 오류|독립 검토|경계값/,
+  );
 });
 
 test('댓글 쓰기가 실패해도 독립 리뷰와 필수 CI를 별도로 판정한다', async (t) => {
@@ -134,6 +138,8 @@ test('리뷰 상한을 먼저 안내하고 일곱 번째 차단 지적을 버리
   const s = await run(rt, 'develop', hooks);
   assert.match(prompt, /최대 6건/);
   assert.match(prompt, /차단 지적을 우선/);
+  assert.equal(s.reasonDetailCode, undefined);
+  assert.match(s.reason, /6건/);
   assert.equal(s.reasonCode, 'review_blocked');
   assert.equal(s.status, 'needs_human');
   assert.equal(s.reviewed, undefined);

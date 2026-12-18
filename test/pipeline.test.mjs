@@ -2,7 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { validateDevelopment, validateReview } from '../src/model/models.mjs';
 import { run } from '../src/pipeline.ts';
-import { decode } from '../src/github/journal.ts';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { decode, encode } from '../src/github/journal.ts';
 import { project } from './fixtures.mjs';
 
 for (const name of ['manual', 'automatic']) {
@@ -140,8 +142,24 @@ test('소진된 실행의 독립 리뷰는 서명된 동일 후보에만 한 번
   const blocked = await run(rt, 'develop', hooks);
   assert.equal(blocked.reasonCode, 'review_blocked');
   assert.equal(blocked.phase, 'review');
-  assert.equal(blocked.reason, '리뷰어가 사람 확인을 요청했습니다. 확인 요청');
+  assert.equal(blocked.reason, '리뷰어가 사람 확인을 요청했습니다.');
+  assert.equal(blocked.reasonDetailCode, 'human_decision');
   assert.equal(decode(local.comment.body, rt.config.repository, 7, rt.key).reason, blocked.reason);
+  // Previously signed checkpoints have no detail and may carry the old summary.
+  local.comment.body = encode(
+    {
+      ...blocked,
+      reasonDetailCode: undefined,
+      reason: blocked.reason + ' OLD_PRIVATE',
+      reviewReport: {
+        ...blocked.reviewReport,
+        structuredHolds: undefined,
+        body: blocked.reviewReport.body + ' OLD_PRIVATE',
+        brief: blocked.reviewReport.brief + ' OLD_PRIVATE',
+      },
+    },
+    rt.key,
+  );
   const retry = { ...rt, runId: 124, resume: true, reviewHead: blocked.head };
   await assert.rejects(run({ ...retry, resume: false }, 'develop', hooks), {
     code: 'manual_input',
@@ -160,6 +178,11 @@ test('소진된 실행의 독립 리뷰는 서명된 동일 후보에만 한 번
   const s = await run(retry, 'develop', hooks);
   assert.equal(s.reviewed, blocked.validated);
   assert.equal(s.reason, undefined);
+  assert.equal(s.reasonDetailCode, undefined);
+  assert.doesNotMatch(
+    JSON.stringify([decode(local.comment.body, rt.config.repository, 7, rt.key), local.reports]),
+    /OLD_PRIVATE/,
+  );
   assert.equal(s.counts.development_runs, 1);
   assert.equal(s.counts.manual_review, 1);
   assert.equal(s.counts.requests, 3);
@@ -317,32 +340,62 @@ test('추가 수정 도중 CI가 다시 실행되면 수정한 트리를 게시�
   assert.equal(rejected.counts.manual_ci, 1);
 });
 
-test('개발 중단 요약은 상태와 외부 관측에만 정제해서 남기고 진단 로그에 넣지 않는다', async (t) => {
-  const { local, rt, hooks } = project(t, 'automatic');
-  const log = t.mock.method(console, 'error', () => {});
-  local.respond = () => ({
-    status: 'needs_human',
-    title: '',
-    edits: [],
-    summary:
-      '보호 경로 변경 필요. 한도 확인 요청\n@owner #77 <details> https://example.invalid/test ' +
-      '가'.repeat(350),
+for (const [phase, code, detail, message] of [
+  [
+    'development',
+    'developer_blocked',
+    'edit_scope',
+    '허용된 편집 범위를 벗어나는 변경이 필요합니다.',
+  ],
+  ['review', 'review_blocked', 'insufficient_evidence', '검증 근거가 부족합니다.'],
+]) {
+  test(phase + ' · 보류 사유는 허용된 코드와 고정 문구만 공개한다', async (t) => {
+    const { local, rt, hooks } = project(t, 'automatic');
+    const log = t.mock.method(console, 'error', () => {});
+    const path = join(local.dir, '.git', 'hold-summary');
+    const old = process.env.GITHUB_STEP_SUMMARY;
+    process.env.GITHUB_STEP_SUMMARY = path;
+    t.after(() => {
+      if (old === undefined) delete process.env.GITHUB_STEP_SUMMARY;
+      else process.env.GITHUB_STEP_SUMMARY = old;
+    });
+    const hold = {
+      status: 'needs_human',
+      reasonDetailCode: detail,
+      summary: '비공개 계약서 내용 ZQ7945 https://private.invalid ghp_example',
+    };
+    local.respond = (dev, result) =>
+      dev
+        ? phase === 'development'
+          ? { ...hold, title: '', edits: [] }
+          : result
+        : { ...hold, verdict: 'hold', findings: [] };
+    const s = await run(rt, 'develop', hooks);
+    const raw = local.comment.body.match(/-ai-state:([A-Za-z0-9+/=]+) -->/)[1];
+    const data = JSON.parse(Buffer.from(raw, 'base64'));
+    for (const state of [
+      s,
+      data.common,
+      decode(local.comment.body, rt.config.repository, 7, rt.key),
+    ]) {
+      assert.equal(state.status, 'needs_human');
+      assert.equal(state.phase, phase);
+      assert.equal(state.reasonCode, code);
+      assert.equal(state.reasonDetailCode, detail);
+      assert.equal(state.reason, message);
+    }
+    const job = readFileSync(path, 'utf8');
+    assert.ok(job.includes(message) && local.comment.body.includes(message));
+    if (phase === 'review') assert.ok(local.reports[0].body.includes(message));
+    const logs = log.mock.calls.map((c) => c.arguments.join(' ')).join(' ');
+    assert.match(logs, new RegExp('automation_halt.*' + code));
+    assert.doesNotMatch(
+      JSON.stringify([data, local.comment.body, local.reports, job, logs]),
+      /비공개|ZQ7945|private.invalid|ghp_example/,
+    );
+    assert.equal(local.modelCalls, phase === 'development' ? 1 : 2);
   });
-  const s = await run(rt, 'develop', hooks);
-  assert.equal(s.status, 'needs_human');
-  assert.equal(s.reasonCode, 'developer_blocked');
-  assert.match(s.reason, /^개발자가 사람 확인을 요청했습니다\. 보호 경로 변경 필요.*…$/);
-  assert.equal(s.reason.length, 300);
-  assert.doesNotMatch(s.reason, /[\n@#<>]|example.invalid/);
-  assert.ok(local.comment.body.includes(s.reason));
-  const raw = local.comment.body.match(/-ai-state:([A-Za-z0-9+/=]+) -->/)[1];
-  assert.equal(JSON.parse(Buffer.from(raw, 'base64')).common.reason, s.reason);
-  assert.equal(decode(local.comment.body, rt.config.repository, 7, rt.key).reason, s.reason);
-  const messages = log.mock.calls.map((c) => c.arguments.join(' ')).join('\n');
-  assert.match(messages, /automation_halt.*developer_blocked/);
-  assert.doesNotMatch(messages, /보호 경로/);
-  assert.equal(local.modelCalls, 1);
-});
+}
 
 test('개발 최종 턴에도 작업 중이면 엔진이 생성한 호출 한도 사유가 남는다', async (t) => {
   const { local, rt, hooks } = project(t, 'manual');
@@ -350,6 +403,7 @@ test('개발 최종 턴에도 작업 중이면 엔진이 생성한 호출 한도
   local.respond = () => ({ status: 'in_progress', title: '', edits: [], summary: '작성 중' });
   const s = await run(rt, 'develop', hooks);
   assert.equal(s.reasonCode, 'budget_exhausted');
+  assert.equal(s.reasonDetailCode, undefined);
   assert.equal(s.status, 'needs_human');
   assert.equal(s.phase, 'development');
   assert.match(s.reason, /호출 한도 안에 수정안을 완성하지 못했습니다/);
@@ -357,15 +411,21 @@ test('개발 최종 턴에도 작업 중이면 엔진이 생성한 호출 한도
 });
 
 for (const stage of ['development', 'review']) {
-  test(stage + ' · 잘리는 위치 뒤의 인증정보도 검사해 고정 사유만 남긴다', async (t) => {
+  test(stage + ' · 알 수 없는 코드는 추가 호출 없이 기본 사유로 처리한다', async (t) => {
     const { local, rt, hooks } = project(t, 'automatic');
     const summary = '전달 금지'.repeat(80) + ' ｐass\u200bword＝demo';
     local.respond = (dev, result) =>
       dev
         ? stage === 'development'
-          ? { status: 'needs_human', title: '', edits: [], summary }
+          ? { status: 'needs_human', title: '', edits: [], summary, reasonDetailCode: '__proto__' }
           : result
-        : { status: 'needs_human', verdict: 'hold', findings: [], summary };
+        : {
+            status: 'needs_human',
+            verdict: 'hold',
+            findings: [],
+            summary,
+            reasonDetailCode: 'PRIVATE_CODE',
+          };
     const s = await run(rt, 'develop', hooks);
     assert.equal(
       s.reason,
@@ -373,11 +433,13 @@ for (const stage of ['development', 'review']) {
         ? '개발자가 사람 확인을 요청했습니다.'
         : '리뷰어가 사람 확인을 요청했습니다.',
     );
-    assert.doesNotMatch(JSON.stringify(s), /전달 금지|demo/);
+    assert.equal(s.reasonDetailCode, 'human_decision');
+    assert.equal(local.modelCalls, stage === 'development' ? 1 : 2);
+    assert.doesNotMatch(JSON.stringify(s), /전달 금지|demo|PRIVATE_CODE/);
   });
 }
 
-test('빈 요약은 기존 검증에서 거부하고 정제 후 빈 요약은 기본 사유만 남긴다', async (t) => {
+test('빈 요약은 기존 검증에서 거부하고 세부 코드가 없으면 기본 사유만 남긴다', async (t) => {
   const blocked = { status: 'needs_human', summary: '  ' };
   assert.throws(() => validateDevelopment({ ...blocked, title: '', edits: [] }, 1), /요약/);
   assert.throws(() => validateReview({ ...blocked, verdict: 'hold', findings: [] }), /리뷰 상태/);
@@ -448,3 +510,32 @@ for (const phase of ['revision', 'validation', 'review']) {
     assert.equal(local.modelCalls, 3);
   });
 }
+
+test('개발 응답 상한과 교정 요청에 설정된 편집 수와 실제 제출량을 안내한다', async (t) => {
+  const { local, rt, hooks } = project(t, 'automatic');
+  rt.config.limits.edits = 3;
+  const requests = [];
+  local.respond = (dev, result, body) => {
+    if (!dev) return result;
+    requests.push(body);
+    if (requests.length === 1)
+      return { ...result, summary: '가'.repeat(1201), edits: Array(4).fill(result.edits[0]) };
+    return result;
+  };
+  const s = await run(rt, 'develop', hooks);
+  assert.equal(s.status, 'waiting_merge');
+  assert.equal(requests.length, 2);
+  assert.match(requests[0], /요약.*최대 1200자.*edits.*최대 3개/);
+  assert.match(requests[1], /요약 1201자.*최대 1200자.*edits 4개.*최대 3개/);
+});
+
+test('개발 요약과 편집 상한은 경계값을 허용하고 초과 항목만 구분한다', () => {
+  const edit = { path: 'src/sum.mjs', before: 'a', after: 'b' };
+  const v = { status: 'in_progress', title: '', summary: '가'.repeat(1200), edits: [edit] };
+  assert.doesNotThrow(() => validateDevelopment(v, 1));
+  assert.throws(
+    () => validateDevelopment({ ...v, summary: v.summary + '나' }, 1),
+    /요약 1201자.*최대 1200자/,
+  );
+  assert.throws(() => validateDevelopment({ ...v, edits: [edit, edit] }, 1), /edits 2개.*최대 1개/);
+});

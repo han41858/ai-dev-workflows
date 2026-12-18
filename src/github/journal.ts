@@ -81,6 +81,7 @@ export function encode(s: State, key: string) {
     reviewer: other(s.developer),
     model: s.model,
     reasonCode: s.reasonCode,
+    reasonDetailCode: s.reasonDetailCode,
     reason: s.reason,
     resumable: ['failed', 'needs_human', 'ci_failed'].includes(s.status),
   };

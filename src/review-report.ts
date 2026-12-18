@@ -1,3 +1,4 @@
+import { holdMessage } from './model/hold.ts';
 import { appendFileSync } from 'node:fs';
 import { other, positive, proof, type Ci } from './policy.ts';
 import type { Session } from './session.ts';
@@ -30,7 +31,7 @@ const credentialPatterns = [
   /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/i,
 ];
 
-export function publicModelText(value: string) {
+function publicModelText(value: string) {
   const normalized = value.normalize('NFC').replace(/\p{Cf}/gu, '');
   const inspect = normalized.normalize('NFKC');
   if (credentialPatterns.some((pattern) => pattern.test(inspect))) return undefined;
@@ -55,18 +56,23 @@ export function recordReview(ctx: Session, result: Json) {
     result.findings.filter((f: Json) => f.level === level),
   );
   const title = verdicts[result.verdict];
-  const items = ordered.map((f) =>
-    [
-      '### ' + levels[f.level] + ' — ' + literal(f.defect),
-      '- ' + literal(f.path, 350, f.line),
-      '- 근거 · ' + literal(f.evidence),
-      '- 영향 · ' + literal(f.impact),
-      '- 수정 방향 · ' + literal(f.fix),
-    ].join('\n'),
-  );
+  const held = result.status === 'needs_human';
+  const summary = held ? holdMessage('review_blocked', result.reasonDetailCode) : result.summary;
+  const items = held
+    ? ordered.map((f) => '- ' + levels[f.level])
+    : ordered.map((f) =>
+        [
+          '### ' + levels[f.level] + ' — ' + literal(f.defect),
+          '- ' + literal(f.path, 350, f.line),
+          '- 근거 · ' + literal(f.evidence),
+          '- 영향 · ' + literal(f.impact),
+          '- 수정 방향 · ' + literal(f.fix),
+        ].join('\n'),
+      );
   const history =
     previous && previous.pr === s.pullNumber ? [...previous.history, previous.brief].slice(-3) : [];
   s.reviewReport = {
+    structuredHolds: true,
     proof: proof(s.base!, s.head!),
     pr: s.pullNumber!,
     history,
@@ -76,14 +82,16 @@ export function recordReview(ctx: Session, result: Json) {
       '` · ' +
       title +
       ' · ' +
-      (ordered
-        .filter((f) => f.level === 'blocker')
-        .map((f) => literal(f.defect, 70))
-        .join(', ') || literal(ordered[0]?.defect ?? result.summary, 90)) +
+      (held
+        ? summary
+        : ordered
+            .filter((f) => f.level === 'blocker')
+            .map((f) => literal(f.defect, 70))
+            .join(', ') || literal(ordered[0]?.defect ?? result.summary, 90)) +
       ' · 누적 보완 ' +
       (s.counts.repairs ?? 0) +
       '회',
-    body: ['## ' + title + ' · 독립 리뷰', literal(result.summary, 400), ...items].join('\n\n'),
+    body: ['## ' + title + ' · 독립 리뷰', literal(summary, 400), ...items].join('\n\n'),
   };
   ctx.reviewChanged = true;
 }

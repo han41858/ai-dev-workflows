@@ -1,3 +1,4 @@
+import { ModelHold } from './model/hold.ts';
 import { GithubUnavailable, reportError, reportHalt } from './diagnostic.ts';
 import { charge, decide, Halt, isSha, proof, requireThat, type State } from './policy.ts';
 import { developmentLabel, has, type Json } from './github/client.ts';
@@ -305,7 +306,8 @@ export async function run(
       });
     ctx.s.status = state;
     ctx.s.reasonCode = code;
-    // Model stop reasons include only sanitized summaries. Never persist raw errors.
+    if (error instanceof ModelHold) ctx.s.reasonDetailCode = error.reasonDetailCode;
+    else delete ctx.s.reasonDetailCode;
     ctx.s.reason =
       halt && !code.startsWith('check_') && code !== 'anchor' ? error.message : undefined;
     await ctx.save();
