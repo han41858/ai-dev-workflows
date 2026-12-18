@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { validateDevelopment, validateReview } from '../src/model/models.mjs';
 import { run } from '../src/pipeline.ts';
 import { decode } from '../src/github/journal.ts';
 import { project } from './fixtures.mjs';
@@ -138,6 +139,9 @@ test('소진된 실행의 독립 리뷰는 서명된 동일 후보에만 한 번
     dev ? result : { status: 'needs_human', verdict: 'hold', summary: '확인 요청', findings: [] };
   const blocked = await run(rt, 'develop', hooks);
   assert.equal(blocked.reasonCode, 'review_blocked');
+  assert.equal(blocked.phase, 'review');
+  assert.equal(blocked.reason, '리뷰어가 사람 확인을 요청했습니다. 확인 요청');
+  assert.equal(decode(local.comment.body, rt.config.repository, 7, rt.key).reason, blocked.reason);
   const retry = { ...rt, runId: 124, resume: true, reviewHead: blocked.head };
   await assert.rejects(run({ ...retry, resume: false }, 'develop', hooks), {
     code: 'manual_input',
@@ -155,6 +159,7 @@ test('소진된 실행의 독립 리뷰는 서명된 동일 후보에만 한 번
   local.respond = undefined;
   const s = await run(retry, 'develop', hooks);
   assert.equal(s.reviewed, blocked.validated);
+  assert.equal(s.reason, undefined);
   assert.equal(s.counts.development_runs, 1);
   assert.equal(s.counts.manual_review, 1);
   assert.equal(s.counts.requests, 3);
@@ -195,6 +200,7 @@ test('CI 실패 시도 대조, 개발 메모 격리, 수정 후 새 HEAD 검증�
   local.respond = (dev, result, body) => {
     assert.equal(body.includes(retry.note), dev);
     if (dev) {
+      assert.equal(decode(local.comment.body, rt.config.repository, 7, rt.key).phase, 'ci_repair');
       assert.match(body, /failedCI/);
       assert.match(body, /CI-job-0/);
       assert.match(body, /compile/);
@@ -310,3 +316,135 @@ test('추가 수정 도중 CI가 다시 실행되면 수정한 트리를 게시�
   assert.equal(local.git('rev-parse', 'ai/issue-7'), s.head);
   assert.equal(rejected.counts.manual_ci, 1);
 });
+
+test('개발 중단 요약은 상태와 외부 관측에만 정제해서 남기고 진단 로그에 넣지 않는다', async (t) => {
+  const { local, rt, hooks } = project(t, 'automatic');
+  const log = t.mock.method(console, 'error', () => {});
+  local.respond = () => ({
+    status: 'needs_human',
+    title: '',
+    edits: [],
+    summary:
+      '보호 경로 변경 필요. 한도 확인 요청\n@owner #77 <details> https://example.invalid/test ' +
+      '가'.repeat(350),
+  });
+  const s = await run(rt, 'develop', hooks);
+  assert.equal(s.status, 'needs_human');
+  assert.equal(s.reasonCode, 'developer_blocked');
+  assert.match(s.reason, /^개발자가 사람 확인을 요청했습니다\. 보호 경로 변경 필요.*…$/);
+  assert.equal(s.reason.length, 300);
+  assert.doesNotMatch(s.reason, /[\n@#<>]|example.invalid/);
+  assert.ok(local.comment.body.includes(s.reason));
+  const raw = local.comment.body.match(/-ai-state:([A-Za-z0-9+/=]+) -->/)[1];
+  assert.equal(JSON.parse(Buffer.from(raw, 'base64')).common.reason, s.reason);
+  assert.equal(decode(local.comment.body, rt.config.repository, 7, rt.key).reason, s.reason);
+  const messages = log.mock.calls.map((c) => c.arguments.join(' ')).join('\n');
+  assert.match(messages, /automation_halt.*developer_blocked/);
+  assert.doesNotMatch(messages, /보호 경로/);
+  assert.equal(local.modelCalls, 1);
+});
+
+test('개발 최종 턴에도 작업 중이면 엔진이 생성한 호출 한도 사유가 남는다', async (t) => {
+  const { local, rt, hooks } = project(t, 'manual');
+  rt.config.limits.turns = 1;
+  local.respond = () => ({ status: 'in_progress', title: '', edits: [], summary: '작성 중' });
+  const s = await run(rt, 'develop', hooks);
+  assert.equal(s.reasonCode, 'budget_exhausted');
+  assert.equal(s.status, 'needs_human');
+  assert.equal(s.phase, 'development');
+  assert.match(s.reason, /호출 한도 안에 수정안을 완성하지 못했습니다/);
+  assert.equal(local.modelCalls, 1);
+});
+
+for (const stage of ['development', 'review']) {
+  test(stage + ' · 잘리는 위치 뒤의 인증정보도 검사해 고정 사유만 남긴다', async (t) => {
+    const { local, rt, hooks } = project(t, 'automatic');
+    const summary = '전달 금지'.repeat(80) + ' ｐass\u200bword＝demo';
+    local.respond = (dev, result) =>
+      dev
+        ? stage === 'development'
+          ? { status: 'needs_human', title: '', edits: [], summary }
+          : result
+        : { status: 'needs_human', verdict: 'hold', findings: [], summary };
+    const s = await run(rt, 'develop', hooks);
+    assert.equal(
+      s.reason,
+      stage === 'development'
+        ? '개발자가 사람 확인을 요청했습니다.'
+        : '리뷰어가 사람 확인을 요청했습니다.',
+    );
+    assert.doesNotMatch(JSON.stringify(s), /전달 금지|demo/);
+  });
+}
+
+test('빈 요약은 기존 검증에서 거부하고 정제 후 빈 요약은 기본 사유만 남긴다', async (t) => {
+  const blocked = { status: 'needs_human', summary: '  ' };
+  assert.throws(() => validateDevelopment({ ...blocked, title: '', edits: [] }, 1), /요약/);
+  assert.throws(() => validateReview({ ...blocked, verdict: 'hold', findings: [] }), /리뷰 상태/);
+  const { local, rt, hooks } = project(t, 'automatic');
+  local.respond = () => ({ ...blocked, title: '', edits: [], summary: '<>@#' });
+  assert.equal((await run(rt, 'develop', hooks)).reason, '개발자가 사람 확인을 요청했습니다.');
+});
+
+for (const phase of ['revision', 'validation', 'review']) {
+  test(phase + ' 한도 소진 후 이전 HEAD 재검토는 독립 리뷰 단계에서만 허용한다', async (t) => {
+    const { local, rt, hooks } = project(t, 'automatic');
+    rt.config.limits.turns = 1;
+    rt.config.limits.attempts = 1;
+    rt.config.limits.repairs = phase === 'review' ? 0 : 1;
+    let failed = false;
+    hooks.runner = (_dir, _image, stage) => {
+      if (
+        phase === 'validation' &&
+        local.modelCalls === 3 &&
+        stage.name === rt.config.checks[0].name &&
+        !failed
+      ) {
+        failed = true;
+        return { ok: false, diagnosis: '보완안 검사 실패' };
+      }
+      return { ok: true, ms: 1 };
+    };
+    local.respond = (dev, result) => {
+      if (local.modelCalls === 1 || (!dev && local.modelCalls > 2)) return result;
+      if (dev) {
+        if (phase === 'revision')
+          return { status: 'in_progress', title: '', edits: [], summary: '작성 중' };
+        result.edits[0] = { path: 'src/sum.mjs', before: 'a - b;', after: '(a - b);' };
+        return result;
+      }
+      return {
+        status: 'changes_requested',
+        verdict: 'minor',
+        summary: '수정 필요',
+        findings: [
+          {
+            level: 'blocker',
+            path: 'src/sum.mjs',
+            line: 2,
+            defect: '경계값 누락',
+            evidence: '검사 누락',
+            impact: '오답',
+            fix: '조건 추가',
+          },
+        ],
+      };
+    };
+    const s = await run(rt, 'develop', hooks);
+    assert.equal(s.reasonCode, 'budget_exhausted');
+    assert.equal(s.phase, phase);
+    assert.equal(failed, phase === 'validation');
+    assert.ok(s.head && s.validated && !s.reviewed);
+    const retry = { ...rt, runId: 124, resume: true, reviewHead: s.head };
+    if (phase === 'review') {
+      const resumed = await run(retry, 'develop', hooks);
+      assert.equal(resumed.reviewed, s.validated);
+      assert.equal(resumed.counts.manual_review, 1);
+    } else {
+      const before = local.comment.body;
+      await assert.rejects(run(retry, 'develop', hooks), { code: 'review_candidate' });
+      assert.equal(local.comment.body, before);
+    }
+    assert.equal(local.modelCalls, 3);
+  });
+}

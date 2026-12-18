@@ -23,24 +23,27 @@ const ciLabels: Record<Ci, string> = {
   unknown: '⚪ 미확인',
 };
 
-// Untrusted model text is always single-line inline code. Keep filenames intact.
+// Check the entire field before truncation, including compatibility variants.
 const credentialPatterns = [
   /(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{35}|(?:github_pat_|gh[pousr]_|\bsk-|xox[baprs]-)[\w-]+/i,
   /(?:password|passwd|api[_-]?key|access[_-]?token|secret[_-]?key|authorization|\btoken|\bsecret)["']?\s*[:=]|\bBearer\s+\S+/i,
   /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/i,
 ];
 
-function literal(value: string, max = 160, line?: number) {
+export function publicModelText(value: string) {
   const normalized = value.normalize('NFC').replace(/\p{Cf}/gu, '');
-  // Inspect compatibility variants without rewriting filenames or testing the line suffix.
   const inspect = normalized.normalize('NFKC');
-  if (credentialPatterns.some((pattern) => pattern.test(inspect)))
-    return '`[인증정보 형식 감지로 생략]`';
-  const clean = normalized
+  if (credentialPatterns.some((pattern) => pattern.test(inspect))) return undefined;
+  return normalized
     .replace(/https?:\S+/gi, '[링크 생략]')
     .replace(/[\p{Cc}\x60<>@#]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function literal(value: string, max = 160, line?: number) {
+  const clean = publicModelText(value);
+  if (clean === undefined) return '`[인증정보 형식 감지로 생략]`';
   const text = clean.length > max ? clean.slice(0, max).toWellFormed() + '…' : clean || '생략';
   return '`' + text + (line === undefined ? '' : ':' + line) + '`';
 }
