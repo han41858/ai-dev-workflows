@@ -177,7 +177,7 @@ async function advance(ctx: Session, stage: 'develop' | 'complete', hooks: Hooks
   }
   const plan = await ctx.plan(issue);
   s.plan = plan.plan;
-  if (!plan.ready) return ctx.save('waiting_dependency', 'preflight', 'predecessor');
+  if (!plan.ready) return ctx.save('waiting_dependency', 'preflight', 'predecessor', plan.reason);
   await ctx.guard();
   if (stage === 'complete') return complete(ctx, hooks);
   if (

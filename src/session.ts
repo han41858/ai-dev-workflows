@@ -147,11 +147,12 @@ export class Session {
   get marker() {
     return '<!-- ai-dev-workflows ' + this.s.repo + ' issue ' + this.s.issue + ' -->';
   }
-  async save(status?: Status, phase?: string, reason?: string) {
+  async save(status?: Status, phase?: string, reasonCode?: string, reason?: string) {
     if (status) {
       this.s.status = status;
-      this.s.reasonCode = reason;
-      delete this.s.reason;
+      this.s.reasonCode = reasonCode;
+      if (reason) this.s.reason = reason;
+      else delete this.s.reason;
     }
     if (phase) {
       this.s.phase = phase;
@@ -497,24 +498,38 @@ export async function planFor(
     JSON.stringify([parent?.number, order, [...previous], ...(pulls.length ? [pulls] : [])]),
   );
   requireThat(!s.plan || s.plan === plan, 'sequence_changed', '순서나 선행 관계가 바뀌었습니다.');
-  for (const n of pulls) if (!(await mergedOnBase(repo, config, n))) return { plan, ready: false };
+  for (const n of pulls)
+    if (!(await mergedOnBase(repo, config, n)))
+      return {
+        plan,
+        ready: false,
+        reason: '선행 PR #' + n + '의 기준 브랜치 머지를 확인할 수 없습니다.',
+      };
   for (const n of previous) {
-    if (
-      !(await verifiedChild(
-        repo,
-        config,
-        key,
-        s.policy,
-        n,
-        order.includes(n) && !s.confirmedOrder ? s.parentOrder : undefined,
-        config.dependencies?.githubCompletion === true && !(s.confirmedOrder && order.includes(n)),
-      ))
-    )
-      return { plan, ready: false };
+    const evidence = await childEvidence(
+      repo,
+      config,
+      key,
+      s.policy,
+      n,
+      order.includes(n) && !s.confirmedOrder ? s.parentOrder : undefined,
+      config.dependencies?.githubCompletion === true && !(s.confirmedOrder && order.includes(n)),
+    );
+    if (!evidence.source) return { plan, ready: false, reason: evidence.reason };
   }
   return { plan, ready: true };
 }
-export async function verifiedChild(
+
+type ChildEvidence =
+  | { source: 'engine'; record: State }
+  | { source: 'direct' | 'github'; record?: State }
+  | { source: undefined; record?: State; reason: string };
+
+export async function verifiedChild(...args: Parameters<typeof childEvidence>) {
+  return !!(await childEvidence(...args)).source;
+}
+
+export async function childEvidence(
   repo: GitHub,
   config: Policy,
   key: string,
@@ -522,37 +537,80 @@ export async function verifiedChild(
   n: number,
   order?: string,
   githubCompletion = false,
-) {
+): Promise<ChildEvidence> {
   const predecessor = await new Journal(repo, n, key).predecessor(githubCompletion);
-  const prevIssue = await repo.call('/issues/' + n);
-  if (!predecessor && githubCompletion && prevIssue.number === n && !has(prevIssue, 'ai:stop'))
-    return completedOnGitHub(repo, config, prevIssue);
+  const wait = (detail: string): ChildEvidence => ({
+    source: undefined,
+    record: predecessor,
+    reason: '선행 이슈 #' + n + ' · ' + detail,
+  });
+  if (predecessor?.pending) return wait('미확정 작업이 남아 있습니다.');
   if (
-    !predecessor ||
-    predecessor.status !== 'completed' ||
+    predecessor?.status !== 'completed' &&
+    (!githubCompletion ||
+      // Read-only parent verifiers may expose only the signed completion APIs.
+      typeof repo.closingPulls !== 'function' ||
+      typeof repo.head !== 'function' ||
+      (predecessor && !['needs_human', 'failed', 'ci_failed'].includes(predecessor.status)))
+  )
+    return wait('엔진 완료를 기다리고 있습니다.');
+  const prevIssue = await repo.call('/issues/' + n);
+  if (prevIssue.number !== n || prevIssue.pull_request || has(prevIssue, 'ai:stop'))
+    return wait('이슈 또는 중단 라벨을 확인하세요.');
+  if (prevIssue.state !== 'closed') return wait('완료를 기다리고 있습니다.');
+  if (prevIssue.state_reason !== 'completed') return wait('완료로 종료되지 않았습니다.');
+  if (predecessor) {
+    if (order && predecessor.parentOrder !== order) return wait('기존 하위 이슈 순서와 다릅니다.');
+    if (predecessor.policy !== policy)
+      return wait('기록 당시의 .github/ai-development.json 설정과 다릅니다.');
+    if (predecessor.scope !== scope(prevIssue))
+      return wait('기록 당시의 이슈 제목 또는 본문과 다릅니다.');
+  }
+
+  if (predecessor?.status !== 'completed') {
+    // Only a separate PR can replace abandoned work. Never downgrade engine completion checks.
+    if (predecessor?.mergedSha) return wait('엔진 머지 기록을 확인하세요.');
+    if (predecessor?.pullNumber) {
+      const prior = await repo.call('/pulls/' + predecessor.pullNumber);
+      if (
+        prior.number !== predecessor.pullNumber ||
+        prior.state !== 'closed' ||
+        prior.merged !== false
+      )
+        return wait('엔진 PR #' + predecessor.pullNumber + '이 미머지 상태로 닫혔는지 확인하세요.');
+    }
+    if (predecessor) {
+      const ref = config.repository.split('/')[0] + ':' + branch(n);
+      if ((await repo.list('/pulls?state=open&head=' + encodeURIComponent(ref))).length)
+        return wait('엔진 작업 브랜치의 열린 PR을 확인하세요.');
+    }
+    if (!(await completedOnGitHub(repo, config, prevIssue, predecessor)))
+      return wait(
+        predecessor
+          ? '중단 후 이슈를 종료한 별도 PR의 기준 브랜치 머지를 확인할 수 없습니다.'
+          : '이슈를 종료한 PR의 기준 브랜치 머지를 확인할 수 없습니다.',
+      );
+    return { source: predecessor ? 'direct' : 'github', record: predecessor };
+  }
+  if (
     !predecessor.pullNumber ||
     !predecessor.base ||
     !predecessor.head ||
     !predecessor.mergedSha ||
     predecessor.reviewed !== proof(predecessor.base, predecessor.head) ||
-    predecessor.reviewed !== predecessor.validated ||
-    (order && predecessor.parentOrder !== order) ||
-    predecessor.policy !== policy ||
-    predecessor.scope !== scope(prevIssue) ||
-    prevIssue.state !== 'closed' ||
-    prevIssue.state_reason !== 'completed' ||
-    has(prevIssue, 'ai:stop')
+    predecessor.reviewed !== predecessor.validated
   )
-    return false;
+    return wait('엔진 완료 근거를 확인할 수 없습니다.');
   const pr = await repo.call('/pulls/' + predecessor.pullNumber);
   if (
+    pr.number !== predecessor.pullNumber ||
     !pr.merged ||
     !pr.body?.includes('<!-- ai-dev-workflows ' + config.repository + ' issue ' + n + ' -->') ||
     pr.merge_commit_sha !== predecessor.mergedSha ||
     !matchesPull(pr, config.repository, branch(n), config.base, predecessor.head) ||
     (await repo.ci(config, predecessor.head, pr.number)) !== 'pass'
   )
-    return false;
+    return wait('엔진 완료 근거를 확인할 수 없습니다.');
 
-  return true;
+  return { source: 'engine', record: predecessor };
 }
