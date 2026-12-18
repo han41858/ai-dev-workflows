@@ -43,7 +43,11 @@ const state = {
   policy: 'p',
   scope: scope(issue),
 };
-const comment = (s) => ({ user: { login: 'github-actions[bot]' }, id: 32, body: encode(s, key) });
+const comment = (s, signingKey = key) => ({
+  user: { login: 'github-actions[bot]' },
+  id: 32,
+  body: encode(s, signingKey),
+});
 const repo = { full_name: config.repository };
 const ready = {
   number: 18,
@@ -418,4 +422,202 @@ test('순서 재확정은 다음 작업 한 건만 대상으로 하며 과거 �
   assert.equal((await confirm('11/17,19,20')).ready, false);
   siblings.reverse();
   await assert.rejects(confirm(undefined, s), { code: 'sequence_changed' });
+});
+
+test('중단된 선행 이슈의 별도 PR 머지 후 대기 작업을 재요청하고 머지 전에도 근거를 재확인한다', async (t) => {
+  const { local, rt, hooks } = project(t, 'automatic');
+  rt.config.dependencies = { body: true, githubCompletion: true };
+  local.issue.body = '선행 이슈: #17';
+  hooks.runner = () => ({ ok: true });
+  const prev = {
+    ...state,
+    policy: rt.policySHA,
+    status: 'needs_human',
+    head: undefined,
+    reasonCode: 'developer_blocked',
+  };
+  const child = { ...issue, repository_url: local.issue.repository_url, node_id: 'I17' };
+  const api = rt.repo;
+  const list = api.list,
+    call = api.call;
+  const sent = [];
+  const direct = {
+    ...completed,
+    number: 21,
+    body: 'Closes #17',
+    head: { ref: 'feature/fix', repo },
+    merge_commit_sha: local.git('rev-parse', config.base),
+  };
+  let links = [];
+  api.closingPulls = async () => links;
+  api.list = async (path, ...args) => {
+    if (path === '/issues/17/comments') return [comment(prev, rt.key)];
+    if (path === '/pulls?state=open&head=example%3Aai%2Fissue-17') return [];
+    if (path === '/issues/17/dependencies/blocked_by' || path.startsWith('/actions/')) return [];
+    if (path.startsWith('/issues?'))
+      return path === '/issues?state=open&labels=ai%3Adevelop' ? [local.issue] : [];
+    return list(path, ...args);
+  };
+  api.call = async (path, method, body, ...args) => {
+    if (path === '/issues/17') return child;
+    if (path === '/pulls/21') return direct;
+    if (path.endsWith('/dispatches')) return sent.push(body);
+    return call(path, method, body, ...args);
+  };
+  const summaries = [];
+  const scan = () =>
+    reconcile(api, rt.config, rt.key, now, undefined, (line) => summaries.push(line));
+  const waiting = await run(rt, 'develop', hooks);
+  assert.equal(waiting.status, 'waiting_dependency');
+  assert.match(waiting.reason, /선행 이슈 #17/);
+  assert.equal(local.modelCalls, 0);
+  Object.assign(child, { state: 'closed', state_reason: 'completed' });
+  await scan();
+  assert.equal(sent.length, 0);
+  assert.match(summaries[0], /이슈 #7.*#17.*PR/);
+  links = [21];
+  await scan();
+  assert.deepEqual(sent, [{ ref: config.base, inputs: { issue: '7', resume: 'false' } }]);
+  const resumed = await run({ ...rt, runId: 124, triggerLabel: undefined }, 'develop', hooks);
+  assert.equal(resumed.status, 'waiting_merge');
+  assert.equal(resumed.reason, undefined);
+  links = [];
+  const blocked = await run(rt, 'complete', hooks);
+  assert.equal(blocked.status, 'waiting_dependency');
+  assert.match(blocked.reason, /#17.*PR/);
+  assert.equal(local.mergeCount, 0);
+});
+
+function directFixture() {
+  const child = { ...issue, state: 'closed', state_reason: 'completed', node_id: 'I17' };
+  const prev = { ...state, status: 'needs_human' };
+  const next = { ...issue, number: 19 };
+  const policy = { ...config, dependencies: { githubCompletion: true } };
+  const engine = { ...ready };
+  const direct = {
+    ...completed,
+    number: 21,
+    head: { ref: 'feature/direct', repo },
+    body: 'Closes #17',
+  };
+  const api = {
+    repo: config.repository,
+    head: async () => merged,
+    closingPulls: async () => [21],
+    list: async (p) =>
+      p === '/issues/17/comments'
+        ? [comment(prev)]
+        : p === '/issues/19/dependencies/blocked_by'
+          ? [child]
+          : [],
+    call: async (p) =>
+      p.endsWith('/parent')
+        ? null
+        : p === '/issues/17'
+          ? child
+          : p === '/pulls/18'
+            ? engine
+            : p === '/pulls/21'
+              ? direct
+              : assert.fail(p),
+  };
+  const check = () => planFor(api, policy, key, { issue: 19, policy: state.policy }, next);
+  return { child, prev, next, engine, direct, api, policy, check };
+}
+
+test('서명된 중단 상태와 별도 머지 증빙이 모두 필요하며 엔진 완료 검증은 우회하지 않는다', async () => {
+  for (const status of ['needs_human', 'failed', 'ci_failed']) {
+    const f = directFixture();
+    f.prev.status = status;
+    assert.ok((await f.check()).ready, status);
+  }
+  for (const change of [
+    (f) => (f.child.state_reason = 'not_planned'),
+    (f) => (f.child.labels = [{ name: 'ai:stop' }]),
+    (f) => (f.prev.pending = { kind: 'push', sha: head }),
+    (f) => (f.prev.mergedSha = merged),
+    (f) => (f.prev.policy = 'other'),
+    (f) => (f.child.title = 'changed'),
+    (f) => (f.policy.dependencies.githubCompletion = false),
+    (f) => (f.direct.head.ref = 'ai/issue-17'),
+    (f) => (f.direct.body = ready.body),
+    ...[
+      'completed',
+      'stopped',
+      'developing',
+      'reviewing',
+      'waiting_merge',
+      'waiting_ci',
+      'merged',
+      'waiting_dependency',
+    ].map((status) => (f) => (f.prev.status = status)),
+  ]) {
+    const f = directFixture();
+    change(f);
+    assert.equal((await f.check()).ready, false, String(change));
+  }
+  const f = directFixture();
+  const list = f.api.list;
+  f.api.list = (p) => (p.startsWith('/pulls?state=open') ? [ready] : list(p));
+  assert.equal((await f.check()).ready, false);
+  f.api.list = list;
+  f.prev.pullNumber = 18;
+  assert.match((await f.check()).reason, /PR #18/);
+  Object.assign(f.engine, { state: 'closed', merged: true });
+  assert.equal((await f.check()).ready, false);
+  f.engine.merged = false;
+  assert.ok((await f.check()).ready);
+  f.api.closingPulls = async () => [18];
+  assert.equal((await f.check()).ready, false);
+  f.api.list = async (p) =>
+    p === '/issues/17/comments' ? [comment(f.prev), comment(f.prev)] : list(p);
+  await assert.rejects(f.check(), { code: 'duplicate_state' });
+});
+
+test('순차 선행 직접 완료는 다음 작업과 진행표에만 반영하고 재확정·부모 종료를 허용하지 않는다', async () => {
+  const { summarize } = await import('../src/reconcile.ts');
+  const { hash } = await import('../src/policy.ts');
+  const { api, policy, child, prev, next } = directFixture();
+  const parent = { ...issue, number: 11, labels: [{ name: 'ai:sequential' }] };
+  const children = [child, next];
+  const list = api.list,
+    call = api.call;
+  let body;
+  api.writer = async () => true;
+  api.list = async (p) =>
+    p === '/issues/11/events'
+      ? [{ ...grant, label: parent.labels[0] }]
+      : p === '/issues/11/sub_issues'
+        ? children
+        : list(p);
+  api.call = async (p, m, b) => {
+    if (p === '/issues/11/comments') {
+      body = b.body;
+      return;
+    }
+    if (p === '/issues/11') {
+      assert.notEqual(m, 'PATCH');
+      return parent;
+    }
+    if (p.endsWith('/parent')) return parent;
+    return call(p);
+  };
+  prev.parentOrder = hash(JSON.stringify([11, [17, 19]]));
+  const waiting = { issue: 19, policy: state.policy, status: 'waiting_dependency' };
+  assert.ok((await planFor(api, policy, key, { ...waiting }, next)).ready);
+  await assert.rejects(planFor(api, policy, key, { ...waiting }, next, '11/17,19'), {
+    code: 'sequence_changed',
+  });
+  children.pop();
+  prev.parentOrder = hash(JSON.stringify([11, [17]]));
+  await summarize(api, policy, key, state.policy, 11);
+  assert.match(body, /1\/1.*#17 · 완료\(직접 머지\)/s);
+  const signedList = api.list;
+  api.list = async (p) => (p === '/issues/17/comments' ? [] : signedList(p));
+  await summarize(api, policy, key, state.policy, 11);
+  assert.match(body, /1\/1.*완료\(GitHub\)/s);
+  api.list = signedList;
+  delete api.closingPulls;
+  await summarize(api, policy, key, state.policy, 11);
+  assert.match(body, /0\/1.*완료 근거 확인 필요/s);
 });

@@ -1,4 +1,4 @@
-import { isSha, positive, requireThat, type Policy } from './policy.ts';
+import { isSha, positive, requireThat, type Policy, type State } from './policy.ts';
 import type { GitHub, Json } from './github/client.ts';
 
 // Markdown list, quote, task and heading markers and emphasis do not change what a line declares.
@@ -71,11 +71,17 @@ export async function blockers(repo: GitHub, issue: Json, body: boolean) {
   return { issues, pulls: [...refs.pulls] };
 }
 
-export async function mergedOnBase(repo: GitHub, c: Policy, n: number) {
+export async function mergedOnBase(repo: GitHub, c: Policy, n: number, directFor?: number) {
   const pr = await repo.call('/pulls/' + n, 'GET', undefined, true);
   if (
     !pr ||
     pr.number !== n ||
+    (directFor !== undefined &&
+      (!pr.head?.ref ||
+        pr.head.ref === 'ai/issue-' + directFor ||
+        pr.body?.includes(
+          '<!-- ai-dev-workflows ' + c.repository + ' issue ' + directFor + ' -->',
+        ))) ||
     pr.merged !== true ||
     pr.base?.repo?.full_name !== c.repository ||
     ![c.base, ...(c.dependencies?.previousBases ?? [])].includes(pr.base.ref) ||
@@ -95,7 +101,7 @@ export async function mergedOnBase(repo: GitHub, c: Policy, n: number) {
   return compare?.status === 'ahead' && compare.merge_base_commit?.sha === sha;
 }
 
-export async function completedOnGitHub(repo: GitHub, c: Policy, issue: Json) {
+export async function completedOnGitHub(repo: GitHub, c: Policy, issue: Json, interrupted?: State) {
   if (
     !issue.node_id ||
     issue.pull_request ||
@@ -104,7 +110,11 @@ export async function completedOnGitHub(repo: GitHub, c: Policy, issue: Json) {
   )
     return false;
   for (const number of await repo.closingPulls(issue.node_id)) {
-    if (await mergedOnBase(repo, c, number)) return true;
+    if (
+      number !== interrupted?.pullNumber &&
+      (await mergedOnBase(repo, c, number, interrupted?.issue))
+    )
+      return true;
   }
   return false;
 }

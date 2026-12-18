@@ -6,7 +6,7 @@ import {
   approval,
   type Json,
 } from './github/client.ts';
-import { planFor, verifiedChild } from './session.ts';
+import { planFor, childEvidence } from './session.ts';
 import { Journal } from './github/journal.ts';
 import { Halt, hash, positive, requireThat, type Policy, type State } from './policy.ts';
 import { errorCode, GithubUnavailable } from './diagnostic.ts';
@@ -116,8 +116,13 @@ export async function reconcile(
         reason = 'hold_changed';
 
       if (!reason) continue;
-      if (reason === 'dependency' && state && !(await planFor(repo, c, key, state, issue)).ready)
-        continue;
+      if (reason === 'dependency' && state) {
+        const plan = await planFor(repo, c, key, state, issue);
+        if (!plan.ready) {
+          summary?.('- 이슈 #' + id + ' · ' + plan.reason);
+          continue;
+        }
+      }
       if (reason === 'ci' && state?.head && state.pullNumber) {
         const status = await repo.ci(c, state.head, state.pullNumber);
         if (['waiting', 'unknown'].includes(status)) continue;
@@ -191,36 +196,39 @@ export async function summarize(repo: GitHub, c: Policy, key: string, policy: st
   const plan = await read();
   if (!plan) return;
   const rows = [];
-  let done = 0;
+  let done = 0,
+    signed = 0;
   // A completed, signed reconfirmation covers only its predecessors.
   let confirmedPrefix = false;
   for (const child of [...plan.children].reverse()) {
-    const record = await new Journal(repo, child.number, key).predecessor(
-      child.state === 'closed' && c.dependencies?.githubCompletion === true,
+    const compatibility = child.state === 'closed' && c.dependencies?.githubCompletion === true;
+    const evidence = await childEvidence(
+      repo,
+      c,
+      key,
+      policy,
+      child.number,
+      confirmedPrefix ? undefined : plan.order,
+      compatibility,
     );
-    const ok =
-      record?.status === 'completed' &&
-      (await verifiedChild(
-        repo,
-        c,
-        key,
-        policy,
-        child.number,
-        confirmedPrefix ? undefined : plan.order,
-      ));
-    if (ok && record.parentOrder === plan.order && record.confirmedOrder === plan.order)
-      confirmedPrefix = true;
-    if (ok) done++;
-    const status = ok
-      ? '완료'
-      : has(child, 'ai:stop')
-        ? '중단'
-        : record?.status === 'completed' ||
-            (!record && child.state === 'closed' && c.dependencies?.githubCompletion)
-          ? '완료 근거 확인 필요'
-          : record?.reasonCode ||
-            record?.status ||
-            (developmentLabel(child) ? '승인 확인 대기' : '개발 승인 대기');
+    const { record, source } = evidence;
+    if (source === 'engine') {
+      signed++;
+      if (record.parentOrder === plan.order && record.confirmedOrder === plan.order)
+        confirmedPrefix = true;
+    }
+    if (source) done++;
+    let status: string;
+    if (source === 'engine') status = '완료';
+    else if (source === 'direct') status = '완료(직접 머지)';
+    else if (source === 'github') status = '완료(GitHub)';
+    else if (has(child, 'ai:stop')) status = '중단';
+    else if (record?.status === 'completed' || compatibility) status = '완료 근거 확인 필요';
+    else
+      status =
+        record?.reasonCode ||
+        record?.status ||
+        (developmentLabel(child) ? '승인 확인 대기' : '개발 승인 대기');
     rows.unshift('- #' + child.number + ' · ' + status);
   }
   const marker = '<!-- ai-sequence:' + id + ' -->';
@@ -236,7 +244,7 @@ export async function summarize(repo: GitHub, c: Policy, key: string, policy: st
       prev ? 'PATCH' : 'POST',
       { body },
     );
-  if (done !== rows.length || !c.closeParent) return;
+  if (signed !== rows.length || !c.closeParent) return;
   const current = await read();
   if (
     current?.order !== plan.order ||
