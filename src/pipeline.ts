@@ -242,7 +242,10 @@ async function advance(ctx: Session, stage: 'develop' | 'complete', hooks: Hooks
         s.reviewed !== s.validated &&
         s.counts.development_runs === c.limits.attempts &&
         s.status === 'needs_human' &&
-        ['review_blocked', 'budget_exhausted'].includes(s.reasonCode ?? ''),
+        // An unfinished development turn does not authorize another review of the old HEAD.
+        (s.reasonCode === 'review_blocked' ||
+          (s.reasonCode === 'budget_exhausted' &&
+            !['development', 'ci_repair', 'revision'].includes(s.phase))),
       'review_candidate',
       '한도를 소진한 미승인 후보의 전체 HEAD를 확인하세요.',
     );
@@ -253,8 +256,8 @@ async function advance(ctx: Session, stage: 'develop' | 'complete', hooks: Hooks
   const dev = new Development(ctx, hooks);
   try {
     await dev.source();
-    if (failure) await dev.develop({ failedCI: failure });
-    else if (!s.head) await dev.develop();
+    if (failure) await dev.develop('ci_repair', { failedCI: failure });
+    else if (!s.head) await dev.develop('development');
     await dev.draft();
     await dev.review();
   } finally {
@@ -302,7 +305,7 @@ export async function run(
       });
     ctx.s.status = state;
     ctx.s.reasonCode = code;
-    // Only engine-owned messages, never raw provider, command or GitHub output.
+    // Model stop reasons include only sanitized summaries. Never persist raw errors.
     ctx.s.reason =
       halt && !code.startsWith('check_') && code !== 'anchor' ? error.message : undefined;
     await ctx.save();

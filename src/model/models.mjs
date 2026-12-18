@@ -450,13 +450,12 @@ export function createModels({
           remember();
           continue;
         }
+        // Only in_progress reaches here. A model's explicit needs_human stays distinct.
         if (finalTurn)
-          return {
-            status: 'needs_human',
-            title: '',
-            summary: '개발 에이전트가 호출 한도 안에 수정안을 완성하지 못했습니다.',
-            edits: [],
-          };
+          throw new Halt(
+            'budget_exhausted',
+            '개발 에이전트가 호출 한도 안에 수정안을 완성하지 못했습니다.',
+          );
         remember();
         nextMessage =
           '같은 작업을 이어가세요. 계획이 완성되면 원래 스냅샷을 기준으로 전체 편집 계획을 반환하세요. 작성 중인 편집은 아직 적용되지 않았습니다.';
