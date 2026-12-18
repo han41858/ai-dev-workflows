@@ -274,7 +274,7 @@ export class Development {
       });
       await ctx.guard();
       requireThat((await ctx.pull()).state === 'open', 'pr_closed', 'PR이 닫혔습니다.');
-      recordReview(ctx, result);
+      recordReview(ctx, result, this.work);
       if (result.status === 'pass') {
         s.reviewed = s.validated;
         await ctx.save();

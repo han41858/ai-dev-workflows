@@ -94,6 +94,32 @@ test('운영 차단은 사람 확인으로 멈추고 승인과 자동 수정을 
   );
 });
 
+test('보류 위치는 현재 후보의 허용 파일과 실제 줄만 표시한다', async (t) => {
+  const { local, rt, hooks } = project(t, 'automatic');
+  local.respond = (dev, result) =>
+    dev
+      ? result
+      : {
+          ...review('needs_human', 'hold'),
+          findings: [
+            ['src/sum.mjs', 2],
+            ['src/sum.mjs', 3],
+            ['src/private.mjs', 1],
+            ['AGENTS.md', 1],
+            ['src/../AGENTS.md', 1],
+          ].map(([path, line]) => ({ ...finding('operational'), path, line })),
+        };
+  const s = await run(rt, 'develop', hooks);
+  assert.equal(s.reasonCode, 'review_blocked');
+  assert.match(local.reports[0].body, /🟠 운영 차단.*`src\/sum.mjs:2`/);
+  assert.match(local.reports[0].body, /담당자와 추적/);
+  assert.doesNotMatch(
+    JSON.stringify([local.reports, s.reviewReport]),
+    /sum.mjs:3|private.mjs|AGENTS.md|부호 오류|경계값/,
+  );
+  assert.equal(s.reviewed, undefined);
+});
+
 test('댓글 쓰기가 실패해도 독립 리뷰와 필수 CI를 별도로 판정한다', async (t) => {
   const { local, rt, hooks } = project(t, 'automatic');
   const call = rt.repo.call;

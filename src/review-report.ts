@@ -1,6 +1,7 @@
 import { holdMessage } from './model/hold.ts';
 import { appendFileSync } from 'node:fs';
-import { other, positive, proof, type Ci } from './policy.ts';
+import type { Snapshot } from './workspace.ts';
+import { allowed, other, positive, proof, type Ci } from './policy.ts';
 import type { Session } from './session.ts';
 import type { Json } from './github/client.ts';
 
@@ -49,7 +50,33 @@ function literal(value: string, max = 160, line?: number) {
   return '`' + text + (line === undefined ? '' : ':' + line) + '`';
 }
 
-export function recordReview(ctx: Session, result: Json) {
+// Model paths are untrusted. Only point to an exact, publishable line of the candidate.
+function heldLocation(ctx: Session, work: Snapshot | undefined, { path, line }: Json) {
+  const head = ctx.s.head;
+  if (
+    !work ||
+    !head ||
+    !allowed(path, ctx.config) ||
+    publicModelText(path) !== path ||
+    !positive(line)
+  )
+    return '';
+  try {
+    const text = work.reviewText(head, path);
+    if (!text) return '';
+    let start = 0;
+    for (let n = 1; n < line; n++) {
+      start = text.indexOf('\n', start) + 1;
+      if (!start) return '';
+    }
+    return start < text.length ? ' · ' + literal(path, 350, line) : '';
+  } catch {
+    // A missing display hint cannot change the hold or trigger another model request.
+    return '';
+  }
+}
+
+export function recordReview(ctx: Session, result: Json, work?: Snapshot) {
   const { s } = ctx;
   const previous = s.reviewReport;
   const ordered: Json[] = Object.keys(levels).flatMap((level) =>
@@ -59,7 +86,7 @@ export function recordReview(ctx: Session, result: Json) {
   const held = result.status === 'needs_human';
   const summary = held ? holdMessage('review_blocked', result.reasonDetailCode) : result.summary;
   const items = held
-    ? ordered.map((f) => '- ' + levels[f.level])
+    ? ordered.map((f) => '- ' + levels[f.level] + heldLocation(ctx, work, f))
     : ordered.map((f) =>
         [
           '### ' + levels[f.level] + ' — ' + literal(f.defect),
@@ -69,6 +96,10 @@ export function recordReview(ctx: Session, result: Json) {
           '- 수정 방향 · ' + literal(f.fix),
         ].join('\n'),
       );
+  if (held && ordered.some((f) => f.level === 'blocker'))
+    items.push('머지 전에 차단 지적을 확인하고 해결하세요.');
+  if (held && ordered.some((f) => f.level === 'operational'))
+    items.push('운영 전에 해결하세요. 머지 후 처리한다면 담당자와 추적 방법을 기록하세요.');
   const history =
     previous && previous.pr === s.pullNumber ? [...previous.history, previous.brief].slice(-3) : [];
   s.reviewReport = {
