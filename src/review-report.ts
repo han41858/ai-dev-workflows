@@ -1,5 +1,7 @@
+import { holdMessage } from './model/hold.ts';
 import { appendFileSync } from 'node:fs';
-import { other, positive, proof, type Ci } from './policy.ts';
+import type { Snapshot } from './workspace.ts';
+import { allowed, other, positive, proof, type Ci } from './policy.ts';
 import type { Session } from './session.ts';
 import type { Json } from './github/client.ts';
 
@@ -30,7 +32,7 @@ const credentialPatterns = [
   /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/i,
 ];
 
-export function publicModelText(value: string) {
+function publicModelText(value: string) {
   const normalized = value.normalize('NFC').replace(/\p{Cf}/gu, '');
   const inspect = normalized.normalize('NFKC');
   if (credentialPatterns.some((pattern) => pattern.test(inspect))) return undefined;
@@ -48,25 +50,60 @@ function literal(value: string, max = 160, line?: number) {
   return '`' + text + (line === undefined ? '' : ':' + line) + '`';
 }
 
-export function recordReview(ctx: Session, result: Json) {
+// Model paths are untrusted. Only point to an exact, publishable line of the candidate.
+function heldLocation(ctx: Session, work: Snapshot | undefined, { path, line }: Json) {
+  const head = ctx.s.head;
+  if (
+    !work ||
+    !head ||
+    !allowed(path, ctx.config) ||
+    publicModelText(path) !== path ||
+    !positive(line)
+  )
+    return '';
+  try {
+    const text = work.reviewText(head, path);
+    if (!text) return '';
+    let start = 0;
+    for (let n = 1; n < line; n++) {
+      start = text.indexOf('\n', start) + 1;
+      if (!start) return '';
+    }
+    return start < text.length ? ' · ' + literal(path, 350, line) : '';
+  } catch {
+    // A missing display hint cannot change the hold or trigger another model request.
+    return '';
+  }
+}
+
+export function recordReview(ctx: Session, result: Json, work?: Snapshot) {
   const { s } = ctx;
   const previous = s.reviewReport;
   const ordered: Json[] = Object.keys(levels).flatMap((level) =>
     result.findings.filter((f: Json) => f.level === level),
   );
   const title = verdicts[result.verdict];
-  const items = ordered.map((f) =>
-    [
-      '### ' + levels[f.level] + ' — ' + literal(f.defect),
-      '- ' + literal(f.path, 350, f.line),
-      '- 근거 · ' + literal(f.evidence),
-      '- 영향 · ' + literal(f.impact),
-      '- 수정 방향 · ' + literal(f.fix),
-    ].join('\n'),
-  );
+  const held = result.status === 'needs_human';
+  const summary = held ? holdMessage('review_blocked', result.reasonDetailCode) : result.summary;
+  const items = held
+    ? ordered.map((f) => '- ' + levels[f.level] + heldLocation(ctx, work, f))
+    : ordered.map((f) =>
+        [
+          '### ' + levels[f.level] + ' — ' + literal(f.defect),
+          '- ' + literal(f.path, 350, f.line),
+          '- 근거 · ' + literal(f.evidence),
+          '- 영향 · ' + literal(f.impact),
+          '- 수정 방향 · ' + literal(f.fix),
+        ].join('\n'),
+      );
+  if (held && ordered.some((f) => f.level === 'blocker'))
+    items.push('머지 전에 차단 지적을 확인하고 해결하세요.');
+  if (held && ordered.some((f) => f.level === 'operational'))
+    items.push('운영 전에 해결하세요. 머지 후 처리한다면 담당자와 추적 방법을 기록하세요.');
   const history =
     previous && previous.pr === s.pullNumber ? [...previous.history, previous.brief].slice(-3) : [];
   s.reviewReport = {
+    structuredHolds: true,
     proof: proof(s.base!, s.head!),
     pr: s.pullNumber!,
     history,
@@ -76,14 +113,16 @@ export function recordReview(ctx: Session, result: Json) {
       '` · ' +
       title +
       ' · ' +
-      (ordered
-        .filter((f) => f.level === 'blocker')
-        .map((f) => literal(f.defect, 70))
-        .join(', ') || literal(ordered[0]?.defect ?? result.summary, 90)) +
+      (held
+        ? summary
+        : ordered
+            .filter((f) => f.level === 'blocker')
+            .map((f) => literal(f.defect, 70))
+            .join(', ') || literal(ordered[0]?.defect ?? result.summary, 90)) +
       ' · 누적 보완 ' +
       (s.counts.repairs ?? 0) +
       '회',
-    body: ['## ' + title + ' · 독립 리뷰', literal(result.summary, 400), ...items].join('\n\n'),
+    body: ['## ' + title + ' · 독립 리뷰', literal(summary, 400), ...items].join('\n\n'),
   };
   ctx.reviewChanged = true;
 }

@@ -105,6 +105,19 @@ export async function start(rt: Runtime, mode: 'develop' | 'complete') {
   ) {
     s.confirmedStop = grant.stopId;
   }
+  // Remove old free-form hold text only after verifying the signed checkpoint.
+  if (
+    !s.reasonDetailCode &&
+    (s.reasonCode === 'developer_blocked' || s.reasonCode === 'review_blocked')
+  )
+    s.reason = s.reason?.replace(/^((?:개발자|리뷰어)가 사람 확인을 요청했습니다\.).*$/s, '$1');
+  if (s.reviewReport && !s.reviewReport.structuredHolds) {
+    if (s.reviewReport.body.startsWith('## ⚪ 판단 보류')) delete s.reviewReport;
+    else
+      s.reviewReport.history = s.reviewReport.history.filter(
+        (line) => !line.includes(' · ⚪ 판단 보류 · '),
+      );
+  }
   const session = new Session(rt, journal, s);
   s.runId = runId;
   s.attempt = attempt;
@@ -151,6 +164,7 @@ export class Session {
     if (status) {
       this.s.status = status;
       this.s.reasonCode = reasonCode;
+      delete this.s.reasonDetailCode;
       if (reason) this.s.reason = reason;
       else delete this.s.reason;
     }

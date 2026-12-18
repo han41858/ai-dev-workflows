@@ -1,3 +1,4 @@
+import { detailCodes, reasonDetail } from './hold.ts';
 import { callProvider } from './transport.mjs';
 import { modelUsageFields } from './model-usage.mjs';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -15,10 +16,13 @@ const string = { type: 'string' };
 const integer = { type: 'integer' };
 const nullableText = { anyOf: [string, { type: 'null' }] };
 
+const detailSchema = { type: 'string', enum: ['none', ...detailCodes] };
+export const maxDevelopmentSummary = 1200;
 export const developmentSchema = object({
   status: { type: 'string', enum: ['completed', 'in_progress', 'needs_human'] },
   title: string,
   summary: string,
+  reasonDetailCode: detailSchema,
   edits: {
     type: 'array',
     items: object({ path: string, before: nullableText, after: nullableText }),
@@ -32,6 +36,7 @@ export const reviewSchema = object({
     enum: ['pass', 'changes_requested', 'needs_human'],
   },
   summary: string,
+  reasonDetailCode: detailSchema,
   verdict: { type: 'string', enum: ['approve', 'minor', 'major', 'hold'] },
   findings: {
     type: 'array',
@@ -122,8 +127,16 @@ function claudeAssistantContent(blocks) {
   });
 }
 
+// Older responses may omit this display-only field. Never retry to classify a hold.
+function validateResult(value, schema, label) {
+  if (value && typeof value === 'object' && !Array.isArray(value))
+    value.reasonDetailCode =
+      value.status === 'needs_human' ? reasonDetail(value.reasonDetailCode) : 'none';
+  validate(value, schema, label);
+}
+
 export function validateReview(value) {
-  validate(value, reviewSchema, 'review');
+  validateResult(value, reviewSchema, 'review');
   if (value.findings.length > maxReviewFindings)
     throw new Halt(
       'review_blocked',
@@ -149,9 +162,14 @@ export function validateReview(value) {
 }
 
 export function validateDevelopment(value, maxEdits) {
-  validate(value, developmentSchema, 'development');
-  if (!value.summary.trim() || value.summary.length > 1200 || value.edits.length > maxEdits)
-    throw new Error('개발 결과의 요약 또는 변경 수가 허용 범위를 벗어났습니다.');
+  validateResult(value, developmentSchema, 'development');
+  const errors = [];
+  if (!value.summary.trim()) errors.push('요약은 공백 외 문자가 필요합니다.');
+  if (value.summary.length > maxDevelopmentSummary)
+    errors.push(`요약 ${value.summary.length}자 제출, 최대 ${maxDevelopmentSummary}자입니다.`);
+  if (value.edits.length > maxEdits)
+    errors.push(`edits ${value.edits.length}개 제출, 최대 ${maxEdits}개입니다.`);
+  if (errors.length) throw new Error(errors.join(' '));
   if (
     value.status === 'completed' &&
     (value.title.length > 100 ||
@@ -241,7 +259,7 @@ export function createModels({
         // When possible, leave the last call available for one format correction.
         const finalOutput = finalTurn || (turnLimit > 2 && turn === turnLimit - 1);
         const guidance = finalOutput
-          ? '지금 최종 구조화 결과를 반환하세요. 근거가 부족하면 needs_human을 반환하고 진행을 막는 구체적인 이유를 설명하세요.'
+          ? '지금 최종 구조화 결과를 반환하세요. 근거가 부족하면 needs_human을 반환하고 reasonDetailCode를 선택하세요.'
           : `이번 요청을 포함해 남은 API 요청 횟수는 ${turnLimit - turn + 1}회입니다. 근거가 충분해지면 최종 구조화 결과를 반환하세요.`;
         if (isCodex) {
           // The fixed instructions open the input so they stay in the cached
@@ -446,7 +464,7 @@ export function createModels({
           )
             requiredStatus = 'changes_requested';
           const correction = requiredStatus ? ` 상태는 ${requiredStatus}로 유지하세요.` : '';
-          nextMessage = `출력 형식만 수정하거나 기존 작업을 막는 이유를 설명하세요. ${error.message}${correction} 기존 리뷰 지적은 모두 유지하세요.`;
+          nextMessage = `출력 형식만 수정하세요. ${error.message}${correction} 기존 리뷰 지적은 모두 유지하세요.`;
           remember();
           continue;
         }

@@ -3,7 +3,13 @@ import assert from 'node:assert/strict';
 import { createModels } from '../src/model/models.mjs';
 import { readConfig } from './fixtures.mjs';
 import { hash } from '../src/policy.ts';
-const pass = { status: 'pass', verdict: 'approve', findings: [], summary: '확인 완료' };
+const pass = {
+  status: 'pass',
+  reasonDetailCode: 'none',
+  verdict: 'approve',
+  findings: [],
+  summary: '확인 완료',
+};
 const codex = (v) =>
   Response.json({
     status: 'completed',
