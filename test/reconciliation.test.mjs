@@ -444,6 +444,7 @@ test('중단된 선행 이슈의 별도 PR 머지 후 대기 작업을 재요청
   const direct = {
     ...completed,
     number: 21,
+    merged_at: new Date(now).toISOString(),
     body: 'Closes #17',
     head: { ref: 'feature/fix', repo },
     merge_commit_sha: local.git('rev-parse', config.base),
@@ -497,6 +498,7 @@ function directFixture() {
   const direct = {
     ...completed,
     number: 21,
+    merged_at: new Date(now).toISOString(),
     head: { ref: 'feature/direct', repo },
     body: 'Closes #17',
   };
@@ -524,6 +526,30 @@ function directFixture() {
   const check = () => planFor(api, policy, key, { issue: 19, policy: state.policy }, next);
   return { child, prev, next, engine, direct, api, policy, check };
 }
+
+test('중단 시각보다 늦게 머지된 별도 종료 PR만 인정한다', async () => {
+  const f = directFixture();
+  for (const time of [new Date(now - 700000).toISOString(), old, undefined, null, 'invalid']) {
+    f.direct.merged_at = time;
+    assert.equal((await f.check()).ready, false, String(time));
+  }
+  f.direct.merged_at = new Date(now).toISOString();
+  assert.ok((await f.check()).ready);
+  f.prev.updatedAt = 'invalid';
+  assert.equal((await f.check()).ready, false);
+});
+
+test('선행 이슈 본문 체크박스와 설정 변경을 각각 대기 사유로 구분한다', async () => {
+  const f = directFixture();
+  f.child.body = '- [ ] 확인';
+  f.prev.scope = scope(f.child);
+  f.child.body = '- [x] 확인';
+  assert.match((await f.check()).reason, /제목.*본문/);
+  f.child.body = '- [ ] 확인';
+  assert.ok((await f.check()).ready);
+  f.prev.policy = 'different';
+  assert.match((await f.check()).reason, /ai-development.json/);
+});
 
 test('서명된 중단 상태와 별도 머지 증빙이 모두 필요하며 엔진 완료 검증은 우회하지 않는다', async () => {
   for (const status of ['needs_human', 'failed', 'ci_failed']) {

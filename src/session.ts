@@ -559,13 +559,13 @@ export async function childEvidence(
     return wait('이슈 또는 중단 라벨을 확인하세요.');
   if (prevIssue.state !== 'closed') return wait('완료를 기다리고 있습니다.');
   if (prevIssue.state_reason !== 'completed') return wait('완료로 종료되지 않았습니다.');
-  if (
-    predecessor &&
-    ((order && predecessor.parentOrder !== order) ||
-      predecessor.policy !== policy ||
-      predecessor.scope !== scope(prevIssue))
-  )
-    return wait('기존 순서, 정책 또는 작업 범위가 다릅니다.');
+  if (predecessor) {
+    if (order && predecessor.parentOrder !== order) return wait('기존 하위 이슈 순서와 다릅니다.');
+    if (predecessor.policy !== policy)
+      return wait('기록 당시의 .github/ai-development.json 설정과 다릅니다.');
+    if (predecessor.scope !== scope(prevIssue))
+      return wait('기록 당시의 이슈 제목 또는 본문과 다릅니다.');
+  }
 
   if (predecessor?.status !== 'completed') {
     // Only a separate PR can replace abandoned work. Never downgrade engine completion checks.
@@ -585,7 +585,11 @@ export async function childEvidence(
         return wait('엔진 작업 브랜치의 열린 PR을 확인하세요.');
     }
     if (!(await completedOnGitHub(repo, config, prevIssue, predecessor)))
-      return wait('이슈를 종료한 PR의 기준 브랜치 머지를 확인할 수 없습니다.');
+      return wait(
+        predecessor
+          ? '중단 후 이슈를 종료한 별도 PR의 기준 브랜치 머지를 확인할 수 없습니다.'
+          : '이슈를 종료한 PR의 기준 브랜치 머지를 확인할 수 없습니다.',
+      );
     return { source: predecessor ? 'direct' : 'github', record: predecessor };
   }
   if (

@@ -71,16 +71,18 @@ export async function blockers(repo: GitHub, issue: Json, body: boolean) {
   return { issues, pulls: [...refs.pulls] };
 }
 
-export async function mergedOnBase(repo: GitHub, c: Policy, n: number, directFor?: number) {
+export async function mergedOnBase(repo: GitHub, c: Policy, n: number, interrupted?: State) {
   const pr = await repo.call('/pulls/' + n, 'GET', undefined, true);
   if (
     !pr ||
     pr.number !== n ||
-    (directFor !== undefined &&
-      (!pr.head?.ref ||
-        pr.head.ref === 'ai/issue-' + directFor ||
+    (interrupted !== undefined &&
+      // Reopened issues can have older closing references. Require positive time evidence.
+      (!(Date.parse(pr.merged_at) > Date.parse(interrupted.updatedAt)) ||
+        !pr.head?.ref ||
+        pr.head.ref === 'ai/issue-' + interrupted.issue ||
         pr.body?.includes(
-          '<!-- ai-dev-workflows ' + c.repository + ' issue ' + directFor + ' -->',
+          '<!-- ai-dev-workflows ' + c.repository + ' issue ' + interrupted.issue + ' -->',
         ))) ||
     pr.merged !== true ||
     pr.base?.repo?.full_name !== c.repository ||
@@ -110,10 +112,7 @@ export async function completedOnGitHub(repo: GitHub, c: Policy, issue: Json, in
   )
     return false;
   for (const number of await repo.closingPulls(issue.node_id)) {
-    if (
-      number !== interrupted?.pullNumber &&
-      (await mergedOnBase(repo, c, number, interrupted?.issue))
-    )
+    if (number !== interrupted?.pullNumber && (await mergedOnBase(repo, c, number, interrupted)))
       return true;
   }
   return false;
