@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { reviewBody } from '../src/review-report.ts';
+import { encode } from '../src/github/journal.ts';
+import { recordReview, reviewBody } from '../src/review-report.ts';
 import { run } from '../src/pipeline.ts';
 import { project } from './fixtures.mjs';
 import { validateReview } from '../src/model/models.mjs';
@@ -54,6 +55,9 @@ test('비차단 지적은 정렬하고 PR과 요약에만 안전하게 표시한
   local.respond = (dev, result) => {
     if (dev) return result;
     const r = review('pass', 'approve', 'suggestion', 'improvement');
+    r.summary = 'password="demo secret text"';
+    r.findings[1].defect = 'AKIA' + 'Z'.repeat(16);
+    r.findings[1].fix = 'Authorization: Bearer demo-bearer';
     r.findings[0].evidence = '@owner\n</details> ![x](https://example.org) #99';
     return r;
   };
@@ -67,6 +71,8 @@ test('비차단 지적은 정렬하고 PR과 요약에만 안전하게 표시한
   assert.match(body, /src\/sum_test.mjs:2/);
   assert.doesNotMatch(body, /@owner|<\/details>|https:\/\/example.org|#99|node --test/);
   assert.ok(readFileSync(summary, 'utf8').includes('🟡 개선 권고'));
+  for (const output of [body, readFileSync(summary, 'utf8'), JSON.stringify(s.reviewReport)])
+    assert.doesNotMatch(output, /demo secret|demo-bearer|AKIAZ/);
   local.ci = 'failed';
   await run(rt, 'complete', hooks);
   assert.equal(local.reports.length, 1);
@@ -75,7 +81,8 @@ test('비차단 지적은 정렬하고 PR과 요약에만 안전하게 표시한
 
 test('운영 차단은 사람 확인으로 멈추고 승인과 자동 수정을 막는다', async (t) => {
   const { local, rt, hooks } = project(t, 'automatic');
-  local.respond = (dev, result) => (dev ? result : review('needs_human', 'hold', 'operational'));
+  local.respond = (dev, result) =>
+    dev ? result : review('needs_human', 'hold', 'blocker', 'operational');
   const s = await run(rt, 'develop', hooks);
   assert.equal(s.reasonCode, 'review_blocked');
   assert.equal(s.reviewed, undefined);
@@ -114,4 +121,37 @@ test('다른 후보의 리뷰나 CI를 재사용하지 않고 사용자 댓글�
   assert.equal(local.reports.length, 2);
   assert.match(local.reports[0].body, /⚪ 미확인.*필수 CI/);
   assert.match(local.reports[1].body, /진행 중.*필수 CI/);
+});
+
+test('리뷰 상한을 먼저 안내하고 일곱 번째 차단 지적을 버리거나 형식 교정으로 승인하지 않는다', async (t) => {
+  const { local, rt, hooks } = project(t, 'automatic');
+  let prompt;
+  local.respond = (dev, result, body) => {
+    if (dev) return result;
+    prompt = body;
+    return review('changes_requested', 'major', ...Array(6).fill('suggestion'), 'blocker');
+  };
+  const s = await run(rt, 'develop', hooks);
+  assert.match(prompt, /최대 6건/);
+  assert.match(prompt, /차단 지적을 우선/);
+  assert.equal(s.reasonCode, 'review_blocked');
+  assert.equal(s.status, 'needs_human');
+  assert.equal(s.reviewed, undefined);
+  assert.equal(local.modelCalls, 2);
+  assert.equal(local.mergeCount, 0);
+});
+
+test('한글 최대 길이 지적 6건과 최근 이력을 저장해도 서명 댓글에 여유가 남는다', async (t) => {
+  const { local, rt, hooks } = project(t, 'automatic');
+  const s = await run(rt, 'develop', hooks);
+  const r = review('changes_requested', 'major', ...Array(6).fill('blocker'));
+  r.summary = '가'.repeat(900);
+  for (const f of r.findings)
+    for (const field of ['defect', 'path', 'fix', 'impact', 'evidence'])
+      f[field] = '나'.repeat(350);
+  validateReview(r);
+  for (let i = 0; i < 5; i++) recordReview({ s }, r);
+  assert.equal(s.reviewReport.history.length, 3);
+  assert.equal(s.reviewReport.body.match(/🔴 머지 차단/g).length, 6);
+  assert.ok(encode(s, rt.key).length < 65536 - 16384);
 });

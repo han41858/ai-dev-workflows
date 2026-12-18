@@ -25,10 +25,17 @@ const ciLabels: Record<Ci, string> = {
 
 // Untrusted model text is always single-line inline code. Keep filenames intact.
 function literal(value: string, max = 160) {
-  const clean = value
-    .normalize('NFC')
+  const normalized = value.normalize('NFC').replace(/\p{Cf}/gu, '');
+  // Omit the whole field since quoted or multiline credentials can contain spaces.
+  if (
+    /(?:AKIA|ASIA)[A-Z0-9]{16}|(?:password|passwd|api[_-]?key|access[_-]?token|secret[_-]?key|authorization)["']?\s*[:=]|\bBearer\s+\S+/i.test(
+      normalized,
+    )
+  )
+    return '`[생략]`';
+  const clean = normalized
     .replace(/https?:\S+|(?:github_pat_|gh[pousr]_|sk-)[\w-]+/gi, '[생략]')
-    .replace(/[\p{Cc}\p{Cf}\x60<>@#]/gu, ' ')
+    .replace(/[\p{Cc}\x60<>@#]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   return (

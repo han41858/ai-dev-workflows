@@ -25,6 +25,7 @@ export const developmentSchema = object({
   },
 });
 
+export const maxReviewFindings = 6;
 export const reviewSchema = object({
   status: {
     type: 'string',
@@ -123,12 +124,16 @@ function claudeAssistantContent(blocks) {
 
 export function validateReview(value) {
   validate(value, reviewSchema, 'review');
+  if (value.findings.length > maxReviewFindings)
+    throw new Halt(
+      'review_blocked',
+      `리뷰 지적이 ${maxReviewFindings}건을 초과했습니다. 후보를 확인하고 재검토하세요.`,
+    );
   const blocking = value.findings.some((f) => f.level === 'blocker');
   const operational = value.findings.some((f) => f.level === 'operational');
   if (
     !value.summary.trim() ||
     value.summary.length > 900 ||
-    value.findings.length > 6 ||
     (value.status === 'pass' && (value.verdict !== 'approve' || blocking || operational)) ||
     (value.status === 'changes_requested' &&
       (!['minor', 'major'].includes(value.verdict) || !blocking || operational)) ||
@@ -414,6 +419,7 @@ export function createModels({
           if (result.status !== 'in_progress') return result;
         } catch (error) {
           if (
+            error instanceof Halt ||
             corrected ||
             finalTurn ||
             (mode === 'review' &&
