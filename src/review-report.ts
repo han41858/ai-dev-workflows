@@ -24,23 +24,25 @@ const ciLabels: Record<Ci, string> = {
 };
 
 // Untrusted model text is always single-line inline code. Keep filenames intact.
-function literal(value: string, max = 160) {
+const credentialPatterns = [
+  /(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{35}|(?:github_pat_|gh[pousr]_|\bsk-|xox[baprs]-)[\w-]+/i,
+  /(?:password|passwd|api[_-]?key|access[_-]?token|secret[_-]?key|authorization|\btoken|\bsecret)["']?\s*[:=]|\bBearer\s+\S+/i,
+  /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/i,
+];
+
+function literal(value: string, max = 160, line?: number) {
   const normalized = value.normalize('NFC').replace(/\p{Cf}/gu, '');
-  // Omit the whole field since quoted or multiline credentials can contain spaces.
-  if (
-    /(?:AKIA|ASIA)[A-Z0-9]{16}|(?:password|passwd|api[_-]?key|access[_-]?token|secret[_-]?key|authorization)["']?\s*[:=]|\bBearer\s+\S+/i.test(
-      normalized,
-    )
-  )
-    return '`[생략]`';
+  // Inspect compatibility variants without rewriting filenames or testing the line suffix.
+  const inspect = normalized.normalize('NFKC');
+  if (credentialPatterns.some((pattern) => pattern.test(inspect)))
+    return '`[인증정보 형식 감지로 생략]`';
   const clean = normalized
-    .replace(/https?:\S+|(?:github_pat_|gh[pousr]_|sk-)[\w-]+/gi, '[생략]')
+    .replace(/https?:\S+/gi, '[링크 생략]')
     .replace(/[\p{Cc}\x60<>@#]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  return (
-    '`' + (clean.length > max ? clean.slice(0, max).toWellFormed() + '…' : clean || '생략') + '`'
-  );
+  const text = clean.length > max ? clean.slice(0, max).toWellFormed() + '…' : clean || '생략';
+  return '`' + text + (line === undefined ? '' : ':' + line) + '`';
 }
 
 export function recordReview(ctx: Session, result: Json) {
@@ -53,7 +55,7 @@ export function recordReview(ctx: Session, result: Json) {
   const items = ordered.map((f) =>
     [
       '### ' + levels[f.level] + ' — ' + literal(f.defect),
-      '- ' + literal(f.path + ':' + f.line, 350),
+      '- ' + literal(f.path, 350, f.line),
       '- 근거 · ' + literal(f.evidence),
       '- 영향 · ' + literal(f.impact),
       '- 수정 방향 · ' + literal(f.fix),

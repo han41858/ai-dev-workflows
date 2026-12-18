@@ -155,3 +155,37 @@ test('한글 최대 길이 지적 6건과 최근 이력을 저장해도 서명 �
   assert.equal(s.reviewReport.body.match(/🔴 머지 차단/g).length, 6);
   assert.ok(encode(s, rt.key).length < 65536 - 16384);
 });
+
+test('인증정보 검사는 줄 번호를 제외하고 경로 원문과 생략 사유를 구분한다', () => {
+  const s = { base: 'a', head: 'b', pullNumber: 8, counts: {} };
+  const r = review('pass', 'approve', 'suggestion');
+  const f = r.findings[0];
+  f.path = 'config/task-runner/ａ/secret_key';
+  f.evidence = 'password: 필드 길이 검증이 빠졌습니다';
+  recordReview({ s }, r);
+  assert.ok(s.reviewReport.body.includes('config/task-runner/ａ/secret_key:2'));
+  assert.match(s.reviewReport.body, /근거 · .*인증정보 형식 감지로 생략/);
+  f.path = 'config/password=demo';
+  recordReview({ s }, r);
+  assert.doesNotMatch(s.reviewReport.body, /demo/);
+});
+
+test('전각·숨김 문자와 짧은 값도 검사하고 공개 이력에 인증정보를 남기지 않는다', () => {
+  const s = { base: 'a', head: 'b', pullNumber: 8, counts: {} };
+  const r = review('changes_requested', 'minor', 'blocker');
+  for (const value of [
+    'ｐassword＝demo',
+    'pass\u200bword=x',
+    'token: demo',
+    'secret = demo',
+    '-----BEGIN RSA PRIVATE KEY-----',
+    'xoxb-demo',
+    'AIza' + 'x'.repeat(35),
+    'ｇｈｐ_demo',
+  ]) {
+    r.findings[0].defect = value;
+    recordReview({ s }, r);
+    assert.match(s.reviewReport.brief, /인증정보 형식 감지로 생략/);
+    assert.ok(!JSON.stringify(s.reviewReport).includes(value));
+  }
+});
