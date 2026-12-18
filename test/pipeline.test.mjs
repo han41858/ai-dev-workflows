@@ -386,12 +386,33 @@ test('빈 요약은 기존 검증에서 거부하고 정제 후 빈 요약은 �
   assert.equal((await run(rt, 'develop', hooks)).reason, '개발자가 사람 확인을 요청했습니다.');
 });
 
-test('보완 중 개발 턴 소진은 한도 경고로 기록하되 기존 HEAD의 리뷰 전용 재개는 허용하지 않는다', async (t) => {
-  const { local, rt, hooks } = project(t, 'automatic');
-  rt.config.limits.turns = 1;
-  rt.config.limits.attempts = 1;
-  local.respond = (dev, result) => {
-    if (!dev)
+for (const phase of ['revision', 'validation', 'review']) {
+  test(phase + ' 한도 소진 후 이전 HEAD 재검토는 독립 리뷰 단계에서만 허용한다', async (t) => {
+    const { local, rt, hooks } = project(t, 'automatic');
+    rt.config.limits.turns = 1;
+    rt.config.limits.attempts = 1;
+    rt.config.limits.repairs = phase === 'review' ? 0 : 1;
+    let failed = false;
+    hooks.runner = (_dir, _image, stage) => {
+      if (
+        phase === 'validation' &&
+        local.modelCalls === 3 &&
+        stage.name === rt.config.checks[0].name &&
+        !failed
+      ) {
+        failed = true;
+        return { ok: false, diagnosis: '보완안 검사 실패' };
+      }
+      return { ok: true, ms: 1 };
+    };
+    local.respond = (dev, result) => {
+      if (local.modelCalls === 1 || (!dev && local.modelCalls > 2)) return result;
+      if (dev) {
+        if (phase === 'revision')
+          return { status: 'in_progress', title: '', edits: [], summary: '작성 중' };
+        result.edits[0] = { path: 'src/sum.mjs', before: 'a - b;', after: '(a - b);' };
+        return result;
+      }
       return {
         status: 'changes_requested',
         verdict: 'minor',
@@ -408,17 +429,22 @@ test('보완 중 개발 턴 소진은 한도 경고로 기록하되 기존 HEAD�
           },
         ],
       };
-    return local.modelCalls === 1
-      ? result
-      : { status: 'in_progress', title: '', edits: [], summary: '작성 중' };
-  };
-  const s = await run(rt, 'develop', hooks);
-  assert.equal(s.reasonCode, 'budget_exhausted');
-  assert.equal(s.phase, 'revision');
-  assert.ok(s.head && s.validated && !s.reviewed);
-  await assert.rejects(
-    run({ ...rt, runId: 124, resume: true, reviewHead: s.head }, 'develop', hooks),
-    { code: 'review_candidate' },
-  );
-  assert.equal(local.modelCalls, 3);
-});
+    };
+    const s = await run(rt, 'develop', hooks);
+    assert.equal(s.reasonCode, 'budget_exhausted');
+    assert.equal(s.phase, phase);
+    assert.equal(failed, phase === 'validation');
+    assert.ok(s.head && s.validated && !s.reviewed);
+    const retry = { ...rt, runId: 124, resume: true, reviewHead: s.head };
+    if (phase === 'review') {
+      const resumed = await run(retry, 'develop', hooks);
+      assert.equal(resumed.reviewed, s.validated);
+      assert.equal(resumed.counts.manual_review, 1);
+    } else {
+      const before = local.comment.body;
+      await assert.rejects(run(retry, 'develop', hooks), { code: 'review_candidate' });
+      assert.equal(local.comment.body, before);
+    }
+    assert.equal(local.modelCalls, 3);
+  });
+}

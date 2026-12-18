@@ -242,10 +242,10 @@ async function advance(ctx: Session, stage: 'develop' | 'complete', hooks: Hooks
         s.reviewed !== s.validated &&
         s.counts.development_runs === c.limits.attempts &&
         s.status === 'needs_human' &&
-        // An unfinished development turn does not authorize another review of the old HEAD.
+        // An unpublished candidate cannot authorize another review of the old HEAD.
         (s.reasonCode === 'review_blocked' ||
           (s.reasonCode === 'budget_exhausted' &&
-            !['development', 'ci_repair', 'revision'].includes(s.phase))),
+            !['development', 'ci_repair', 'revision', 'validation'].includes(s.phase))),
       'review_candidate',
       '한도를 소진한 미승인 후보의 전체 HEAD를 확인하세요.',
     );
