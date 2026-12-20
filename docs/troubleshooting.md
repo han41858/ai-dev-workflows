@@ -60,7 +60,13 @@
 - `manual_ci_attempt`에는 `ci_failed` 상태에서 현재 PR과 HEAD의 필수 워크플로 최신 실패 실행 ID와 시도를 `123456/2` 형식으로 입력합니다. 기준이 최신이고 모델 요청 한도가 남아 있을 때만 이슈당 한 번 추가 수정을 예약합니다. 해당 시도의 실패 Job과 단계 이름을 개발 모델에 전달합니다. 원본 로그는 전달하지 않습니다. 실패 Job이 없으면 `development_note`에 민감 정보를 제외한 실패 요약을 적어야 합니다. 게시 전 실패 근거를 다시 확인하며 새 HEAD는 격리 검사와 독립 리뷰, CI를 다시 거칩니다.
 - `confirm_sequence`는 [순서 재확정 절차](operations.md#실행-승인)를 따릅니다.
 
-미게시 작업에서 개발 실행 또는 모델 요청 한도가 소진되면 진행 댓글과 실행 요약에 제한을 안내하고 상태 표식의 `common.resumable`을 `false`로 기록합니다. 일반 재개가 막혀도 추가 승인 대상이면 입력값을 함께 표시합니다. 갱신 전 댓글은 다음 상태 저장 때 반영됩니다. `developer_blocked`의 `edit_scope`는 모델의 판단입니다. 엔진이 직접 편집을 거부하면 `protected_path`와 해당 규칙을 표시합니다. 파일명은 보호 목록에 명시된 고정 경로(`AGENTS.md`, `package.json`, `package-lock.json`, `.github/ai-development.json`)만 표시합니다.
+`common.resumable`은 중단·실패한 작업을 **같은 이슈에서 재개할 경로가 있는지** 표시합니다. 실제 재개 시 권한과 최신 상태를 다시 검사합니다. 기존 댓글에는 다음 상태 저장 때 반영됩니다.
+
+- 일반 재개 한도를 소진해도 추가 개발(`manual_development_attempt`)이나 독립 리뷰(`review_head`)가 가능하면 `true`입니다. 개발·리뷰 한도가 소진되고 추가 경로가 없으면 `false`입니다. 미확정 쓰기 대조와 리뷰를 마친 PR의 완료 절차는 모델 요청이 필요하지 않습니다. CI 실패 시 재검사와 추가 수정(`manual_ci_attempt`)을 구분합니다.
+- `sequence_changed`는 원래 순서와 선행 관계를 복원하거나, 아직 시작하지 않은 다음 순차 작업에서 `confirm_sequence`로 재확정할 수 있습니다. 실행 한도는 그대로 적용합니다.
+- `scope_changed`, `policy_changed`, `head_changed`는 기존 승인 범위·정책·작업 HEAD가 일치하지 않아 `false`입니다. 원상 복구한 경우 최신 중단 실행을 지정해 추가 개발을 바로 요청할 수 있습니다. 현재 조건이 일치해야 승인 횟수를 차감합니다.
+
+`developer_blocked`의 `edit_scope`는 모델의 판단입니다. 엔진이 직접 편집을 거부하면 `protected_path`와 해당 규칙을 표시합니다. 파일명은 보호 목록에 명시된 고정 경로(`AGENTS.md`, `package.json`, `package-lock.json`, `.github/ai-development.json`)만 표시합니다.
 
 추가 시도는 개발 또는 리뷰를 시작하기 전에 차감합니다. 기존 모델 요청·보완·게시 한도는 초기화하지 않습니다. 독립 리뷰에는 검증한 기준과 HEAD, 설정에 명시된 검사 단계 이름·명령과 단계별 성공을 제공합니다. 복합 명령의 개별 결과나 PR CI를 추정하지 않습니다. 검사 명령에는 비밀을 포함하지 마세요.
 

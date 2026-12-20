@@ -1,6 +1,15 @@
 import { ModelHold } from './model/hold.ts';
 import { failureKind, GithubUnavailable, reportError, reportHalt } from './diagnostic.ts';
-import { charge, decide, Halt, isSha, proof, requireThat, type State } from './policy.ts';
+import {
+  canRetryReview,
+  charge,
+  decide,
+  Halt,
+  isSha,
+  proof,
+  requireThat,
+  type State,
+} from './policy.ts';
 import { developmentLabel, has, type Json } from './github/client.ts';
 import { Development, type Hooks } from './development.ts';
 import { planFor, start, type Runtime, type Session } from './session.ts';
@@ -235,18 +244,7 @@ async function advance(ctx: Session, stage: 'develop' | 'complete', hooks: Hooks
     charge(s, 'manual_ci', 1);
   } else if (rt.reviewHead) {
     requireThat(
-      s.head === rt.reviewHead &&
-        (s.counts.requests ?? 0) < c.limits.requests &&
-        s.base &&
-        s.pullNumber &&
-        s.validated === proof(s.base, s.head) &&
-        s.reviewed !== s.validated &&
-        s.counts.development_runs === c.limits.attempts &&
-        s.status === 'needs_human' &&
-        // An unpublished candidate cannot authorize another review of the old HEAD.
-        (s.reasonCode === 'review_blocked' ||
-          (s.reasonCode === 'budget_exhausted' &&
-            !['development', 'ci_repair', 'revision', 'validation'].includes(s.phase))),
+      s.head === rt.reviewHead && canRetryReview(s, c.limits),
       'review_candidate',
       '한도를 소진한 미승인 후보의 전체 HEAD를 확인하세요.',
     );

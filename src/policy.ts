@@ -423,15 +423,25 @@ export interface State {
   lastNote?: { runId: number; digest: string };
 }
 export const proof = (base: string, head: string) => base + ':' + head;
-export function changedApproval(s: State) {
-  return ['scope_changed', 'policy_changed', 'sequence_changed', 'head_changed'].includes(
-    s.reasonCode ?? '',
+export function canRetryReview(s: State, limits: Policy['limits']) {
+  return Boolean(
+    s.head &&
+    (s.counts.requests ?? 0) < limits.requests &&
+    s.base &&
+    s.pullNumber &&
+    s.validated === proof(s.base, s.head) &&
+    s.reviewed !== s.validated &&
+    s.counts.development_runs === limits.attempts &&
+    s.status === 'needs_human' &&
+    // An unpublished candidate cannot authorize another review of the old HEAD.
+    (s.reasonCode === 'review_blocked' ||
+      (s.reasonCode === 'budget_exhausted' &&
+        !['development', 'ci_repair', 'revision', 'validation'].includes(s.phase))),
   );
 }
 export function canExtendDevelopment(s: State, limits: Policy['limits']) {
   return (
     ['needs_human', 'failed'].includes(s.status) &&
-    !changedApproval(s) &&
     !s.head &&
     !s.pullNumber &&
     !s.pending &&
