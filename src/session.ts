@@ -163,6 +163,7 @@ export class Session {
   async save(status?: Status, phase?: string, reasonCode?: string, reason?: string) {
     if (status) {
       this.s.status = status;
+      delete this.s.failureKind;
       this.s.reasonCode = reasonCode;
       delete this.s.reasonDetailCode;
       if (reason) this.s.reason = reason;

@@ -75,3 +75,24 @@ export function reportError(error: unknown, stage: string, phase?: string) {
     }),
   );
 }
+
+// Only bounded categories reach the public journal. A call site does not prove a provider fault.
+export function failureKind(error: unknown, code: string, phase: string) {
+  const cause = errorCode(error);
+  if (
+    code === 'validation_timeout' ||
+    cause === 'ETIMEDOUT' ||
+    cause === 'UND_ERR_CONNECT_TIMEOUT' ||
+    (error instanceof Error && error.name === 'TimeoutError')
+  )
+    return 'timeout';
+  if (code === 'validation_unavailable' || error instanceof GithubUnavailable || cause)
+    return 'environment';
+  if (code === 'repeated_validation' || code === 'baseline_failed' || code.startsWith('check_'))
+    return 'validation';
+  if (code === 'execution_error')
+    return ['development', 'review', 'revision', 'ci_repair'].includes(phase)
+      ? 'model_step'
+      : 'unknown';
+  return undefined;
+}

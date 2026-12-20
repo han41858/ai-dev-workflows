@@ -1,5 +1,5 @@
 import { ModelHold } from './model/hold.ts';
-import { GithubUnavailable, reportError, reportHalt } from './diagnostic.ts';
+import { failureKind, GithubUnavailable, reportError, reportHalt } from './diagnostic.ts';
 import { charge, decide, Halt, isSha, proof, requireThat, type State } from './policy.ts';
 import { developmentLabel, has, type Json } from './github/client.ts';
 import { Development, type Hooks } from './development.ts';
@@ -257,8 +257,10 @@ async function advance(ctx: Session, stage: 'develop' | 'complete', hooks: Hooks
   const dev = new Development(ctx, hooks);
   try {
     await dev.source();
-    if (failure) await dev.develop('ci_repair', { failedCI: failure });
-    else if (!s.head) await dev.develop('development');
+    if (failure) {
+      s.lastRepair = { phase: 'ci_repair', reason: 'required_ci_failed', result: 'pending' };
+      await dev.develop('ci_repair', { failedCI: failure });
+    } else if (!s.head) await dev.develop('development');
     await dev.draft();
     await dev.review();
   } finally {
@@ -305,7 +307,9 @@ export async function run(
         size: error.size,
       });
     ctx.s.status = state;
-    ctx.s.reasonCode = code;
+    ctx.s.reasonCode = code || 'unknown';
+    ctx.s.failureKind = failureKind(error, code, ctx.s.phase);
+    if (ctx.s.lastRepair?.result === 'pending') ctx.s.lastRepair.result = 'interrupted';
     if (error instanceof ModelHold) ctx.s.reasonDetailCode = error.reasonDetailCode;
     else delete ctx.s.reasonDetailCode;
     ctx.s.reason =

@@ -237,7 +237,9 @@ export function docker(dir: string, image: string, step: Stage, changed: string[
       } catch {}
     if (!fail.status || [125, 126, 127].includes(fail.status))
       throw new Halt(
-        'validation_unavailable',
+        (fail as { code?: string }).code === 'ETIMEDOUT'
+          ? 'validation_timeout'
+          : 'validation_unavailable',
         step.name + ' 검사 환경 또는 제한 시간을 확인하세요.',
       );
     const lines = String(fail.stdout) + '\n' + String(fail.stderr);

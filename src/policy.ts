@@ -378,6 +378,12 @@ export interface State {
   summary?: string;
   counts: Record<string, number>;
   lastFinding?: string;
+  failureKind?: 'environment' | 'timeout' | 'validation' | 'model_step' | 'unknown';
+  lastRepair?: {
+    phase: string;
+    reason: string;
+    result: 'pending' | 'passed' | 'failed' | 'repeated' | 'interrupted';
+  };
   // Display only. Never evidence for approval, resumption, or merge.
   reviewReport?: {
     structuredHolds?: true;

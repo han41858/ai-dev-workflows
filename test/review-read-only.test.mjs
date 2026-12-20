@@ -87,6 +87,9 @@ test('독립 리뷰의 read_file만 현재 후보의 지정 파일을 요청할 
     Development.prototype.ask.call({ ctx, work, model: { run: async (input) => input } }, mode, {});
   const read = (input, file) => input.inspect('read_file', { path: file, line: 1 });
   const dev = await ask('development');
+  assert.deepEqual(JSON.parse(dev.context).postSubmissionCI, ctx.config.ci.jobs);
+  assert.match(dev.instructions, /게시 전 필수/);
+  assert.match(dev.instructions, /후속 검사/);
   assert.equal(read(dev, path), '조회할 수 없습니다.');
   assert.equal(JSON.parse(dev.context).reviewReadOnly, undefined);
   const review = await ask('review');

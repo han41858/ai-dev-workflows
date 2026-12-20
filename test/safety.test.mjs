@@ -179,6 +179,8 @@ test('검사 도구를 사용할 수 없으면 게시하지 않는다', async (t
   };
   const state = await run(rt, 'develop', hooks);
   assert.equal(state.reasonCode, 'validation_unavailable');
+  assert.equal(state.failureKind, 'environment');
+  assert.equal(state.counts.repairs ?? 0, 0);
   assert.equal(local.prCount, 0);
   assert.equal(await rt.repo.head('ai/issue-7'), null);
 });
@@ -221,4 +223,48 @@ test('자동 머지 전 최신 필수 검사 강제가 없으면 머지하지 �
   assert.equal(local.prCount, 1);
   assert.equal(local.pr.draft, false);
   assert.equal(local.mergeCount, 0);
+});
+
+for (const same of [true, false]) {
+  test('반복 검사 진단 구분 ' + same, async (t) => {
+    const { local, rt, hooks } = project(t, 'automatic');
+    rt.config.limits.stageRepairs = 3;
+    let attempts = 0;
+    hooks.runner = (_dir, _image, stage) => {
+      if (stage.name !== 'test' || ++attempts % 2 === 0 || attempts > 4) return { ok: true };
+      return {
+        ok: false,
+        diagnosis: 'test exit 1 src/sum.mjs ' + (attempts === 1 || same ? 'TS1234' : 'TS5678'),
+      };
+    };
+    const s = await run(rt, 'develop', hooks);
+    assert.equal(s.counts.repairs, same ? 1 : 2);
+    assert.equal(s.lastRepair.result, same ? 'repeated' : 'passed');
+    assert.equal(local.prCount, same ? 0 : 1);
+    if (same) assert.equal(s.reasonCode, 'repeated_validation');
+    assert.doesNotMatch(local.comment.body, /TS1234|TS5678/);
+  });
+}
+
+test('실행 오류 분류는 정해진 범주만 사용한다', async () => {
+  const { failureKind } = await import('../src/diagnostic.ts');
+  assert.equal(failureKind(new Error('비공개'), 'execution_error', 'development'), 'model_step');
+  assert.equal(
+    failureKind({ cause: { code: 'ETIMEDOUT' } }, 'execution_error', 'review'),
+    'timeout',
+  );
+  assert.equal(failureKind({ code: 'ECONNRESET' }, 'execution_error', 'review'), 'environment');
+  assert.equal(failureKind({}, 'execution_error', 'preflight'), 'unknown');
+});
+test('CI 후속 검사를 개발자에게 전달하고 실제 필수 검사 실패는 게시를 차단한다', async (t) => {
+  const { local, rt, hooks } = project(t, 'automatic');
+  local.respond = (dev, result, body) => {
+    if (dev) assert.match(body, /postSubmissionCI/);
+    return result;
+  };
+  hooks.runner = (_dir, _image, step) => ({ ok: step.name !== 'test', diagnosis: 'test TS1234' });
+  const s = await run(rt, 'develop', hooks);
+  assert.equal(s.reasonCode, 'baseline_failed');
+  assert.equal(s.failureKind, 'validation');
+  assert.equal(local.prCount, 0);
 });

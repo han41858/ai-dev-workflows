@@ -96,3 +96,9 @@ GitHub REST GET은 응답 전에 `EPIPE`, `ECONNRESET`, `UND_ERR_SOCKET`, `ETIME
 [Actions 검증 게시](configuration.md#작업-브랜치-프리뷰-연결)에서는 두 작성자가 모두 `github-actions[bot]`인지 확인합니다. Status의 `log_url`이 가리키는 지정 워크플로가 기본 브랜치에서 성공했고 현재 시도에 해당하는 검증 아티팩트가 하나만 남아 있어야 합니다. 누락·만료되면 프로젝트에서 배포를 다시 검증하고 게시하세요.
 
 Vercel 직접 게시가 보류되면 Deployment와 최신 Status의 작성자가 모두 `vercel[bot]`(Bot, ID 35613825)이고 최신 상태가 `success`인지 확인합니다. URL의 프로젝트·소유자와 빌드 ID(소문자 영숫자 9자리)를 확인합니다. 봇 ID나 주소 규격 변경이 의심되면 실제 응답을 `src/preview.ts` 및 `src/policy.ts`와 대조합니다.
+
+## 보완 중단과 표시 범위
+
+- 같은 후보 보완 과정에서 바로 전과 편집 내용·검사 단계·정제된 진단이 같고 구체적인 오류 코드도 있으면 두 번째 실패에서 `repeated_validation`으로 보류합니다. 종료 코드만 같거나 편집이 다르면 기존 단계별·누적 한도를 적용합니다.
+- 검사 환경을 실행할 수 없거나 제한 시간이 지나면 각각 `validation_unavailable`, `validation_timeout`으로 중단합니다. 이 실패로 추가 보완을 차감하지 않습니다. 이미 사용한 보완·요청과 누적 실행 한도는 재개해도 유지합니다.
+- 오류 분류는 검사(validation), 환경(environment), 시간 초과(timeout), 모델 처리 단계(model_step), 미분류(unknown)를 구별합니다. 모델 처리 단계는 공급자 장애의 증거가 아닙니다. 최근 보완의 단계·사유와 결과를 표시합니다. passed는 후보의 게시 전 검사 통과만 뜻합니다. PR의 CI와 독립 리뷰는 별도로 확인합니다.
