@@ -1,0 +1,303 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { parse } from 'yaml';
+import { install } from '../scripts/installation.ts';
+import { plan } from '../scripts/sync/plan.ts';
+import { api, targets, snapshot, source } from '../scripts/sync/github.ts';
+import { publish, merge } from '../scripts/sync/publish.ts';
+const old = 'a'.repeat(40),
+  version = 'b'.repeat(64),
+  base = 'c'.repeat(40),
+  sha = 'd'.repeat(40),
+  tree = 'e'.repeat(40);
+const doc = '# AGENTS.md\n\n소개\n\n## 작업 원칙\n\n[링크](docs/a.md)';
+const src = {
+  engine: { sha: version, changed: async () => true },
+  native: {
+    sha,
+    changed: async () => true,
+    read: async (ref) => (ref === old ? doc : doc + '\n\n추가'),
+  },
+};
+const block =
+  '앞\n<!-- ai-native:begin ' + old + ' -->\n\n' + doc + '\n\n<!-- ai-native:end -->\n뒤';
+test('관리 영역만 갱신하고 상대 링크와 원본 SHA 링크 방식을 보존한다', async () => {
+  for (const local of [true, false]) {
+    const link = 'https://github.com/han41858/ai-native/blob/';
+    const text = local ? block : block.replace('(docs/', '(' + link + old + '/docs/');
+    const { changes, ci } = await plan('', new Map([['AGENTS.md', text]]), src);
+    const next = changes.get('AGENTS.md');
+    assert.equal(
+      next,
+      text.replaceAll(old, sha).replace('\n\n<!-- ai-native:end', '\n\n추가\n\n<!-- ai-native:end'),
+    );
+    assert.equal(ci, undefined);
+    assert.equal((await plan('', changes, src)).changes.size, 0);
+  }
+});
+test('수동 변경, 관리 경계 중복과 손상은 보류한다', async () => {
+  for (const body of [block.replace('소개', '수정'), block + block, block.replace('end', 'broken')])
+    await assert.rejects(plan('', new Map([['AGENTS.md', body]]), src));
+});
+test('기본 호출부와 부가 참조를 함께 갱신하고 셸 검색 패턴을 유지한다', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'sync-test-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = join(root, '.github/workflows');
+  mkdirSync(dir, { recursive: true });
+  for (const f of ['ai-development.json', 'ci.yml'])
+    writeFileSync(
+      join(f === 'ci.yml' ? dir : join(root, '.github'), f),
+      readFileSync('examples/automatic/' + f),
+    );
+  install(root, old);
+  const files = new Map(
+    readdirSync(dir).map((f) => ['.github/workflows/' + f, readFileSync(join(dir, f), 'utf8')]),
+  );
+  const extra = '.github/workflows/other.yml';
+  files.set(
+    extra,
+    '  ENGINE_SHA: ' + old + ' # pinned\n  grep han41858/ai-dev-workflows@[[:xdigit:]]+',
+  );
+  files.set('AGENTS.md', block);
+  const { changes } = await plan(root, files, src);
+  assert.equal(changes.size, 5);
+  assert.ok(changes.get('AGENTS.md').includes('추가'));
+  changes.delete('AGENTS.md');
+  for (const [path, value] of changes)
+    assert.equal(value, files.get(path).replaceAll(old, version));
+  files.set(extra, '  uses: han41858/ai-dev-workflows@main');
+  await assert.rejects(plan(root, files, src));
+});
+test('미도입·잘린 트리·링크 경로를 구별하고 읽기 토큰으로 쓰지 않는다', async () => {
+  assert.equal((await plan('', new Map(), src)).adopted, false);
+  await assert.rejects(snapshot(async () => ({ truncated: true }), 'sample', sha, src));
+  await assert.rejects(
+    snapshot(async () => ({ tree: [{ path: 'AGENTS.md', mode: '120000' }] }), 'sample', sha, src),
+  );
+  await assert.rejects(api('fake')('example', 'POST'));
+  const item = { owner: { login: 'han41858' }, name: 'sample' };
+  assert.deepEqual(
+    await targets(async () => ({
+      repositories: [item, { ...item, archived: true }, { ...item, name: 'ai-native' }],
+    })),
+    ['sample'],
+  );
+});
+test('원본보다 앞선 버전은 내리지 않고 무관한 변경은 생략한다', async () => {
+  for (const status of ['ahead', 'diverged']) {
+    const s = await source(
+      async (p) =>
+        p.includes('compare/') ? { status, files: [{ filename: 'README.md' }] } : { sha },
+      'ai-native',
+      '',
+      '',
+      /^docs/,
+    );
+    if (status === 'ahead') assert.equal(await s.changed(old), false);
+    else await assert.rejects(s.changed(old));
+  }
+});
+const change = {
+  repo: 'sample',
+  branch: 'dev',
+  base,
+  bot: 'sync[bot]',
+  changes: new Map([['AGENTS.md', block]]),
+  ci: { workflow: 'ci.yml', jobs: ['검증'] },
+};
+const ref = 'sync/common-' + base;
+const pr = {
+  number: 7,
+  user: { login: change.bot },
+  head: { ref, sha, repo: { full_name: 'han41858/sample' } },
+  base: { ref: 'dev', sha: base },
+  state: 'open',
+  mergeable: true,
+  mergeable_state: 'clean',
+};
+const pending = { ...change, ref, sha, tree, number: 7 };
+const approved = version + ':' + sha;
+function fixture(over = {}) {
+  const writes = [];
+  const get = async (path, method = 'GET', body) => {
+    if (method !== 'GET') writes.push([method, path, body]);
+    if (path.endsWith('commits/main')) return { sha: path.includes('ai-native') ? sha : version };
+    if (path.endsWith('commits/dev'))
+      return { sha: writes.some(([m]) => m === 'PUT') ? old : base };
+    if (path.includes('pulls?')) return over.existing ?? [];
+    if (path.includes('matching-refs')) return [];
+    if (path.includes('compare/'))
+      return {
+        status: 'ahead',
+        total_commits: 1,
+        commits: [
+          { author: pr.user, committer: pr.user, parents: [{}], commit: { tree: { sha: tree } } },
+        ],
+      };
+    if (path.endsWith('git/trees')) return { sha: tree };
+    if (path.endsWith('git/commits')) return { sha };
+    if (path.includes('git/commits/')) return { tree: { sha: tree } };
+    if (path.endsWith('git/refs')) return {};
+    if (path.includes('reviews?')) return over.reviews ?? [];
+    if (path.endsWith('/merge')) return { merged: true, sha: old };
+    if (path.endsWith('/pulls') || path.endsWith('/pulls/7')) return over.pr ?? pr;
+    if (path.includes('runs?event=')) {
+      const file = path.split('/workflows/')[1].split('/')[0];
+      return {
+        workflow_runs: [
+          {
+            status: 'completed',
+            conclusion: 'success',
+            head_sha: sha,
+            head_branch: ref,
+            event: 'pull_request',
+            head_repository: pr.head.repo,
+            path: '.github/workflows/' + file,
+            id: file === 'ci.yml' ? 1 : 2,
+            ...over.run,
+          },
+        ],
+      };
+    }
+    if (path.includes('jobs?'))
+      return {
+        total_count: 1,
+        jobs: [
+          {
+            name: path.includes('/1/') ? '검증' : '자동 개발 호환성',
+            conclusion: over.job ?? 'success',
+          },
+        ],
+      };
+    if (path.includes('runs?per_page'))
+      return { workflow_runs: over.active ? [{ status: 'queued' }] : [] };
+    throw Error(path);
+  };
+  return { get, writes };
+}
+test('새 PR 한 건을 만들고 같은 트리의 기존 PR은 재사용한다', async () => {
+  const first = fixture();
+  assert.deepEqual(await publish(first.get, change, src), pending);
+  assert.equal(first.writes.filter(([, p]) => p.endsWith('/pulls')).length, 1);
+  const repeat = fixture({ existing: [pr] });
+  assert.deepEqual(await publish(repeat.get, change, src), pending);
+  assert.equal(repeat.writes.length, 1);
+  for (const existing of [[{ ...pr, user: { login: 'person' } }], [pr, pr]]) {
+    const f = fixture({ existing });
+    await assert.rejects(publish(f.get, change, src));
+    assert.equal(f.writes.length, 0);
+  }
+});
+test('승인한 원본과 두 필수 검사를 대조한 뒤 검사한 HEAD만 squash한다', async () => {
+  const f = fixture();
+  assert.equal(await merge(f.get, pending, src, approved), true);
+  assert.deepEqual(f.writes, [
+    ['PUT', 'repos/han41858/sample/pulls/7/merge', { sha, merge_method: 'squash' }],
+  ]);
+});
+test('검사 실패·생략, 진행 중 개발, 리뷰 차단, 다른 SHA, 미승인은 머지하지 않는다', async () => {
+  for (const over of [
+    { job: 'skipped' },
+    { run: { conclusion: 'failure' } },
+    { run: { head_sha: base } },
+    { reviews: [{ state: 'CHANGES_REQUESTED' }] },
+    { pr: { ...pr, head: { ...pr.head, sha: base } } },
+    { pr: { ...pr, mergeable_state: 'blocked' } },
+    { approved: '' },
+  ]) {
+    const f = fixture(over);
+    await assert.rejects(merge(f.get, pending, src, over.approved ?? approved));
+    assert.equal(f.writes.length, 0);
+  }
+  const fullPage = fixture({
+    reviews: Array.from({ length: 100 }, () => ({ state: 'COMMENTED' })),
+  });
+  await assert.rejects(merge(fullPage.get, pending, src, approved), { message: 'review-limit' });
+  assert.deepEqual(fullPage.writes, []);
+  for (const over of [{ active: true }, { run: { status: 'in_progress' } }]) {
+    const f = fixture(over);
+    assert.equal(await merge(f.get, pending, src, approved), false);
+    assert.equal(f.writes.length, 0);
+  }
+});
+test('중앙 동기화는 매일 06시 KST 한 번과 수동 실행만 허용한다', () => {
+  const w = parse(readFileSync('.github/workflows/sync.yml', 'utf8'));
+  assert.deepEqual(Object.keys(w.on).sort(), ['schedule', 'workflow_dispatch']);
+  assert.deepEqual(w.on.schedule, [{ cron: '0 21 * * *' }]);
+  assert.equal(w.on.workflow_dispatch.inputs.preview.default, true);
+  assert.equal(w.concurrency['cancel-in-progress'], false);
+  assert.match(w.jobs.sync.if, /github.ref == 'refs\/heads\/main'/);
+  assert.equal(w.jobs.sync.environment, 'common-sync');
+  const run = w.jobs.sync.steps.at(-1);
+  assert.match(run.env.MODE, /inputs.preview && 'preview'/);
+  assert.equal(run.run, 'node scripts/sync/run.ts');
+});
+
+test('지침 변경 때만 README와 docs 직속 문서의 기존 고정 링크 및 검토 기록을 함께 갱신한다', async () => {
+  const link = 'https://github.com/han41858/ai-native/blob/' + old + '/docs/a.md';
+  const record = '| 검토한 ai-native 커밋      | `' + old + '`    |';
+  const docs = {
+    'AGENTS.md': link + '\n' + block,
+    'README.md': '[링크](' + link + '#section) ' + old,
+    'docs/development.md': record + '\n' + link + '\n| 기타 | `' + old + '` |',
+    'docs/guide.md': link,
+    'docs/sub/other.md': link,
+    'docs/plain.md': old,
+  };
+  const calls = [];
+  const get = async (path) => {
+    if (path.includes('/trees/'))
+      return {
+        tree: Object.keys(docs).map((path, i) => ({
+          path,
+          type: 'blob',
+          mode: '100644',
+          sha: String(i).repeat(40),
+        })),
+      };
+    const name = Object.keys(docs)[Number(path.at(-1))];
+    calls.push(name);
+    return {
+      encoding: 'base64',
+      size: docs[name].length,
+      content: Buffer.from(docs[name]).toString('base64'),
+    };
+  };
+  const { changes } = await snapshot(get, 'sample', base, src);
+  assert.equal(changes.size, 4);
+  assert.ok(changes.get('AGENTS.md').startsWith(link.replace(old, sha)));
+  assert.equal(changes.get('README.md'), docs['README.md'].replace(old, sha));
+  assert.equal(
+    changes.get('docs/development.md'),
+    record.replace(old, sha) + '\n' + link.replace(old, sha) + '\n| 기타 | `' + old + '` |',
+  );
+  assert.equal(changes.get('docs/guide.md'), link.replace(old, sha));
+  assert(!calls.includes('docs/sub/other.md'));
+  calls.length = 0;
+  docs['AGENTS.md'] = changes.get('AGENTS.md');
+  await snapshot(get, 'sample', base, src);
+  assert.deepEqual(calls, ['AGENTS.md']);
+});
+test('전진한 기본 브랜치의 기존 PR은 쓰기 없이 별도 보류한다', async () => {
+  const f = fixture({ existing: [{ ...pr, head: { ...pr.head, ref: 'sync/common-' + old } }] });
+  await assert.rejects(publish(f.get, change, src), { message: 'base-advanced' });
+  assert.deepEqual(f.writes, []);
+});
+
+test('진단에는 허용한 상태 코드만 남기고 제품명과 본문은 버린다', async () => {
+  const { diagnostic } = await import('../scripts/sync/diagnostics.ts');
+  assert.equal(diagnostic(new Error('private/path secret')), 'unexpected');
+  for (const [message, want] of [
+    ['github-403', 'github-403'],
+    ['ci-jobs', 'ci-jobs'],
+    ['github-404 secret', 'validation'],
+  ]) {
+    assert.throws(
+      () => assert(false, message),
+      (error) => diagnostic(error) === want,
+    );
+  }
+});
