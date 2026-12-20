@@ -1,0 +1,169 @@
+import { strict as assert } from 'node:assert';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { isSha, safePath } from '../../src/policy.ts';
+import { plan, type Files, type Sources } from './plan.ts';
+
+export const owner = 'han41858';
+export const engine = 'ai-dev-workflows',
+  native = 'ai-native';
+type Entry = { path: string; mode: string; type: string; sha: string };
+export type Api = (path: string, method?: string, body?: unknown) => Promise<any>;
+export function api(token: string, write = false): Api {
+  assert(token);
+  return async (path, method = 'GET', body) => {
+    assert(method === 'GET' || write);
+    for (let i = 0; ; i++) {
+      const r = await fetch('https://api.github.com/' + path, {
+        method,
+        redirect: 'error',
+        signal: AbortSignal.timeout(25000),
+        headers: {
+          Authorization: 'Bearer ' + token,
+          Accept: 'application/vnd.github+json',
+          'Content-Type': 'application/json',
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      if (method === 'GET' && i < 2 && [429, 502, 503, 504].includes(r.status)) {
+        await sleep(2000 * (i + 1));
+        continue;
+      }
+      assert(r.ok, 'github-' + r.status);
+      return r.json();
+    }
+  };
+}
+export const prefix = (repo: string) => {
+  assert(/^[a-z0-9][a-z0-9_.-]*$/i.test(repo));
+  return 'repos/' + owner + '/' + repo + '/';
+};
+export async function head(get: Api, repo: string, branch: string) {
+  const sha = (await get(prefix(repo) + 'commits/' + encodeURIComponent(branch))).sha;
+  assert(isSha(sha));
+  return sha;
+}
+export async function targets(get: Api) {
+  const repos: string[] = [];
+  for (let page = 1; ; page++) {
+    const { repositories } = await get('installation/repositories?per_page=100&page=' + page);
+    for (const r of repositories) {
+      assert(r.owner.login === owner);
+      if (!r.archived && !r.disabled && !r.fork && ![engine, native].includes(r.name))
+        repos.push(r.name);
+    }
+    if (repositories.length < 100) return repos;
+  }
+}
+export async function source(
+  get: Api,
+  repo: string,
+  workflow: string,
+  job: string,
+  pattern: RegExp,
+) {
+  const path = prefix(repo);
+  const sha = await head(get, repo, 'main');
+  if (repo === engine) {
+    const { workflow_runs: runs } = await get(
+      path + 'actions/workflows/' + workflow + '/runs?event=push&branch=main&head_sha=' + sha,
+    );
+    const run = runs[0];
+    assert(
+      run?.head_sha === sha &&
+        run.head_repository.full_name === owner + '/' + repo &&
+        run.event === 'push' &&
+        run.head_branch === 'main' &&
+        run.path === '.github/workflows/' + workflow,
+    );
+    assert(run.conclusion === 'success');
+    const { jobs } = await get(path + 'actions/runs/' + run.id + '/jobs');
+    assert(jobs.some((j: any) => j.name === job && j.conclusion === 'success'));
+  }
+  const cache = new Map<string, boolean>();
+  return {
+    sha,
+    async changed(old: string) {
+      assert(isSha(old));
+      if (!cache.has(old)) {
+        const diff = await get(path + 'compare/' + old + '...' + sha);
+        assert(diff.status === 'ahead' && diff.files.length < 300);
+        cache.set(
+          old,
+          diff.files.some(
+            (f: any) => pattern.test(f.filename) || pattern.test(f.previous_filename ?? ''),
+          ),
+        );
+      }
+      return cache.get(old)!;
+    },
+  };
+}
+export async function sources(get: Api): Promise<Sources> {
+  const e = await source(
+    get,
+    engine,
+    'ci.yml',
+    '엔진 및 회귀 테스트',
+    /^(src\/|action\.ya?ml$|templates\/ai-|scripts\/(?:installation|check)\.ts$|package(?:-lock)?\.json$)/,
+  );
+  const n = await source(get, native, '', '', /^(AGENTS\.md$|docs\/.*\.md$)/);
+  const guide = await get(prefix(native) + 'contents/AGENTS.md?ref=' + n.sha);
+  const text = Buffer.from(guide.content, 'base64').toString('utf8');
+  assert(
+    text.startsWith('# AGENTS.md\n') &&
+      text.includes('\n## 작업 원칙\n') &&
+      !/<!--\s*ai-native:|^(?:<<<<<<<|=======|>>>>>>>)/m.test(text),
+  );
+  const links = [...text.matchAll(/\]\((?!https?:\/\/|#)([^)#]+)(?:#[^)]*)?\)/g)].map((m) => m[1]);
+  assert(links.length);
+  const tree = await get(prefix(native) + 'git/trees/' + n.sha + '?recursive=1');
+  assert(!tree.truncated);
+  for (const link of new Set(links))
+    assert(
+      /^docs\/[a-z0-9-]+\.md$/.test(link) &&
+        tree.tree.some(
+          (f: Entry & { size: number }) => f.path === link && f.mode === '100644' && f.size > 0,
+        ),
+    );
+  return {
+    engine: e,
+    native: {
+      ...n,
+      async read(sha: string) {
+        assert(isSha(sha));
+        const file = await get(prefix(native) + 'contents/AGENTS.md?ref=' + sha);
+        assert(file.encoding === 'base64');
+        return Buffer.from(file.content, 'base64').toString('utf8');
+      },
+    },
+  };
+}
+export async function snapshot(get: Api, repo: string, sha: string, sources: Sources) {
+  const path = prefix(repo);
+  const data = await get(path + 'git/trees/' + sha + '?recursive=1');
+  assert(!data.truncated);
+  const entries: Entry[] = data.tree.filter((e: Entry) =>
+    /^(AGENTS\.md|\.github\/(ai-development\.json|workflows\/[^/]+\.ya?ml))$/.test(e.path),
+  );
+  const files: Files = new Map();
+  const dir = mkdtempSync(join(tmpdir(), 'sync-'));
+  try {
+    mkdirSync(join(dir, '.github/workflows'), { recursive: true });
+    for (const e of entries) {
+      assert(safePath(e.path) && e.mode === '100644' && e.type === 'blob' && isSha(e.sha));
+      const blob = await get(path + 'git/blobs/' + e.sha);
+      assert(blob.encoding === 'base64' && blob.size < 1024 * 1024);
+      const content = new TextDecoder('utf8', { fatal: true, ignoreBOM: true }).decode(
+        Buffer.from(blob.content, 'base64'),
+      );
+      files.set(e.path, content);
+      writeFileSync(join(dir, e.path), content, { flag: 'wx' });
+    }
+    return await plan(dir, files, sources);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
