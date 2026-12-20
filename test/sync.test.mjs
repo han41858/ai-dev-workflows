@@ -119,7 +119,6 @@ const pr = {
   mergeable_state: 'clean',
 };
 const pending = { ...change, ref, sha, tree, number: 7 };
-const approved = version + ':' + sha;
 function fixture(over = {}) {
   const writes = [];
   const get = async (path, method = 'GET', body) => {
@@ -193,14 +192,14 @@ test('새 PR 한 건을 만들고 같은 트리의 기존 PR은 재사용한다'
     assert.equal(f.writes.length, 0);
   }
 });
-test('승인한 원본과 두 필수 검사를 대조한 뒤 검사한 HEAD만 squash한다', async () => {
+test('최신 원본과 두 필수 검사를 대조한 뒤 검사한 HEAD만 squash한다', async () => {
   const f = fixture();
-  assert.equal(await merge(f.get, pending, src, approved), true);
+  assert.equal(await merge(f.get, pending, src), true);
   assert.deepEqual(f.writes, [
     ['PUT', 'repos/han41858/sample/pulls/7/merge', { sha, merge_method: 'squash' }],
   ]);
 });
-test('검사 실패·생략, 진행 중 개발, 리뷰 차단, 다른 SHA, 미승인은 머지하지 않는다', async () => {
+test('검사 실패·생략, 진행 중 개발, 리뷰 차단, 다른 SHA는 머지하지 않는다', async () => {
   for (const over of [
     { job: 'skipped' },
     { run: { conclusion: 'failure' } },
@@ -208,20 +207,19 @@ test('검사 실패·생략, 진행 중 개발, 리뷰 차단, 다른 SHA, 미�
     { reviews: [{ state: 'CHANGES_REQUESTED' }] },
     { pr: { ...pr, head: { ...pr.head, sha: base } } },
     { pr: { ...pr, mergeable_state: 'blocked' } },
-    { approved: '' },
   ]) {
     const f = fixture(over);
-    await assert.rejects(merge(f.get, pending, src, over.approved ?? approved));
+    await assert.rejects(merge(f.get, pending, src));
     assert.equal(f.writes.length, 0);
   }
   const fullPage = fixture({
     reviews: Array.from({ length: 100 }, () => ({ state: 'COMMENTED' })),
   });
-  await assert.rejects(merge(fullPage.get, pending, src, approved), { message: 'review-limit' });
+  await assert.rejects(merge(fullPage.get, pending, src), { message: 'review-limit' });
   assert.deepEqual(fullPage.writes, []);
   for (const over of [{ active: true }, { run: { status: 'in_progress' } }]) {
     const f = fixture(over);
-    assert.equal(await merge(f.get, pending, src, approved), false);
+    assert.equal(await merge(f.get, pending, src), false);
     assert.equal(f.writes.length, 0);
   }
 });
@@ -229,12 +227,15 @@ test('중앙 동기화는 매일 06시 KST 한 번과 수동 실행만 허용한
   const w = parse(readFileSync('.github/workflows/sync.yml', 'utf8'));
   assert.deepEqual(Object.keys(w.on).sort(), ['schedule', 'workflow_dispatch']);
   assert.deepEqual(w.on.schedule, [{ cron: '0 21 * * *' }]);
-  assert.equal(w.on.workflow_dispatch.inputs.preview.default, true);
+  assert.deepEqual(w.on.workflow_dispatch.inputs.mode.options, ['preview', 'pr', 'auto']);
+  assert.equal(w.on.workflow_dispatch.inputs.mode.default, 'preview');
+  assert.equal(w.on.workflow_dispatch.inputs.mode.type, 'choice');
+  assert.equal(w.permissions['pull-requests'], 'read');
   assert.equal(w.concurrency['cancel-in-progress'], false);
   assert.match(w.jobs.sync.if, /github.ref == 'refs\/heads\/main'/);
   assert.equal(w.jobs.sync.environment, 'common-sync');
   const run = w.jobs.sync.steps.at(-1);
-  assert.match(w.jobs.sync.env.MODE, /inputs.preview && 'preview'/);
+  assert.doesNotMatch(JSON.stringify(w), /SYNC_MODE|APPROVED_PAIR/);
   assert.equal(run.run, 'node scripts/sync/run.ts');
 });
 
@@ -378,7 +379,7 @@ test('PAT의 같은 사용자 PR은 표시와 단일 커밋 및 전체 트리가
     assert(f.writes.every(([, path]) => path.endsWith('/git/trees')));
   }
   const merged = fixture({ pr: existing });
-  assert.equal(await merge(merged.get, { ...pending, ...c }, src, approved), true);
+  assert.equal(await merge(merged.get, { ...pending, ...c }, src), true);
 });
 
 test('저장소 변수 없이 PAT와 읽기 전용 미리보기를 기본으로 사용한다', async () => {
@@ -390,12 +391,60 @@ test('저장소 변수 없이 PAT와 읽기 전용 미리보기를 기본으로 
   assert.equal(result.pat, true);
   await assert.rejects(auth.product('repos/han41858/sample/pulls', 'POST', {}));
   const job = parse(readFileSync('.github/workflows/sync.yml', 'utf8')).jobs.sync;
-  assert.match(job.if, /vars.SYNC_MODE == ''/);
-  assert.equal(job.env.MODE, "${{ inputs.preview && 'preview' || vars.SYNC_MODE || 'preview' }}");
+  assert.ok(
+    job.if.includes(
+      "github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && vars.SYNC_ENABLED == 'true')",
+    ),
+  );
+  assert.equal(
+    job.env.MODE,
+    "${{ github.event_name == 'schedule' && 'auto' || inputs.mode || 'preview' }}",
+  );
   assert.equal(job.env.SYNC_AUTH, "${{ vars.SYNC_AUTH || 'pat' }}");
   const app = job.steps.find((step) => step.id === 'app');
   assert.equal(app.if, "env.SYNC_AUTH == 'app'");
   for (const key of ['permission-contents', 'permission-pull-requests'])
     assert.match(app.with[key], /env.MODE == 'preview' && 'read'/);
   assert.match(app.with['permission-workflows'], /env.MODE != 'preview'/);
+});
+
+test('두 원본의 main 끝 커밋이 각각 같은 저장소의 머지 결과여야 한다', async () => {
+  const { verifyMergedSources } = await import('../scripts/sync/github.ts');
+  const lookup = async (path) => {
+    const [, owner, repo, , hash] = path.split('/');
+    return [
+      {
+        merged_at: '2026-01-01T00:00:00Z',
+        merge_commit_sha: hash,
+        base: { ref: 'main', repo: { full_name: owner + '/' + repo } },
+      },
+    ];
+  };
+  await verifyMergedSources(lookup, src);
+  for (const repo of ['ai-native', 'ai-dev-workflows']) {
+    for (const change of [
+      null,
+      { merged_at: null },
+      { merge_commit_sha: old },
+      { base: { ref: 'dev' } },
+      { base: { ref: 'main', repo: { full_name: 'other/repo' } } },
+    ]) {
+      await assert.rejects(
+        verifyMergedSources(async (path) => {
+          const records = await lookup(path);
+          if (!path.includes('/' + repo + '/')) return records;
+          return change ? [{ ...records[0], ...change }] : [];
+        }, src),
+        /source-not-merged/,
+      );
+    }
+  }
+});
+test('실행 중 원본이 바뀌면 제품 머지를 거부한다', async () => {
+  const f = fixture();
+  await assert.rejects(
+    merge(f.get, pending, { ...src, native: { ...src.native, sha: old } }),
+    /source-changed/,
+  );
+  assert.deepEqual(f.writes, []);
 });

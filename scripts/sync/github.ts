@@ -113,6 +113,26 @@ export async function source(
     },
   };
 }
+// Auto-apply trusts a merged PR at each exact tip, never a direct push.
+export async function verifyMergedSources(get: Api, sources: Sources) {
+  for (const [repo, sha] of [
+    [engine, sources.engine.sha],
+    [native, sources.native.sha],
+  ]) {
+    assert(isSha(sha));
+    const pulls = await get(prefix(repo) + 'commits/' + sha + '/pulls?per_page=100');
+    assert(
+      pulls.some(
+        (pr: any) =>
+          pr.merged_at &&
+          pr.merge_commit_sha === sha &&
+          pr.base.ref === 'main' &&
+          pr.base.repo.full_name === owner + '/' + repo,
+      ),
+      'source-not-merged',
+    );
+  }
+}
 export async function sources(get: Api): Promise<Sources> {
   const e = await source(
     get,

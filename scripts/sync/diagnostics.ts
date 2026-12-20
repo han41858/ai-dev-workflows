@@ -19,6 +19,7 @@ const codes = new Set([
   'invalid-auth',
   'unexpected-actor',
   'source-ci',
+  'source-not-merged',
   'source-changed',
   'engine-pin',
   'guidance-modified',

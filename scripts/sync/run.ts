@@ -2,7 +2,17 @@ import { credentials } from './auth.ts';
 import { Blocked, diagnostic } from './diagnostics.ts';
 import { strict as assert } from 'node:assert';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { api, sources, prefix, head, snapshot, engine, native, type Api } from './github.ts';
+import {
+  api,
+  verifyMergedSources,
+  sources,
+  prefix,
+  head,
+  snapshot,
+  engine,
+  native,
+  type Api,
+} from './github.ts';
 import { publish, merge } from './publish.ts';
 
 let stage = 'setup';
@@ -19,6 +29,7 @@ async function run() {
   stage = 'sources';
   const src = await sources(get);
   assert(src.engine.sha === env.GITHUB_SHA, 'source-changed');
+  if (mode === 'auto') await verifyMergedSources(reader, src);
   stage = 'targets';
   const { actor, repos, pat } = await identify(product);
   assert(repos.length > 0, 'no-targets');
@@ -28,7 +39,6 @@ async function run() {
     blocked = 0,
     merged = 0,
     errors = 0;
-  const approved = env.APPROVED_PAIR ?? '';
   const holds: Record<string, number> = {};
   function hold(index: number, code: string) {
     blocked++;
@@ -59,8 +69,7 @@ async function run() {
       stage = 'publish';
       const pr = await publish(get, { repo, branch, base, changes, ci, actor, pat }, src);
       if (mode === 'auto') {
-        if (!ci || approved !== src.engine.sha + ':' + src.native.sha)
-          hold(i + 1, ci ? 'approval-required' : 'no-ci');
+        if (!ci) hold(i + 1, 'no-ci');
         else pending.push(pr);
       }
     } catch (error) {
@@ -73,7 +82,7 @@ async function run() {
     for (const item of [...pending]) {
       try {
         if (
-          !(await merge(get, item, src, approved, (step) => {
+          !(await merge(get, item, src, (step) => {
             stage = step;
           }))
         )
