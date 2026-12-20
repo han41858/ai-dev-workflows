@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert';
 import { type Api, api, owner, targets } from './github.ts';
 
 export function credentials(env: NodeJS.ProcessEnv, write: boolean) {
-  const method = env.SYNC_AUTH || 'app';
+  const method = env.SYNC_AUTH || 'pat';
   assert(method === 'app' || method === 'pat', 'invalid-auth');
   if (method === 'app') {
     assert(env.APP_SLUG && !env.AI_GITHUB_TOKEN, 'invalid-auth');
