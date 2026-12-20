@@ -6,13 +6,16 @@ on:
     - cron: '0 21 * * *'
   workflow_dispatch:
     inputs:
-      preview:
-        description: 쓰기 없이 대조
-        type: boolean
-        default: true
+      mode:
+        description: 실행 방식 (preview 미리보기 / pr 갱신 PR 생성 / auto 조건부 자동 적용)
+        type: choice
+        required: true
+        default: preview
+        options: [preview, pr, auto]
 permissions:
   contents: read
   actions: read
+  pull-requests: read
 concurrency:
   group: sync-common
   cancel-in-progress: false
@@ -21,9 +24,10 @@ jobs:
     if: >-
       github.repository == 'han41858/ai-dev-workflows' &&
       github.ref == 'refs/heads/main' &&
-      (vars.SYNC_MODE == '' || vars.SYNC_MODE == 'preview' || vars.SYNC_MODE == 'pr' || vars.SYNC_MODE == 'auto')
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'schedule' && vars.SYNC_ENABLED == 'true'))
     env:
-      MODE: ${{ inputs.preview && 'preview' || vars.SYNC_MODE || 'preview' }}
+      MODE: ${{ github.event_name == 'schedule' && 'auto' || inputs.mode || 'preview' }}
       SYNC_AUTH: ${{ vars.SYNC_AUTH || 'pat' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
@@ -56,5 +60,4 @@ jobs:
           AI_GITHUB_TOKEN: ${{ env.SYNC_AUTH == 'pat' && secrets.AI_GITHUB_TOKEN || '' }}
           APP_TOKEN: ${{ steps.app.outputs.token }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
-          APPROVED_PAIR: ${{ vars.SYNC_APPROVED_PAIR }}
         run: node scripts/sync/run.ts

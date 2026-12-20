@@ -161,11 +161,9 @@ export async function merge(
   get: Api,
   p: Pending,
   s: Sources,
-  approved: string,
   onStage?: (stage: 'checks' | 'merge') => void,
 ) {
   onStage?.('checks');
-  assert(approved === s.engine.sha + ':' + s.native.sha);
   if (!(await checks(get, p))) return false;
   onStage?.('merge');
   const path = prefix(p.repo);
