@@ -1,3 +1,4 @@
+import { githubFailure } from './diagnostics.ts';
 import { strict as assert } from 'node:assert';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -31,7 +32,7 @@ export function api(token: string, write = false): Api {
         await sleep(2000 * (i + 1));
         continue;
       }
-      assert(r.ok, 'github-' + r.status);
+      if (!r.ok) throw await githubFailure(method, path, r);
       return r.json();
     }
   };

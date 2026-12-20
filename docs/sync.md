@@ -39,6 +39,14 @@ Actions → **공통 엔진과 지침 동기화** → Run workflow → main에�
 
 ## 운영과 복귀
 
+GitHub API 오류는 `code`와 함께 다음 항목을 기록합니다.
+
+- `operation`은 실패한 작업입니다. 예를 들어 `list-pulls`는 기존 PR 조회, `create-ref`는 브랜치 생성, `create-pull`은 PR 생성입니다.
+- `reason`은 응답에서 식별한 사유입니다. `pat-denied` 또는 `integration-denied`는 해당 인증 수단으로 접근이 거부됐다는 뜻입니다. `workflow-denied`는 워크플로 변경 거부, `repository-policy`는 저장소 규칙, `rate-limit`과 `secondary-rate-limit`은 호출 제한을 뜻합니다.
+- `acceptedPermissions`는 GitHub 응답 헤더가 안내한 허용 권한 조합입니다. 쉼표는 모두 필요하고 세미콜론은 대안입니다. 실제 토큰에 어떤 권한이 부족한지는 이 값만으로 알 수 없습니다.
+
+분류할 수 없는 작업은 `other`, 식별하지 못한 사유나 권한은 `unknown`으로 남깁니다. 요청 경로, 응답 원문, 토큰은 출력하지 않습니다.
+
 로그의 current, changed, merged, blocked, errors는 각각 최신, 변경 필요, 적용 완료, 보류, 오류 건수입니다. 제품 이름과 원문은 중앙 로그에 출력하지 않습니다. 실패 시 실행 내 순번(index), 단계(stage), 정해진 코드(code)를 남깁니다. holds는 보류 사유별 건수입니다. 보류·오류가 있으면 실행은 실패로 끝납니다. 제품의 갱신 PR에서 검사와 충돌을 확인합니다. 일시적 실패는 수동 실행하거나 다음 예약에서 재대조합니다.
 
 예약 중지는 `SYNC_ENABLED`를 삭제하거나 `false`로 설정합니다. 전체 중지는 Actions에서 이 워크플로를 비활성화합니다. 진행 중인 실행은 별도로 취소합니다. 이미 머지된 변경은 해당 제품의 갱신 PR을 되돌리는 PR로 복귀하고 [기존 복귀 절차](updates.md)를 확인합니다. 원본을 수정하고 검증한 뒤 재개합니다.

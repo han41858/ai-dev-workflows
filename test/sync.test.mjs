@@ -448,3 +448,86 @@ test('실행 중 원본이 바뀌면 제품 머지를 거부한다', async () =>
   );
   assert.deepEqual(f.writes, []);
 });
+
+test('sync HTTP failures distinguish publish operations without leaking response data', async (t) => {
+  const { failure } = await import('../scripts/sync/diagnostics.ts');
+  const cases = [
+    [
+      'GET',
+      'pulls?state=open',
+      'list-pulls',
+      'Resource not accessible by personal access token',
+      'pat-denied',
+    ],
+    [
+      'GET',
+      'git/matching-refs/heads/private',
+      'list-refs',
+      'API rate limit exceeded for private',
+      'rate-limit',
+    ],
+    [
+      'POST',
+      'git/trees',
+      'create-tree',
+      'Resource not accessible by integration',
+      'integration-denied',
+    ],
+    ['POST', 'git/commits', 'create-commit', 'private', 'unknown'],
+    [
+      'POST',
+      'git/refs',
+      'create-ref',
+      'refusing to allow a Personal Access Token to create or update workflow private without workflows permission',
+      'workflow-denied',
+    ],
+    [
+      'POST',
+      'pulls',
+      'create-pull',
+      'You have exceeded a secondary rate limit.',
+      'secondary-rate-limit',
+    ],
+  ];
+  const mock = t.mock.method(globalThis, 'fetch', async () => {
+    throw Error('unexpected');
+  });
+  for (const [method, path, operation, message, reason] of cases) {
+    mock.mock.mockImplementation(
+      () =>
+        new Response(JSON.stringify({ message, errors: ['private'] }), {
+          status: 403,
+          headers: {
+            'x-accepted-github-permissions': 'contents=write, workflows=write; pull_requests=read',
+            'x-other': 'private',
+          },
+        }),
+    );
+    await assert.rejects(api('private', true)('repos/private/private/' + path, method), (error) => {
+      assert.deepEqual(failure(error), {
+        code: 'github-403',
+        operation,
+        reason,
+        acceptedPermissions: 'contents=write, workflows=write; pull_requests=read',
+      });
+      return true;
+    });
+  }
+  assert.equal(mock.mock.callCount(), cases.length);
+  mock.mock.mockImplementation(
+    () =>
+      new Response('private', {
+        status: 403,
+        headers: { 'x-accepted-github-permissions': 'contents=read, private=write' },
+      }),
+  );
+  await assert.rejects(api('private')('private'), (error) => {
+    assert.deepEqual(failure(error), {
+      code: 'github-403',
+      operation: 'other',
+      reason: 'unknown',
+      acceptedPermissions: 'unknown',
+    });
+    return true;
+  });
+});

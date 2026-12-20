@@ -1,5 +1,5 @@
 import { credentials } from './auth.ts';
-import { Blocked, diagnostic } from './diagnostics.ts';
+import { Blocked, diagnostic, failure } from './diagnostics.ts';
 import { strict as assert } from 'node:assert';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
@@ -48,7 +48,7 @@ async function run() {
   function report(index: number, error: unknown) {
     if (error instanceof Blocked) return hold(index, diagnostic(error));
     errors++;
-    console.error({ index, stage, code: diagnostic(error) });
+    console.error({ index, stage, ...failure(error) });
   }
   for (const [i, repo] of repos.entries()) {
     stage = 'snapshot';
@@ -104,6 +104,6 @@ async function run() {
   if (errors || blocked) process.exitCode = 1;
 }
 run().catch((error) => {
-  console.error({ stage, code: diagnostic(error) });
+  console.error({ stage, ...failure(error) });
   process.exitCode = 1;
 });
