@@ -135,6 +135,13 @@ export async function plan(
   }
   return {
     changes,
+    guidanceOnly:
+      !usesEngine &&
+      !files.has('.github/ai-development.json') &&
+      !workflows.some(([path]) =>
+        /^\.github\/workflows\/ai-(development|reconcile|compatibility)\.ya?ml$/.test(path),
+      ) &&
+      changes.has('AGENTS.md'),
     ci: policy?.config.ci,
     config: policy?.config,
     adopted: usesEngine || begin.test(doc),

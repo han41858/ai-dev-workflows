@@ -262,11 +262,11 @@ test('검사 실패·생략, 진행 중 개발, 리뷰 차단, 다른 SHA는 머
     assert.equal(f.writes.length, 0);
   }
 });
-test('중앙 동기화는 매일 06시 KST 한 번과 수동 실행만 허용한다', () => {
+test('중앙 동기화는 06시 전파 후 06시 30분에는 머지만 확인한다', () => {
   const w = parse(readFileSync('.github/workflows/sync.yml', 'utf8'));
   assert.deepEqual(Object.keys(w.on).sort(), ['schedule', 'workflow_dispatch']);
-  assert.deepEqual(w.on.schedule, [{ cron: '0 21 * * *' }]);
-  assert.deepEqual(w.on.workflow_dispatch.inputs.mode.options, ['preview', 'pr', 'auto']);
+  assert.deepEqual(w.on.schedule, [{ cron: '0 21 * * *' }, { cron: '30 21 * * *' }]);
+  assert.deepEqual(w.on.workflow_dispatch.inputs.mode.options, ['preview', 'pr', 'auto', 'merge']);
   assert.equal(w.on.workflow_dispatch.inputs.mode.default, 'preview');
   assert.equal(w.on.workflow_dispatch.inputs.mode.type, 'choice');
   assert.equal(w.permissions['pull-requests'], 'read');
@@ -437,7 +437,7 @@ test('저장소 변수 없이 PAT와 읽기 전용 미리보기를 기본으로 
   );
   assert.equal(
     job.env.MODE,
-    "${{ github.event_name == 'schedule' && 'auto' || inputs.mode || 'preview' }}",
+    "${{ github.event.schedule == '30 21 * * *' && 'merge' || github.event_name == 'schedule' && 'auto' || inputs.mode || 'preview' }}",
   );
   assert.equal(job.env.SYNC_AUTH, "${{ vars.SYNC_AUTH || 'pat' }}");
   const app = job.steps.find((step) => step.id === 'app');
@@ -756,5 +756,123 @@ test('이전 엔진 PR과 엔진·지침 동시 갱신 PR 모두 기존 트리�
     assert.equal((await publish(get, c, src)).number, 7);
     assert.equal(trees, 2);
     assert.equal(patched, 1);
+  }
+});
+
+test('지침 전용은 제품 규칙의 GitHub Actions 필수 작업만 현재 PR에서 확인한다', async () => {
+  const p = { ...pending, ci: undefined, guidanceOnly: true };
+  const job = {
+    name: '제품 검증',
+    status: 'completed',
+    conclusion: 'success',
+    head_sha: sha,
+    run_attempt: 1,
+  };
+  const run = {
+    id: 123,
+    path: '.github/workflows/ci.yml',
+    head_repository: pr.head.repo,
+    head_sha: sha,
+    head_branch: ref,
+    run_attempt: 1,
+    event: 'pull_request',
+    status: 'completed',
+    conclusion: 'success',
+    pull_requests: [],
+    created_at: '2026-01-02T00:00:00Z',
+  };
+  const rules = [
+    {
+      type: 'required_status_checks',
+      parameters: { required_status_checks: [{ context: job.name, integration_id: 15368 }] },
+    },
+  ];
+  function setup(over = {}) {
+    const f = fixture({ pr: { ...pr, created_at: '2026-01-01T00:00:00Z' }, reviews: over.reviews });
+    const get = async (path, ...args) => {
+      if (path.includes('rules/branches/dev')) return over.rules ?? rules;
+      if (path.includes('actions/runs?'))
+        return { workflow_runs: [{ ...run, ...over.run }], total_count: 1 };
+      if (path.includes('actions/runs/123/jobs'))
+        return { jobs: over.jobs ?? [job], total_count: over.jobs?.length ?? 1 };
+      assert(!path.includes('actions/workflows/'));
+      return f.get(path, ...args);
+    };
+    return { ...f, get };
+  }
+  const f = setup();
+  assert.equal(await merge(f.get, p, src), true);
+  assert.equal(f.writes.length, 1);
+  for (const over of [
+    { rules: [] },
+    {
+      rules: [
+        {
+          type: 'required_status_checks',
+          parameters: { required_status_checks: [{ context: job.name, integration_id: 99 }] },
+        },
+      ],
+    },
+    { run: { head_sha: old } },
+    { run: { pull_requests: [{ number: 8 }] } },
+    { run: { created_at: '2025-01-01T00:00:00Z' } },
+    { jobs: [job, job] },
+    { jobs: [{ ...job, conclusion: 'skipped' }] },
+    { jobs: [{ ...job, run_attempt: 2 }] },
+    { reviews: [{ state: 'CHANGES_REQUESTED' }] },
+  ]) {
+    const bad = setup(over);
+    await assert.rejects(merge(bad.get, p, src));
+    assert.deepEqual(bad.writes, []);
+  }
+  const busy = setup({ run: { status: 'in_progress' } });
+  assert.equal(await merge(busy.get, p, src), false);
+  assert.deepEqual(busy.writes, []);
+});
+test('머지 전용은 PR 없이 새 브랜치를 만들지 않으며 대기 루프가 없다', async () => {
+  const f = fixture();
+  assert.equal(await publish(f.get, change, src, true), undefined);
+  assert.deepEqual(f.writes, []);
+  assert.doesNotMatch(readFileSync('scripts/sync/run.ts', 'utf8'), /sleep\(|while \(pending/);
+});
+
+test('머지 전용은 SHA·파일 모드·전체 경로가 현재 계획과 같은 기존 PR만 선택한다', async () => {
+  const { createHash } = await import('node:crypto');
+  const file = { path: 'AGENTS.md', type: 'blob', mode: '100644', sha: old };
+  const actual = {
+    ...file,
+    sha: createHash('sha1')
+      .update('blob ' + Buffer.byteLength(block) + '\0' + block)
+      .digest('hex'),
+  };
+  const f = fixture({ existing: [pr] });
+  function read(entries, truncated = false) {
+    return async (path, method = 'GET') => {
+      assert.equal(method, 'GET');
+      if (path.includes('git/trees/'))
+        return { tree: path.includes(base) ? [file] : entries, truncated };
+      return f.get(path, method);
+    };
+  }
+  assert.deepEqual(await publish(read([actual]), change, src, true), pending);
+  for (const entries of [
+    [file],
+    [{ ...actual, mode: '100755' }],
+    [actual, { ...actual, path: 'extra' }],
+  ]) {
+    await assert.rejects(publish(read(entries), change, src, true), /stale-proposal/);
+  }
+  await assert.rejects(publish(read([actual], true), change, src, true), /tree-mismatch/);
+  assert.deepEqual(f.writes, []);
+});
+test('자동 개발 설정이 일부 남아 있는 제품은 지침 전용으로 판정하지 않는다', async () => {
+  const files = new Map([['AGENTS.md', block]]);
+  assert.equal((await plan('', files, src)).guidanceOnly, true);
+  for (const file of [
+    '.github/ai-development.json',
+    '.github/workflows/ai-development.yml',
+    '.github/workflows/ai-compatibility.yml',
+  ]) {
+    assert.equal((await plan('', new Map([...files, [file, '']]), src)).guidanceOnly, false);
   }
 });

@@ -3,6 +3,8 @@ import { AssertionError } from 'node:assert';
 export class Blocked extends Error {
   constructor(
     reason:
+      | 'no-ci'
+      | 'stale-proposal'
       | 'base-advanced'
       | 'branch-exists'
       | 'pat-pr-changed'
@@ -61,6 +63,8 @@ const operations: [RegExp, string][] = [
   [/^GET git\/commits\//, 'read-commit'],
   [/^GET git\/trees\//, 'read-tree'],
   [/^GET git\/blobs\//, 'read-blob'],
+  [/^GET rules\/branches\//, 'branch-rules'],
+  [/^GET actions\/runs$/, 'list-runs'],
   [/^GET actions\/workflows\//, 'list-runs'],
   [/^GET actions\/runs\//, 'list-jobs'],
   [/^POST git\/trees$/, 'create-tree'],

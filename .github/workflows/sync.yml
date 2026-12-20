@@ -2,16 +2,17 @@ name: 공통 엔진과 지침 동기화
 run-name: 공통 변경 대조 · ${{ github.event_name }}
 on:
   schedule:
-    # 06:00 KST
+    # 06:00 KST publish and check once, 06:30 KST check existing PRs only
     - cron: '0 21 * * *'
+    - cron: '30 21 * * *'
   workflow_dispatch:
     inputs:
       mode:
-        description: 실행 방식 (preview 미리보기 / pr 갱신 PR 생성 / auto 조건부 자동 적용)
+        description: 실행 방식 (preview 미리보기 / pr 갱신 PR 생성 / auto 조건부 자동 적용 / merge 기존 PR 머지만 확인)
         type: choice
         required: true
         default: preview
-        options: [preview, pr, auto]
+        options: [preview, pr, auto, merge]
 permissions:
   contents: read
   actions: read
@@ -27,7 +28,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'schedule' && vars.SYNC_ENABLED == 'true'))
     env:
-      MODE: ${{ github.event_name == 'schedule' && 'auto' || inputs.mode || 'preview' }}
+      MODE: ${{ github.event.schedule == '30 21 * * *' && 'merge' || github.event_name == 'schedule' && 'auto' || inputs.mode || 'preview' }}
       SYNC_AUTH: ${{ vars.SYNC_AUTH || 'pat' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
