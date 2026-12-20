@@ -68,6 +68,41 @@ test('기본 호출부와 부가 참조를 함께 갱신하고 셸 검색 패턴
   changes.delete('AGENTS.md');
   for (const [path, value] of changes)
     assert.equal(value, files.get(path).replaceAll(old, version));
+  const guide = 'docs/ai-development.md';
+  const engineLink = 'https://github.com/han41858/ai-dev-workflows/blob/';
+  const nativeLink = 'https://github.com/han41858/ai-native/blob/';
+  const original =
+    engineLink +
+    old +
+    '/docs/a.md ' +
+    nativeLink +
+    old +
+    '/docs/b.md ' +
+    old +
+    ' ' +
+    engineLink +
+    base +
+    '/src/b.ts';
+  for (const withNative of [false, true]) {
+    const input = new Map(files);
+    if (!withNative) input.delete('AGENTS.md');
+    let reads = 0;
+    const result = await plan(root, input, src, async () => {
+      reads++;
+      input.set(guide, original);
+      input.set('docs/history.md', original);
+    });
+    assert.equal(reads, 1);
+    const expected = original.replace(engineLink + old, engineLink + version);
+    assert.equal(
+      result.changes.get(guide),
+      withNative ? expected.replace(nativeLink + old, nativeLink + sha) : expected,
+    );
+    assert.equal(
+      result.changes.get('docs/history.md'),
+      withNative ? original.replace(nativeLink + old, nativeLink + sha) : undefined,
+    );
+  }
   files.set(extra, '  uses: han41858/ai-dev-workflows@main');
   await assert.rejects(plan(root, files, src));
 });
@@ -530,4 +565,26 @@ test('sync HTTP failures distinguish publish operations without leaking response
     });
     return true;
   });
+});
+
+test('표가 처음 생기는 관리 블록도 정렬하고 다음 원본 대조를 통과한다', async () => {
+  const incoming = doc + '\n\n| 구분 | 값 |\n| --- | --- |\n| 긴 항목 | A |\n\n> 설명\n> - 항목';
+  const sources = {
+    ...src,
+    native: { ...src.native, read: async (ref) => (ref === old ? doc : incoming) },
+  };
+  const { changes } = await plan('', new Map([['AGENTS.md', block]]), sources);
+  const result = changes.get('AGENTS.md');
+  assert.match(result, /^\| -{4,}/m);
+  assert.match(result, /> 설명\n>\n> - 항목/);
+  assert.ok(result.startsWith('앞\n') && result.endsWith('\n뒤'));
+  const second = await plan('', changes, {
+    ...src,
+    native: {
+      ...src.native,
+      sha: base,
+      read: async (ref) => (ref === sha ? incoming : incoming + '\n\n추가'),
+    },
+  });
+  assert.ok(second.changes.get('AGENTS.md').includes('추가'));
 });

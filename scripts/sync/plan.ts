@@ -49,8 +49,18 @@ async function guidelines(file: string, source: Sources['native']) {
   );
   let next = render(await source.read(source.sha));
   if (!local) next = next.replaceAll('](docs/', '](' + origin + source.sha + '/docs/');
-  if (/^\| *-{4,}/m.test(body))
-    next = (await format(next, { parser: 'markdown', proseWrap: 'preserve' })).trim();
+  const table = /^\| *:?-{3,}:? *\|/m;
+  if (/^\| *-{4,}/m.test(body) || (!table.test(body) && table.test(next))) {
+    const formatted = (
+      await format(next, {
+        parser: 'markdown',
+        proseWrap: 'preserve',
+        embeddedLanguageFormatting: 'off',
+      })
+    ).trim();
+    assert.equal(canonical(formatted), canonical(next), 'guidance-modified');
+    next = formatted;
+  }
   return file.replace(
     begin,
     () => `<!-- ai-native:begin ${source.sha} -->\n\n${next}\n\n<!-- ai-native:end -->`,
@@ -58,6 +68,8 @@ async function guidelines(file: string, source: Sources['native']) {
 }
 const caller =
   /^(\s*(?:- )?uses: han41858\/ai-dev-workflows@|\s*ENGINE_SHA: )([a-f0-9]+)(?=[ \t]*(?:#.*)?$)/gm;
+const engineGuide = 'docs/ai-development.md';
+const engineOrigin = 'https://github.com/han41858/ai-dev-workflows/blob/';
 export const documentPath = /^(?:README\.md|docs\/[^/]+\.md)$/;
 function updateReferences(text: string, old: string, sha: string) {
   const updated = text.replaceAll(origin + old + '/', origin + sha + '/');
@@ -73,7 +85,7 @@ export async function plan(
   root: string,
   files: Files,
   sources: Sources,
-  loadDocuments?: () => Promise<void>,
+  loadDocuments?: (include: (path: string) => boolean) => Promise<void>,
 ) {
   const changes: Files = new Map();
   const { engine, native } = sources;
@@ -102,15 +114,22 @@ export async function plan(
     }
     assert(changes.size >= 3);
   }
+  const enginePin = changes.size ? policy?.pin : undefined;
   const doc = files.get('AGENTS.md') ?? '';
   const next = await guidelines(doc, native);
-  if (next !== doc) {
-    const old = doc.match(begin)![1];
-    changes.set('AGENTS.md', updateReferences(next, old, native.sha));
-    await loadDocuments?.();
+  const nativePin = next !== doc ? doc.match(begin)![1] : undefined;
+  if (nativePin) changes.set('AGENTS.md', updateReferences(next, nativePin, native.sha));
+  if (enginePin || nativePin) {
+    const include = (path: string) => (nativePin ? documentPath.test(path) : path === engineGuide);
+    await loadDocuments?.(include);
     for (const [path, text] of files) {
-      if (!documentPath.test(path)) continue;
-      const updated = updateReferences(text, old, native.sha);
+      if (!include(path)) continue;
+      let updated = nativePin ? updateReferences(text, nativePin, native.sha) : text;
+      if (enginePin && path === engineGuide)
+        updated = updated.replaceAll(
+          engineOrigin + enginePin + '/',
+          engineOrigin + engine.sha + '/',
+        );
       if (updated !== text) changes.set(path, updated);
     }
   }

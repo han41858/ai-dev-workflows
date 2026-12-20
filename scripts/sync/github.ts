@@ -196,8 +196,8 @@ export async function snapshot(get: Api, repo: string, sha: string, sources: Sou
       if (!documentPath.test(e.path)) writeFileSync(join(dir, e.path), content, { flag: 'wx' });
     };
     for (const entry of entries) await load(entry);
-    return await plan(dir, files, sources, async () => {
-      for (const entry of data.tree) if (documentPath.test(entry.path)) await load(entry);
+    return await plan(dir, files, sources, async (include) => {
+      for (const entry of data.tree) if (include(entry.path)) await load(entry);
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
