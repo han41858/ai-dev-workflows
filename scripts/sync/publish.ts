@@ -1,6 +1,6 @@
 import { Blocked } from './diagnostics.ts';
 import { strict as assert } from 'node:assert';
-import { type Api, prefix, owner, engine, native, head } from './github.ts';
+import { type Api, prefix, owner, engine, native, head, snapshot } from './github.ts';
 import type { Files, Sources } from './plan.ts';
 import { isSha } from '../../src/policy.ts';
 
@@ -36,6 +36,65 @@ export async function fresh(get: Api, change: Change, s: Sources) {
   if ((await head(get, change.repo, change.branch)) !== change.base)
     throw new Blocked('base-advanced');
 }
+async function writeTree(get: Api, path: string, baseTree: string, changes: Files) {
+  const tree = (
+    await get(path + 'git/trees', 'POST', {
+      base_tree: baseTree,
+      tree: [...changes].map(([path, content]) => ({
+        path,
+        mode: '100644',
+        type: 'blob',
+        content,
+      })),
+    })
+  ).sha;
+  assert(isSha(tree));
+  return tree;
+}
+
+type ComparedFile = { filename: string; sha: string };
+
+// Rebuild the old proposal from the product base, never from candidate code.
+// Comparing the entire tree also covers file modes, deletions and unlisted files.
+async function matchesPrevious(
+  get: Api,
+  c: Change,
+  s: Sources,
+  files: ComparedFile[],
+  baseTree: string,
+  previous: string,
+) {
+  if (!files?.length || files.length >= 300) return false;
+  const path = prefix(c.repo);
+  async function pin(name: string, pattern: RegExp, current: Sources['engine']) {
+    const file = files.find((f) => f.filename === name);
+    if (!file) return;
+    if (!isSha(file.sha)) throw new Blocked('pat-pr-changed');
+    const blob = await get(path + 'git/blobs/' + file.sha);
+    if (blob.encoding !== 'base64' || blob.size >= 1024 * 1024) throw new Blocked('pat-pr-changed');
+    const value = Buffer.from(blob.content, 'base64').toString('utf8').match(pattern)?.[1];
+    if (!isSha(value)) throw new Blocked('pat-pr-changed');
+    // changed also checks ancestry, even for a sync-only release.
+    if (value !== current.sha) await current.changed(value);
+    return value;
+  }
+  const enginePin = await pin(
+    '.github/workflows/ai-development.yml',
+    /^\s*(?:- )?uses: han41858\/ai-dev-workflows@([a-f0-9]+)\s*$/m,
+    s.engine,
+  );
+  const nativePin = await pin('AGENTS.md', /^<!-- ai-native:begin ([a-f0-9]+) -->$/m, s.native);
+  if (!enginePin && !nativePin) return false;
+  const { changes } = await snapshot(get, c.repo, c.base, {
+    engine: { sha: enginePin ?? s.engine.sha, changed: async () => !!enginePin },
+    native: { ...s.native, sha: nativePin ?? s.native.sha, changed: async () => !!nativePin },
+  });
+  // Legacy engine-only proposals predate synchronization of the guide.
+  if (enginePin && !nativePin && !files.some((f) => f.filename === 'docs/ai-development.md'))
+    changes.delete('docs/ai-development.md');
+  return changes.size > 0 && (await writeTree(get, path, baseTree, changes)) === previous;
+}
+
 export async function publish(get: Api, c: Change, s: Sources): Promise<Pending> {
   const path = prefix(c.repo);
   const ref = 'sync/common-' + c.base;
@@ -49,6 +108,7 @@ export async function publish(get: Api, c: Change, s: Sources): Promise<Pending>
   let pr = existing[0];
   let parent = c.base;
   let previous = '';
+  let files: ComparedFile[] = [];
   if (pr) {
     if (
       pr.user.login === c.actor &&
@@ -70,14 +130,18 @@ export async function publish(get: Api, c: Change, s: Sources): Promise<Pending>
       'untrusted-history',
     );
     if (c.pat) {
-      const first = diff.commits[0];
-      if (
-        diff.total_commits !== 1 ||
-        first.sha !== parent ||
-        first.parents[0].sha !== c.base ||
-        first.commit.message !== title
-      )
-        throw new Blocked('pat-pr-changed');
+      let expected = c.base;
+      for (const commit of diff.commits) {
+        if (
+          !isSha(commit.sha) ||
+          commit.parents[0].sha !== expected ||
+          commit.commit.message !== title
+        )
+          throw new Blocked('pat-pr-changed');
+        expected = commit.sha;
+      }
+      if (!diff.total_commits || expected !== parent) throw new Blocked('pat-pr-changed');
+      files = diff.files;
     }
     previous = diff.commits.at(-1).commit.tree.sha;
   } else {
@@ -86,20 +150,15 @@ export async function publish(get: Api, c: Change, s: Sources): Promise<Pending>
   }
   await fresh(get, c, s);
   const baseTree = (await get(path + 'git/commits/' + c.base)).tree.sha;
-  const tree = (
-    await get(path + 'git/trees', 'POST', {
-      base_tree: baseTree,
-      tree: [...c.changes].map(([path, content]) => ({
-        path,
-        mode: '100644',
-        type: 'blob',
-        content,
-      })),
-    })
-  ).sha;
-  assert(isSha(tree));
+  const tree = await writeTree(get, path, baseTree, c.changes);
   let sha = parent;
-  if (c.pat && pr && previous !== tree) throw new Blocked('pat-pr-changed');
+  if (c.pat && pr && previous !== tree) {
+    if (!(await matchesPrevious(get, c, s, files, baseTree, previous)))
+      throw new Blocked('pat-pr-changed');
+    await fresh(get, c, s);
+    const current = await get(path + 'pulls/' + pr.number);
+    if (!owned(current, c, ref) || current.head.sha !== parent) throw new Blocked('pat-pr-changed');
+  }
   if (previous !== tree) {
     sha = (await get(path + 'git/commits', 'POST', { message: title, tree, parents: [parent] }))
       .sha;
