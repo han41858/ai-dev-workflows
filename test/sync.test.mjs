@@ -42,7 +42,7 @@ test('수동 변경, 관리 경계 중복과 손상은 보류한다', async () =
   for (const body of [block.replace('소개', '수정'), block + block, block.replace('end', 'broken')])
     await assert.rejects(plan('', new Map([['AGENTS.md', body]]), src));
 });
-test('기본 호출부와 부가 참조를 함께 갱신하고 셸 검색 패턴을 유지한다', async (t) => {
+function installed(t) {
   const root = mkdtempSync(join(tmpdir(), 'sync-test-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const dir = join(root, '.github/workflows');
@@ -56,6 +56,10 @@ test('기본 호출부와 부가 참조를 함께 갱신하고 셸 검색 패턴
   const files = new Map(
     readdirSync(dir).map((f) => ['.github/workflows/' + f, readFileSync(join(dir, f), 'utf8')]),
   );
+  return { root, files };
+}
+test('기본 호출부와 부가 참조를 함께 갱신하고 셸 검색 패턴을 유지한다', async (t) => {
+  const { root, files } = installed(t);
   const extra = '.github/workflows/other.yml';
   files.set(
     extra,
@@ -385,7 +389,7 @@ test('App 명시 시 기존 설치 목록과 봇을 사용하고 PAT와 섞지 �
   assert.match(steps.find((s) => s.id === 'app').if, /SYNC_AUTH == 'app'/);
   assert.match(steps.at(-1).env.AI_GITHUB_TOKEN, /SYNC_AUTH == 'pat' && secrets.AI_GITHUB_TOKEN/);
 });
-test('PAT의 같은 사용자 PR은 표시와 단일 커밋 및 전체 트리가 일치할 때만 재사용한다', async () => {
+test('PAT의 같은 사용자 PR은 표시와 커밋 이력 및 전체 트리가 일치할 때만 재사용한다', async () => {
   const c = { ...change, actor: 'han41858', pat: true };
   const created = fixture();
   await publish(created.get, c, src);
@@ -587,4 +591,170 @@ test('표가 처음 생기는 관리 블록도 정렬하고 다음 원본 대조
     },
   });
   assert.ok(second.changes.get('AGENTS.md').includes('추가'));
+});
+
+test('PAT 지침 PR을 같은 브랜치에서 갱신하고 재실행은 새 커밋 없이 끝낸다', async () => {
+  const c = { ...change, actor: 'han41858', pat: true };
+  const created = fixture();
+  await publish(created.get, c, src);
+  const { title, body } = created.writes.find(([, path]) => path.endsWith('/pulls'))[2];
+  const user = { login: c.actor };
+  const pin = '1'.repeat(40),
+    prev = '2'.repeat(40),
+    next = '3'.repeat(40);
+  const firstBody = block.replace(old, pin).replace('소개', '이전');
+  const native = {
+    ...src.native,
+    read: async (ref) => (ref === pin ? doc.replace('소개', '이전') : src.native.read(ref)),
+  };
+  const sources = { ...src, native };
+  c.changes = (await plan('', new Map([['AGENTS.md', block]]), sources)).changes;
+  const commit = (id, parent, hash) => ({
+    sha: id,
+    parents: [{ sha: parent }],
+    author: user,
+    committer: user,
+    commit: { message: title, tree: { sha: hash } },
+  });
+  const first = commit(sha, base, prev);
+  const existing = { ...pr, user, title, body };
+  const diff = {
+    status: 'ahead',
+    total_commits: 1,
+    commits: [first],
+    files: [{ filename: 'AGENTS.md', sha: pin }],
+  };
+  const blob = (text) => ({
+    encoding: 'base64',
+    content: Buffer.from(text).toString('base64'),
+    size: Buffer.byteLength(text),
+  });
+  function setup({ modified = false, moved = false } = {}) {
+    const f = fixture({
+      existing: [existing],
+      diff,
+      pr: moved ? { ...existing, head: { ...pr.head, sha: next } } : existing,
+    });
+    const get = async (path, method, data) => {
+      if (path.includes('git/trees/'))
+        return { tree: [{ path: 'AGENTS.md', type: 'blob', mode: '100644', sha: old }] };
+      if (path.endsWith('git/blobs/' + old)) return blob(block);
+      if (path.endsWith('git/blobs/' + pin)) return blob(firstBody);
+      if (path.endsWith('git/trees') && data.tree[0].content === firstBody)
+        return { sha: modified ? base : prev };
+      if (path.endsWith('git/commits')) {
+        f.writes.push([method, path, data]);
+        return { sha: next };
+      }
+      if (method === 'PATCH') {
+        f.writes.push([method, path, data]);
+        return {};
+      }
+      return f.get(path, method, data);
+    };
+    return { ...f, get };
+  }
+  for (const flags of [{ modified: true }, { moved: true }]) {
+    const f = setup(flags);
+    await assert.rejects(publish(f.get, c, sources));
+    assert(!f.writes.some(([method, path]) => method === 'PATCH' || path.endsWith('/pulls')));
+  }
+  const f = setup();
+  const result = await publish(f.get, c, sources);
+  assert.equal(result.sha, next);
+  assert.equal(result.number, 7);
+  assert.deepEqual(f.writes.slice(-2), [
+    ['POST', 'repos/han41858/sample/git/commits', { message: title, tree, parents: [sha] }],
+    ['PATCH', 'repos/han41858/sample/git/refs/heads/' + ref, { sha: next, force: false }],
+  ]);
+  existing.head = { ...pr.head, sha: next };
+  diff.commits.push(commit(next, sha, tree));
+  diff.total_commits = 2;
+  const repeat = setup();
+  assert.equal((await publish(repeat.get, c, sources)).sha, next);
+  assert(repeat.writes.every(([, path]) => path.endsWith('git/trees')));
+  diff.commits[1].commit.message = '수동 편집';
+  await assert.rejects(publish(setup().get, c, sources), /pat-pr-changed/);
+});
+
+test('이전 엔진 PR과 엔진·지침 동시 갱신 PR 모두 기존 트리를 재현해야 전진한다', async (t) => {
+  const { root, files } = installed(t);
+  const guide = 'docs/ai-development.md';
+  files.set(guide, 'https://github.com/han41858/ai-dev-workflows/blob/' + old + '/docs/a.md');
+  files.set('AGENTS.md', block);
+  files.set(
+    '.github/ai-development.json',
+    readFileSync(join(root, '.github/ai-development.json'), 'utf8'),
+  );
+  const blobs = new Map();
+  const add = (text) => {
+    const id = String(blobs.size + 1).padStart(40, '0');
+    blobs.set(id, {
+      encoding: 'base64',
+      content: Buffer.from(text).toString('base64'),
+      size: Buffer.byteLength(text),
+    });
+    return id;
+  };
+  const entries = [...files].map(([path, text]) => ({
+    path,
+    type: 'blob',
+    mode: '100644',
+    sha: add(text),
+  }));
+  const { changes } = await plan(root, files, src);
+  const c = { ...change, actor: 'han41858', pat: true, changes };
+  const created = fixture();
+  await publish(created.get, c, src);
+  const { title, body } = created.writes.find(([, p]) => p.endsWith('/pulls'))[2];
+  const user = { login: c.actor };
+  const existing = { ...pr, user, title, body };
+  const pin = '1'.repeat(64),
+    previous = '2'.repeat(40);
+  for (const legacy of [true, false]) {
+    const { changes: prior } = await plan(root, files, {
+      engine: { ...src.engine, sha: pin },
+      native: { ...src.native, changed: async () => !legacy },
+    });
+    if (legacy) prior.delete(guide);
+    const diff = {
+      status: 'ahead',
+      total_commits: 1,
+      commits: [
+        {
+          sha,
+          author: user,
+          committer: user,
+          parents: [{ sha: base }],
+          commit: { message: title, tree: { sha: previous } },
+        },
+      ],
+      files: [...prior].map(([filename, text]) => ({ filename, sha: add(text) })),
+    };
+    const f = fixture({ existing: [existing], diff, pr: existing });
+    let trees = 0,
+      patched = 0;
+    const get = async (path, method, data) => {
+      if (path.includes('git/trees/')) return { tree: entries };
+      if (path.includes('git/blobs/')) return blobs.get(path.split('/').at(-1));
+      if (path.endsWith('git/trees')) {
+        const first = trees++ === 0;
+        assert.deepEqual(
+          new Map(data.tree.map((x) => [x.path, x.content])),
+          first ? changes : prior,
+        );
+        return { sha: first ? tree : previous };
+      }
+      if (method === 'PATCH') {
+        patched++;
+        assert.equal(data.force, false);
+        return {};
+      }
+      if (path.endsWith('git/commits')) return { sha: old };
+      return f.get(path, method, data);
+    };
+    assert.equal((await publish(get, c, src)).number, 7);
+    assert.equal(trees, 2);
+    assert.equal(patched, 1);
+  }
 });
