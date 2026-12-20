@@ -322,13 +322,28 @@ function safeSource(p: string) {
     )
   );
 }
-export function allowed(p: string, c: Policy) {
+function editDenial(p: string, c: Policy) {
   const matches = matchesPath(p);
-  return (
-    safeSource(p) &&
-    c.allow.some(matches) &&
-    !c.protect.some(matches) &&
-    withinEditRules(p, c.edits)
+  if (!safeSource(p)) return '안전 경로';
+  if (c.protect.some(matches)) return '보호 목록(protect)';
+  if (!c.allow.some(matches)) return '허용 목록(allow)';
+  if (!withinEditRules(p, c.edits)) return '파일 편집 제한(edits)';
+}
+export function allowed(p: string, c: Policy) {
+  return !editDenial(p, c);
+}
+export function requireEditable(p: string, c: Policy) {
+  const rule = editDenial(p, c);
+  if (!rule) return;
+  // Only echo fixed, publicly documented filenames explicitly protected by policy.
+  const target =
+    c.protect.includes(p) &&
+    ['AGENTS.md', 'package.json', 'package-lock.json', '.github/ai-development.json'].includes(p)
+      ? '`' + p + '`'
+      : '파일';
+  throw new Halt(
+    'protected_path',
+    '엔진이 ' + rule + ' 규칙에 따라 ' + target + ' 편집을 차단했습니다.',
   );
 }
 
@@ -404,9 +419,28 @@ export interface State {
   };
   parentOrder?: string;
   confirmedOrder?: string;
+  manualDevelopment?: { source: string; runId: number };
   lastNote?: { runId: number; digest: string };
 }
 export const proof = (base: string, head: string) => base + ':' + head;
+export function changedApproval(s: State) {
+  return ['scope_changed', 'policy_changed', 'sequence_changed', 'head_changed'].includes(
+    s.reasonCode ?? '',
+  );
+}
+export function canExtendDevelopment(s: State, limits: Policy['limits']) {
+  return (
+    ['needs_human', 'failed'].includes(s.status) &&
+    !changedApproval(s) &&
+    !s.head &&
+    !s.pullNumber &&
+    !s.pending &&
+    !s.manualDevelopment &&
+    !s.counts.manual_development &&
+    s.counts.development_runs === limits.attempts &&
+    (s.counts.requests ?? 0) < limits.requests
+  );
+}
 export function charge(s: State, key: string, max: number) {
   const n = s.counts[key] ?? 0;
   requireThat(

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { createModels, maxReviewFindings, maxDevelopmentSummary } from './model/models.mjs';
 import { createModelUsageTracker, normalizeUsage } from './model/model-usage.mjs';
 import {
-  allowed,
+  requireEditable,
   existingOnly,
   charge,
   hash,
@@ -50,8 +50,7 @@ function checkedPaths(work: Snapshot, config: Policy, base: string, tree: string
     .git(['diff', '--no-renames', '--name-only', '-z', base, tree, '--'])
     .split('\0')
     .filter(Boolean);
-  for (const path of paths)
-    requireThat(allowed(path, config), 'protected_path', '변경에 보호된 파일이 있습니다.');
+  for (const path of paths) requireEditable(path, config);
   for (const p of paths.filter((p) => existingOnly(p, config))) {
     const mode = (ref: string) =>
       work.git(['ls-tree', '-z', ref, '--', ':(literal)' + p]).split(' ')[0];

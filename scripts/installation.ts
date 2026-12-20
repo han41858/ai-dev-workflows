@@ -5,6 +5,8 @@ import { hash, isSha, parsePolicy, positive, publisherEvents, requireThat } from
 
 // SHA-256 of each supported caller after normalizing the engine pin.
 const priorDevelopmentCallers = new Map([
+  ['e7eb94cde5867d688b9267f56c43e3a0895f796258d2ca8baf25244169dec097', 'standard'],
+  ['15bc612e445033e0eed63da0650274fbbbf17144104d00bdc456aacf1fc8d284', 'private-ghcr'],
   ['da623ee0cb6fee5d509c035ff6a5ef1ecfc3925ed3baef9cf92029efce893f72', 'standard'],
   ['ab77908a8a27ed4982c7798f23dc100e317ba7a7651551c5e15b8603328cc3a2', 'private-ghcr'],
 ]);

@@ -345,7 +345,7 @@ for (const [phase, code, detail, message] of [
     'development',
     'developer_blocked',
     'edit_scope',
-    '허용된 편집 범위를 벗어나는 변경이 필요합니다.',
+    '모델이 허용된 편집 범위 밖의 변경이 필요하다고 판단했습니다.',
   ],
   ['review', 'review_blocked', 'insufficient_evidence', '검증 근거가 부족합니다.'],
 ]) {
@@ -538,4 +538,136 @@ test('개발 요약과 편집 상한은 경계값을 허용하고 초과 항목�
     /요약 1201자.*최대 1200자/,
   );
   assert.throws(() => validateDevelopment({ ...v, edits: [edit, edit] }, 1), /edits 2개.*최대 1개/);
+});
+
+const holdDevelopment = () => ({
+  status: 'needs_human',
+  reasonDetailCode: 'edit_scope',
+  title: '',
+  summary: 'private',
+  edits: [],
+});
+function commonState(local) {
+  return JSON.parse(Buffer.from(local.comment.body.match(/-ai-state:([^ ]+)/)[1], 'base64')).common;
+}
+test('미게시 개발 한도 소진 · 이전 실행을 지정해 한 번만 추가 개발하고 독립 리뷰를 거친다', async (t) => {
+  const { local, rt, hooks } = project(t, 'automatic');
+  rt.config.limits.attempts = 1;
+  local.respond = holdDevelopment;
+  local.issue.labels.push({ name: 'preview' });
+  const s = await run(rt, 'develop', hooks);
+  assert.equal(commonState(local).resumable, false);
+  assert.match(local.comment.body, /manual_development_attempt.*123\/1/);
+  const retry = { ...rt, resume: true, runId: 124, developmentAttempt: '123/1' };
+  const before = local.comment.body;
+  for (const bad of [
+    { resume: false },
+    { attempt: 2 },
+    { developmentAttempt: '123/2' },
+    { ciAttempt: '1/1' },
+  ]) {
+    await assert.rejects(run({ ...retry, ...bad }, 'develop', hooks), { code: 'manual_input' });
+    assert.equal(local.comment.body, before);
+  }
+  local.respond = undefined;
+  const done = await run(retry, 'develop', hooks);
+  assert.equal(done.status, 'waiting_merge');
+  assert.equal(done.counts.development_runs, 1);
+  assert.equal(done.counts.manual_development, 1);
+  assert.equal(done.counts.requests, s.counts.requests + 2);
+  assert.ok(done.reviewed && done.reviewed === done.validated);
+  assert.deepEqual(done.manualDevelopment, { source: '123/1', runId: 124 });
+  const list = rt.repo.list;
+  rt.repo.ciRun = async () => ({ id: 91, conclusion: 'success' });
+  rt.repo.list = async (path) =>
+    path.endsWith('/artifacts')
+      ? [
+          {
+            id: 31,
+            name: 'preview',
+            expired: false,
+            expires_at: '2099-01-01',
+            workflow_run: { head_sha: done.head, id: 91 },
+          },
+        ]
+      : list(path);
+  assert.equal((await run({ ...rt, runId: 124 }, 'complete', hooks)).reasonCode, 'waiting_preview');
+  assert.equal(local.mergeCount, 0);
+  await assert.rejects(
+    run({ ...retry, runId: 125, developmentAttempt: '124/1' }, 'develop', hooks),
+    { code: 'manual_input' },
+  );
+});
+test('추가 개발 중 다시 중단되어도 중복 승인과 재실행을 거부한다', async (t) => {
+  const { local, rt, hooks } = project(t, 'automatic');
+  rt.config.limits.attempts = 1;
+  local.respond = holdDevelopment;
+  const s = await run(rt, 'develop', hooks);
+  const retry = { ...rt, resume: true, runId: 124, developmentAttempt: '123/1' };
+  for (const change of [
+    { pending: { kind: 'push' } },
+    { head: 'a'.repeat(40) },
+    { pullNumber: 3 },
+    { counts: { ...s.counts, requests: rt.config.limits.requests } },
+    { counts: { ...s.counts, development_runs: 0 } },
+  ]) {
+    local.comment.body = encode({ ...s, ...change }, rt.key);
+    await assert.rejects(run(retry, 'develop', hooks), { code: 'manual_input' });
+  }
+  local.comment.body = encode(s, rt.key);
+  await run(retry, 'develop', hooks);
+  assert.equal(commonState(local).resumable, false);
+  assert.doesNotMatch(local.comment.body, /manual_development_attempt/);
+  await assert.rejects(
+    run({ ...retry, runId: 125, developmentAttempt: '124/1' }, 'develop', hooks),
+    { code: 'manual_input' },
+  );
+  assert.equal(local.modelCalls, 2);
+});
+test('엔진이 직접 거부한 경로는 규칙만 공개하고 모델 입력 경로를 노출하지 않는다', async (t) => {
+  const { local, rt, hooks } = project(t, 'automatic');
+  local.respond = (_, result) => {
+    result.edits[0].path = 'outside/private-123.mjs';
+    return result;
+  };
+  const s = await run(rt, 'develop', hooks);
+  assert.equal(s.reasonCode, 'protected_path');
+  assert.match(s.reason, /엔진.*allow/);
+  assert.equal(commonState(local).resumable, true);
+  assert.doesNotMatch(local.comment.body, /private-123/);
+});
+test('추가 개발은 승인 범위나 정책의 변경을 승인하지 않는다', async (t) => {
+  const { local, rt, hooks } = project(t, 'automatic');
+  rt.config.limits.attempts = 1;
+  local.respond = holdDevelopment;
+  await run(rt, 'develop', hooks);
+  const before = local.comment.body;
+  const retry = { ...rt, resume: true, runId: 124, developmentAttempt: '123/1' };
+  for (const code of ['policy_changed', 'scope_changed']) {
+    local.comment.body = before;
+    if (code === 'scope_changed') local.issue.body += ' changed';
+    const s = await run(
+      code === 'policy_changed' ? { ...retry, policySHA: '0'.repeat(64) } : retry,
+      'develop',
+      hooks,
+    );
+    assert.equal(s.reasonCode, code);
+    assert.equal(commonState(local).resumable, false);
+    assert.equal(s.counts.manual_development, undefined);
+  }
+  assert.equal(local.modelCalls, 1);
+});
+test('공개 가능한 고정 보호 파일만 표시하고 모델 요청 한도가 소진되면 재개를 안내하지 않는다', async (t) => {
+  const { local, rt, hooks } = project(t, 'automatic');
+  rt.config.protect.push('package.json');
+  rt.config.limits.requests = 1;
+  local.respond = (_, result) => {
+    result.edits[0].path = 'package.json';
+    return result;
+  };
+  const s = await run(rt, 'develop', hooks);
+  assert.match(s.reason, /protect.*package\.json/);
+  assert.equal(commonState(local).resumable, false);
+  assert.match(local.comment.body, /모델 요청 한도를 소진/);
+  assert.doesNotMatch(local.comment.body, /manual_development_attempt/);
 });

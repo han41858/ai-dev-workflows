@@ -251,6 +251,9 @@ async function advance(ctx: Session, stage: 'develop' | 'complete', hooks: Hooks
       '한도를 소진한 미승인 후보의 전체 HEAD를 확인하세요.',
     );
     charge(s, 'manual_review', 1);
+  } else if (rt.developmentAttempt) {
+    charge(s, 'manual_development', 1);
+    s.manualDevelopment = { source: rt.developmentAttempt, runId: rt.runId };
   } else charge(s, 'development_runs', c.limits.attempts);
   ctx.manualStarted = true;
   await ctx.save('developing', 'preflight');
