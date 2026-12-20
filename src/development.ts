@@ -216,8 +216,15 @@ export class Development {
         // A generic exit status or a missing edit anchor alone cannot identify a defect.
         const signature =
           error.code.startsWith('check_') &&
-          /\b(?:TS\d{4,5}|E\d{4}|ERR_[A-Z_]{2,50})\b/.test(error.message)
-            ? hash(JSON.stringify([error.code, error.message, edits]))
+          'hasDiagnosticCode' in error &&
+          error.hasDiagnosticCode === true
+            ? hash(
+                JSON.stringify([
+                  error.code,
+                  error.message,
+                  edits.map(({ path, before, after }) => [path, before, after]),
+                ]),
+              )
             : undefined;
         if (signature && signature === previous && s.lastRepair) {
           s.lastRepair.result = 'repeated';

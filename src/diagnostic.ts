@@ -81,6 +81,7 @@ export function failureKind(error: unknown, code: string, phase: string) {
   const cause = errorCode(error);
   if (
     code === 'validation_timeout' ||
+    code === 'provider_timeout' ||
     cause === 'ETIMEDOUT' ||
     cause === 'UND_ERR_CONNECT_TIMEOUT' ||
     (error instanceof Error && error.name === 'TimeoutError')
@@ -90,6 +91,7 @@ export function failureKind(error: unknown, code: string, phase: string) {
     return 'environment';
   if (code === 'repeated_validation' || code === 'baseline_failed' || code.startsWith('check_'))
     return 'validation';
+  if (code === 'provider_transport') return 'model_step';
   if (code === 'execution_error')
     return ['development', 'review', 'revision', 'ci_repair'].includes(phase)
       ? 'model_step'

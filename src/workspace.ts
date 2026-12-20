@@ -175,6 +175,15 @@ function pullPrivateGhcr(image: string, token: string) {
   }
 }
 
+// Keep file names out of the diagnostic identity. They can contain code-like strings.
+export function diagnosticCodes(lines: string, changed: string[]) {
+  if (!/\b(?:TS\d{4,5}|E\d{4}|ERR_[A-Z_]{2,50})\b/.test(lines)) return [];
+  for (const path of changed) {
+    if (/TS\d|E\d|ERR_/.test(path)) lines = lines.replaceAll(path, ' ');
+  }
+  return [...new Set(lines.match(/\b(?:TS\d{4,5}|E\d{4}|ERR_[A-Z_]{2,50})\b/g) ?? [])].slice(0, 6);
+}
+
 // Only the private staging copy is writable. No host environment variables are forwarded.
 export function docker(dir: string, image: string, step: Stage, changed: string[], format = false) {
   const token = process.env.AI_PRIVATE_GHCR_TOKEN;
@@ -244,16 +253,17 @@ export function docker(dir: string, image: string, step: Stage, changed: string[
       );
     const lines = String(fail.stdout) + '\n' + String(fail.stderr);
     // Never publish raw runner output. Only include changed paths and known diagnostic codes.
-    const codes = [...new Set(lines.match(/\b(?:TS\d{4,5}|E\d{4}|ERR_[A-Z_]{2,50})\b/g) ?? [])];
+    const codes = diagnosticCodes(lines, changed);
     const locations = changed.filter((p) => lines.includes(p)).slice(0, 6);
     return {
       ok: false,
       ms: Date.now() - start,
+      hasDiagnosticCode: codes.length > 0,
       diagnosis: [
         step.name,
         fail.status ? 'exit ' + fail.status : 'timeout/runner',
         ...locations,
-        ...codes.slice(0, 6),
+        ...codes,
       ].join(' '),
     };
   }
@@ -263,6 +273,12 @@ function fingerprint(path: string) {
   return createHash('sha256').update(fs.readFileSync(path)).update(String(a.mode)).digest('hex');
 }
 export type Runner = typeof docker;
+
+function checkFailure(name: string, result: ReturnType<Runner>) {
+  return Object.assign(new Halt('check_' + name, result.diagnosis), {
+    hasDiagnosticCode: result.hasDiagnosticCode === true,
+  });
+}
 export function validate(
   dir: string,
   changes: Changes,
@@ -287,7 +303,7 @@ export function validate(
     const fingerprints = new Map(files(candidate).map((p) => [p, fingerprint(join(candidate, p))]));
     if (changed.length) {
       const check = runner(candidate, c.image, c.format, changed, true);
-      if (!check.ok) throw new Halt('check_' + c.format.name, check.diagnosis);
+      if (!check.ok) throw checkFailure(c.format.name, check);
     }
     const paths = files(candidate);
     requireThat(
@@ -318,7 +334,7 @@ export function validate(
       const baseline = runner(baseDir, c.image, check, changed);
       if (!baseline.ok)
         throw new Halt('baseline_failed', check.name + ' 기준 검사도 실패했습니다.');
-      throw new Halt('check_' + check.name, result.diagnosis);
+      throw checkFailure(check.name, result);
     }
     return final;
   } finally {

@@ -12,7 +12,7 @@ import {
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { allowed, charge, parsePolicy, decide, proof, Halt } from '../src/policy.ts';
-import { edit, validate, docker } from '../src/workspace.ts';
+import { edit, validate, docker, diagnosticCodes } from '../src/workspace.ts';
 import { run } from '../src/pipeline.ts';
 import { project, readConfig } from './fixtures.mjs';
 const policy = parsePolicy(readConfig('automatic'));
@@ -225,23 +225,43 @@ test('자동 머지 전 최신 필수 검사 강제가 없으면 머지하지 �
   assert.equal(local.mergeCount, 0);
 });
 
-for (const same of [true, false]) {
-  test('반복 검사 진단 구분 ' + same, async (t) => {
+for (const scenario of [
+  '동일 오류',
+  '다른 오류',
+  '파일명만 일치',
+  '편집 키 순서 변경',
+  '다른 편집',
+]) {
+  test('반복 검사 진단 구분 · ' + scenario, async (t) => {
     const { local, rt, hooks } = project(t, 'automatic');
+    const repeat = ['동일 오류', '편집 키 순서 변경'].includes(scenario);
     rt.config.limits.stageRepairs = 3;
     let attempts = 0;
+    local.respond = (dev, result) => {
+      if (dev && attempts >= 2) {
+        const { path, before, after } = result.edits[0];
+        if (scenario === '편집 키 순서 변경') result.edits[0] = { after, before, path };
+        if (scenario === '다른 편집') result.edits[0].after = after + ' ';
+      }
+      return result;
+    };
     hooks.runner = (_dir, _image, stage) => {
       if (stage.name !== 'test' || ++attempts % 2 === 0 || attempts > 4) return { ok: true };
       return {
         ok: false,
-        diagnosis: 'test exit 1 src/sum.mjs ' + (attempts === 1 || same ? 'TS1234' : 'TS5678'),
+        hasDiagnosticCode: scenario !== '파일명만 일치',
+        diagnosis:
+          scenario === '파일명만 일치'
+            ? 'test exit 1 src/TS1234.ts'
+            : 'test exit 1 src/sum.mjs ' +
+              (attempts === 1 || scenario !== '다른 오류' ? 'TS1234' : 'TS5678'),
       };
     };
     const s = await run(rt, 'develop', hooks);
-    assert.equal(s.counts.repairs, same ? 1 : 2);
-    assert.equal(s.lastRepair.result, same ? 'repeated' : 'passed');
-    assert.equal(local.prCount, same ? 0 : 1);
-    if (same) assert.equal(s.reasonCode, 'repeated_validation');
+    assert.equal(s.counts.repairs, repeat ? 1 : 2);
+    assert.equal(s.lastRepair.result, repeat ? 'repeated' : 'passed');
+    assert.equal(local.prCount, repeat ? 0 : 1);
+    if (repeat) assert.equal(s.reasonCode, 'repeated_validation');
     assert.doesNotMatch(local.comment.body, /TS1234|TS5678/);
   });
 }
@@ -255,6 +275,14 @@ test('실행 오류 분류는 정해진 범주만 사용한다', async () => {
   );
   assert.equal(failureKind({ code: 'ECONNRESET' }, 'execution_error', 'review'), 'environment');
   assert.equal(failureKind({}, 'execution_error', 'preflight'), 'unknown');
+  assert.equal(
+    failureKind(new Halt('provider_timeout', ''), 'provider_timeout', 'development'),
+    'timeout',
+  );
+  assert.equal(
+    failureKind(new Halt('provider_transport', ''), 'provider_transport', 'review'),
+    'model_step',
+  );
 });
 test('CI 후속 검사를 개발자에게 전달하고 실제 필수 검사 실패는 게시를 차단한다', async (t) => {
   const { local, rt, hooks } = project(t, 'automatic');
@@ -267,4 +295,13 @@ test('CI 후속 검사를 개발자에게 전달하고 실제 필수 검사 실�
   assert.equal(s.reasonCode, 'baseline_failed');
   assert.equal(s.failureKind, 'validation');
   assert.equal(local.prCount, 0);
+});
+
+test('진단 코드를 추출할 때 변경 파일명과 실제 오류를 구분한다', () => {
+  const paths = ['src/TS1234.ts', 'ERR_FAKE.js'];
+  assert.deepEqual(diagnosticCodes('src/TS1234.ts ERR_FAKE.js', paths), []);
+  assert.deepEqual(diagnosticCodes('src/TS1234.ts: error TS1234 ERR_FAKE.js E1234', paths), [
+    'TS1234',
+    'E1234',
+  ]);
 });
