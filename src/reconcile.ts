@@ -224,6 +224,7 @@ export async function summarize(repo: GitHub, c: Policy, key: string, policy: st
     else if (source === 'github') status = '완료(GitHub)';
     else if (has(child, 'ai:stop')) status = '중단';
     else if (record?.status === 'completed' || compatibility) status = '완료 근거 확인 필요';
+    else if (record?.reasonCode === 'unknown') status = record.status + ' (unknown)';
     else
       status =
         record?.reasonCode ||

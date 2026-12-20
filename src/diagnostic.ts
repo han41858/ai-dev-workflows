@@ -75,3 +75,33 @@ export function reportError(error: unknown, stage: string, phase?: string) {
     }),
   );
 }
+
+function timedOut(error: unknown) {
+  for (let depth = 0; depth < 5 && error !== null && typeof error === 'object'; depth++) {
+    if ('name' in error && error.name === 'TimeoutError') return true;
+    if ('code' in error && (error.code === 'ETIMEDOUT' || error.code === 'UND_ERR_CONNECT_TIMEOUT'))
+      return true;
+    if (!('cause' in error)) break;
+    error = error.cause;
+  }
+  return false;
+}
+
+// Only bounded categories reach the public journal. A call site does not prove a provider fault.
+export function failureKind(error: unknown, code: string, phase: string) {
+  const cause = errorCode(error);
+  if (code === 'validation_timeout' || code === 'provider_timeout' || timedOut(error))
+    return 'timeout';
+  if (cause === 'ABORT_ERR' || (error instanceof Error && error.name === 'AbortError'))
+    return 'unknown';
+  if (code === 'validation_unavailable' || error instanceof GithubUnavailable || cause)
+    return 'environment';
+  if (code === 'repeated_validation' || code === 'baseline_failed' || code.startsWith('check_'))
+    return 'validation';
+  if (code === 'provider_transport') return 'model_step';
+  if (code === 'execution_error')
+    return ['development', 'review', 'revision', 'ci_repair'].includes(phase)
+      ? 'model_step'
+      : 'unknown';
+  return undefined;
+}

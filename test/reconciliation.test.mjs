@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { reconcile, resumeReason } from '../src/reconcile.ts';
-import { encode, decode } from '../src/github/journal.ts';
+import { Journal, encode, decode } from '../src/github/journal.ts';
 import { GitHub } from '../src/github/client.ts';
 import { planFor, scope } from '../src/session.ts';
 import { run } from '../src/pipeline.ts';
@@ -313,6 +313,27 @@ test('상위 조율은 개별 승인과 동일한 순서·머지 증빙이 있�
   await assert.rejects(planFor(api, config, key, prev, child), { code: 'sequence_changed' });
   await scan();
   assert.match(summary.body, /개발 승인 대기/);
+  await t.test('사유 미분류인 중단 건은 진행표에 상태와 함께 표시한다', async () => {
+    const original = api.list;
+    try {
+      api.list = async (path) =>
+        path === '/issues/19/comments'
+          ? [
+              comment({
+                ...state,
+                issue: 19,
+                status: 'needs_human',
+                reasonCode: 'unknown',
+                policy: prev.policy,
+              }),
+            ]
+          : original(path);
+      await scan();
+      assert.match(summary.body, /#19 · needs_human \(unknown\)/);
+    } finally {
+      api.list = original;
+    }
+  });
   children.pop();
   await t.test(
     'duplicate_summary · 진행 댓글이 둘이면 완료 가능한 상위도 갱신하거나 닫지 않는다',
@@ -646,4 +667,25 @@ test('순차 선행 직접 완료는 다음 작업과 진행표에만 반영하�
   delete api.closingPulls;
   await summarize(api, policy, key, state.policy, 11);
   assert.match(body, /0\/1.*완료 근거 확인 필요/s);
+});
+
+test('모든 중단 상태는 사유가 없을 때도 서명된 상태와 표시용 헤더에 코드를 남긴다', async () => {
+  for (const status of ['failed', 'needs_human', 'stopped', 'ci_failed']) {
+    const journal = new Journal(
+      {
+        repo: state.repo,
+        list: async () => [],
+        call: async (_path, _verb, { body }) => ({
+          id: 32,
+          user: { login: 'github-actions[bot]' },
+          body,
+        }),
+      },
+      17,
+      key,
+    );
+    await journal.save({ ...state, status });
+    assert.match(journal.last.split('\n')[0], / · unknown$/);
+    assert.equal(decode(journal.last, state.repo, 17, key).reasonCode, 'unknown');
+  }
 });

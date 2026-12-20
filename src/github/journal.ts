@@ -58,6 +58,15 @@ export function display(s: State) {
     links.join(' · ') +
     '\n\n' +
     counts +
+    (s.failureKind ? '\n\n오류 분류 · ' + s.failureKind : '') +
+    (s.lastRepair
+      ? '\n\n최근 보완 · ' +
+        s.lastRepair.phase +
+        ' · ' +
+        s.lastRepair.reason +
+        ' · ' +
+        s.lastRepair.result
+      : '') +
     (s.lastNote
       ? '\n\n최근 개발 메모 · 실행 ' + s.lastNote.runId + ' · SHA-256 `' + s.lastNote.digest + '`'
       : '') +
@@ -175,6 +184,8 @@ export class Journal {
     const target = this.id ? '/issues/comments/' + this.id : '/issues/' + this.issue + '/comments';
     const old = this.id ? await this.api.call(target) : await this.find();
     requireThat(old?.body === this.last, 'stale_state', '이미 다른 실행이 상태를 갱신했습니다.');
+    if (['failed', 'needs_human', 'stopped', 'ci_failed'].includes(s.status) && !s.reasonCode)
+      s.reasonCode = 'unknown';
     s.updatedAt = new Date().toISOString();
     const body = encode(s, this.key);
     let written: Json;
