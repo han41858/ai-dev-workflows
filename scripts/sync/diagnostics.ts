@@ -2,7 +2,12 @@ import { AssertionError } from 'node:assert';
 
 export class Blocked extends Error {
   constructor(
-    reason: 'base-advanced' | 'branch-exists' | 'review-requested' | 'document-pin-conflict',
+    reason:
+      | 'base-advanced'
+      | 'branch-exists'
+      | 'review-requested'
+      | 'review-limit'
+      | 'document-pin-conflict',
   ) {
     super(reason);
   }

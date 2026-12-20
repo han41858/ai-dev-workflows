@@ -212,6 +212,11 @@ test('검사 실패·생략, 진행 중 개발, 리뷰 차단, 다른 SHA, 미�
     await assert.rejects(merge(f.get, pending, src, over.approved ?? approved));
     assert.equal(f.writes.length, 0);
   }
+  const fullPage = fixture({
+    reviews: Array.from({ length: 100 }, () => ({ state: 'COMMENTED' })),
+  });
+  await assert.rejects(merge(fullPage.get, pending, src, approved), { message: 'review-limit' });
+  assert.deepEqual(fullPage.writes, []);
   for (const over of [{ active: true }, { run: { status: 'in_progress' } }]) {
     const f = fixture(over);
     assert.equal(await merge(f.get, pending, src, approved), false);

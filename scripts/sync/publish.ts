@@ -155,7 +155,8 @@ export async function merge(
   const commit = await get(path + 'git/commits/' + p.sha);
   assert(commit.tree.sha === p.tree, 'tree-mismatch');
   const reviews = await get(path + 'pulls/' + p.number + '/reviews?per_page=100');
-  if (reviews.length >= 100 || reviews.some((r: any) => r.state === 'CHANGES_REQUESTED'))
+  if (reviews.length >= 100) throw new Blocked('review-limit');
+  if (reviews.some((r: any) => r.state === 'CHANGES_REQUESTED'))
     throw new Blocked('review-requested');
   for (const file of ['ai-development.yml', 'ai-reconcile.yml']) {
     const data = await get(path + 'actions/workflows/' + file + '/runs?per_page=100');
