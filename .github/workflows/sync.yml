@@ -21,7 +21,10 @@ jobs:
     if: >-
       github.repository == 'han41858/ai-dev-workflows' &&
       github.ref == 'refs/heads/main' &&
-      (vars.SYNC_MODE == 'preview' || vars.SYNC_MODE == 'pr' || vars.SYNC_MODE == 'auto')
+      (vars.SYNC_MODE == '' || vars.SYNC_MODE == 'preview' || vars.SYNC_MODE == 'pr' || vars.SYNC_MODE == 'auto')
+    env:
+      MODE: ${{ inputs.preview && 'preview' || vars.SYNC_MODE || 'preview' }}
+      SYNC_AUTH: ${{ vars.SYNC_AUTH || 'pat' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     environment: common-sync
@@ -37,22 +40,20 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: 전파 전용 설치 토큰
         id: app
-        if: vars.SYNC_AUTH == '' || vars.SYNC_AUTH == 'app'
+        if: env.SYNC_AUTH == 'app'
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
         with:
           owner: han41858
           app-id: ${{ vars.SYNC_APP_ID }}
           private-key: ${{ secrets.SYNC_PRIVATE_KEY }}
           permission-actions: read
-          permission-contents: ${{ (inputs.preview || vars.SYNC_MODE == 'preview') && 'read' || 'write' }}
-          permission-pull-requests: ${{ (inputs.preview || vars.SYNC_MODE == 'preview') && 'read' || 'write' }}
-          permission-workflows: ${{ (!inputs.preview && vars.SYNC_MODE != 'preview') && 'write' || '' }}
+          permission-contents: ${{ env.MODE == 'preview' && 'read' || 'write' }}
+          permission-pull-requests: ${{ env.MODE == 'preview' && 'read' || 'write' }}
+          permission-workflows: ${{ env.MODE != 'preview' && 'write' || '' }}
       - name: 기본 브랜치 대조 및 갱신
         env:
-          MODE: ${{ inputs.preview && 'preview' || vars.SYNC_MODE }}
           SOURCE_TOKEN: ${{ github.token }}
-          SYNC_AUTH: ${{ vars.SYNC_AUTH }}
-          AI_GITHUB_TOKEN: ${{ vars.SYNC_AUTH == 'pat' && secrets.AI_GITHUB_TOKEN || '' }}
+          AI_GITHUB_TOKEN: ${{ env.SYNC_AUTH == 'pat' && secrets.AI_GITHUB_TOKEN || '' }}
           APP_TOKEN: ${{ steps.app.outputs.token }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
           APPROVED_PAIR: ${{ vars.SYNC_APPROVED_PAIR }}

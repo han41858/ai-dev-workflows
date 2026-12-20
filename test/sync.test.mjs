@@ -234,7 +234,7 @@ test('중앙 동기화는 매일 06시 KST 한 번과 수동 실행만 허용한
   assert.match(w.jobs.sync.if, /github.ref == 'refs\/heads\/main'/);
   assert.equal(w.jobs.sync.environment, 'common-sync');
   const run = w.jobs.sync.steps.at(-1);
-  assert.match(run.env.MODE, /inputs.preview && 'preview'/);
+  assert.match(w.jobs.sync.env.MODE, /inputs.preview && 'preview'/);
   assert.equal(run.run, 'node scripts/sync/run.ts');
 });
 
@@ -333,9 +333,9 @@ test('PAT로 소유 저장소를 자동 조회하고 기존 도입 여부 대조
   assert.throws(() => credentials({ ...env, AI_GITHUB_TOKEN: '' }, true));
   await assert.rejects(auth.product('repos/han41858/sample/git/refs', 'POST', {}));
 });
-test('App 기본 인증은 기존 설치 목록과 봇을 사용하고 PAT와 섞지 않는다', async () => {
+test('App 명시 시 기존 설치 목록과 봇을 사용하고 PAT와 섞지 않는다', async () => {
   const { credentials } = await import('../scripts/sync/auth.ts');
-  const env = { APP_SLUG: 'sync', APP_TOKEN: 'fixture' };
+  const env = { SYNC_AUTH: 'app', APP_SLUG: 'sync', APP_TOKEN: 'fixture' };
   const auth = credentials(env, true);
   assert.deepEqual(
     await auth.identify(async (path) => {
@@ -379,4 +379,23 @@ test('PAT의 같은 사용자 PR은 표시와 단일 커밋 및 전체 트리가
   }
   const merged = fixture({ pr: existing });
   assert.equal(await merge(merged.get, { ...pending, ...c }, src, approved), true);
+});
+
+test('저장소 변수 없이 PAT와 읽기 전용 미리보기를 기본으로 사용한다', async () => {
+  const { credentials } = await import('../scripts/sync/auth.ts');
+  const auth = credentials({ AI_GITHUB_TOKEN: 'fixture' }, false);
+  const result = await auth.identify(async (path) =>
+    path === 'user' ? { login: 'han41858', type: 'User' } : [],
+  );
+  assert.equal(result.pat, true);
+  await assert.rejects(auth.product('repos/han41858/sample/pulls', 'POST', {}));
+  const job = parse(readFileSync('.github/workflows/sync.yml', 'utf8')).jobs.sync;
+  assert.match(job.if, /vars.SYNC_MODE == ''/);
+  assert.equal(job.env.MODE, "${{ inputs.preview && 'preview' || vars.SYNC_MODE || 'preview' }}");
+  assert.equal(job.env.SYNC_AUTH, "${{ vars.SYNC_AUTH || 'pat' }}");
+  const app = job.steps.find((step) => step.id === 'app');
+  assert.equal(app.if, "env.SYNC_AUTH == 'app'");
+  for (const key of ['permission-contents', 'permission-pull-requests'])
+    assert.match(app.with[key], /env.MODE == 'preview' && 'read'/);
+  assert.match(app.with['permission-workflows'], /env.MODE != 'preview'/);
 });

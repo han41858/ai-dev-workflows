@@ -8,7 +8,7 @@ import { publish, merge } from './publish.ts';
 let stage = 'setup';
 async function run() {
   const env = process.env;
-  const mode = env.MODE;
+  const mode = env.MODE || 'preview';
   assert(mode === 'preview' || mode === 'pr' || mode === 'auto', 'invalid-mode');
   const { product, identify } = credentials(env, mode !== 'preview');
   const reader = api(env.SOURCE_TOKEN ?? '');
