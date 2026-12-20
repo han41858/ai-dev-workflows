@@ -86,6 +86,8 @@ node scripts/adopt.ts ../project --check
 
 ### 수동 재개 입력 갱신
 
+미게시 작업의 추가 개발 승인에는 `ai-development.yml`의 `manual_development_attempt` 입력이 필요합니다. 기존 표준 및 비공개 GHCR 호출부는 설치 명령으로 함께 갱신합니다. [수동 사용법](troubleshooting.md)을 확인하세요.
+
 [호출부 갱신 및 복귀](updates.md#호출부-갱신)
 
 ## 공통 동기화

@@ -3,7 +3,7 @@ import { Halt } from '../halt.mjs';
 const messages = {
   unclear_requirements: '요구사항이 불명확합니다.',
   missing_context: '작업에 필요한 정보가 부족합니다.',
-  edit_scope: '허용된 편집 범위를 벗어나는 변경이 필요합니다.',
+  edit_scope: '모델이 허용된 편집 범위 밖의 변경이 필요하다고 판단했습니다.',
   conflicting_requirements: '요구사항 간 충돌을 해결해야 합니다.',
   insufficient_evidence: '검증 근거가 부족합니다.',
   human_decision: '사람 확인을 요청했습니다.',

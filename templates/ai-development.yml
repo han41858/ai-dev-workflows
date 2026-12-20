@@ -17,6 +17,9 @@ on:
       development_note:
         description: 수동 재개 시 개발자가 참고할 메모
         type: string
+      manual_development_attempt:
+        description: 미게시 개발 한도 소진 후 1회 추가 승인할 실행 ID/시도 번호
+        type: string
       review_head:
         description: 실행 한도 소진 후 독립 리뷰를 한 번 더 요청할 전체 HEAD SHA
         type: string

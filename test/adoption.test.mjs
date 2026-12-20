@@ -171,7 +171,15 @@ test('GHCR 인증 호출부의 설치 검증과 버전 갱신', (t) => {
   const authenticated = readFileSync(caller, 'utf8')
     .replaceAll('      deployments: read\n', '      deployments: read\n      packages: read\n')
     .replace(/^(          stage: (?:develop|complete))$/gm, "$1\n          private-ghcr: 'true'");
-  writeFileSync(caller, authenticated);
+  writeFileSync(
+    caller,
+    authenticated.replace(
+      /      manual_development_attempt:[\s\S]*?      review_head:/,
+      '      review_head:',
+    ),
+  );
+  assert.equal(install(root, previous), 1);
+  assert.equal(readFileSync(caller, 'utf8'), authenticated);
   assert.equal(check(root).pin, previous);
   writeFileSync(
     caller,
@@ -232,6 +240,16 @@ test('이전 기본 호출부만 수동 재개 입력을 포함하도록 갱신�
   const { root, dir } = target(t, 'automatic');
   install(root, previous);
   const path = join(dir, 'ai-development.yml');
+  const current = readFileSync(path, 'utf8');
+  writeFileSync(
+    path,
+    current.replace(
+      /      manual_development_attempt:[\s\S]*?      review_head:/,
+      '      review_head:',
+    ),
+  );
+  assert.equal(install(root, previous), 1);
+  assert.equal(readFileSync(path, 'utf8'), current);
   const old =
     readFileSync(path, 'utf8').split('      development_note:')[0] +
     '\npermissions: {}\n' +
@@ -239,6 +257,7 @@ test('이전 기본 호출부만 수동 재개 입력을 포함하도록 갱신�
   writeFileSync(path, old);
   assert.equal(install(root, fixed), 3);
   assert.match(readFileSync(path, 'utf8'), /manual_ci_attempt:/);
+  assert.match(readFileSync(path, 'utf8'), /manual_development_attempt:/);
   assert.equal(check(root).pin, fixed);
 });
 

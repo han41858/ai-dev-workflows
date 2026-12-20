@@ -140,6 +140,8 @@ test('소진된 실행의 독립 리뷰는 서명된 동일 후보에만 한 번
   local.respond = (dev, result) =>
     dev ? result : { status: 'needs_human', verdict: 'hold', summary: '확인 요청', findings: [] };
   const blocked = await run(rt, 'develop', hooks);
+  assert.equal(commonState(local).resumable, true);
+  assert.match(local.comment.body, /review_head/);
   assert.equal(blocked.reasonCode, 'review_blocked');
   assert.equal(blocked.phase, 'review');
   assert.equal(blocked.reason, '리뷰어가 사람 확인을 요청했습니다.');
@@ -195,6 +197,8 @@ test('CI 실패 시도 대조, 개발 메모 격리, 수정 후 새 HEAD 검증�
   const first = await run(rt, 'develop', hooks);
   local.ci = 'failed';
   assert.equal((await run(rt, 'complete', hooks)).status, 'ci_failed');
+  assert.equal(commonState(local).resumable, true);
+  assert.match(local.comment.body, /manual_ci_attempt/);
   const retry = { ...rt, resume: true, runId: 125, ciAttempt: '42/2', note: 'operator-example' };
   let attempt = 1;
   rt.repo.ciRun = async (c, sha, pr) => {
@@ -345,7 +349,7 @@ for (const [phase, code, detail, message] of [
     'development',
     'developer_blocked',
     'edit_scope',
-    '허용된 편집 범위를 벗어나는 변경이 필요합니다.',
+    '모델이 허용된 편집 범위 밖의 변경이 필요하다고 판단했습니다.',
   ],
   ['review', 'review_blocked', 'insufficient_evidence', '검증 근거가 부족합니다.'],
 ]) {
@@ -538,4 +542,172 @@ test('개발 요약과 편집 상한은 경계값을 허용하고 초과 항목�
     /요약 1201자.*최대 1200자/,
   );
   assert.throws(() => validateDevelopment({ ...v, edits: [edit, edit] }, 1), /edits 2개.*최대 1개/);
+});
+
+const holdDevelopment = () => ({
+  status: 'needs_human',
+  reasonDetailCode: 'edit_scope',
+  title: '',
+  summary: 'private',
+  edits: [],
+});
+function commonState(local) {
+  return JSON.parse(Buffer.from(local.comment.body.match(/-ai-state:([^ ]+)/)[1], 'base64')).common;
+}
+test('미게시 개발 한도 소진 · 이전 실행을 지정해 한 번만 추가 개발하고 독립 리뷰를 거친다', async (t) => {
+  const { local, rt, hooks } = project(t, 'automatic');
+  rt.config.limits.attempts = 1;
+  local.respond = holdDevelopment;
+  local.issue.labels.push({ name: 'preview' });
+  const s = await run(rt, 'develop', hooks);
+  assert.equal(commonState(local).resumable, true);
+  assert.match(local.comment.body, /manual_development_attempt.*123\/1/);
+  const retry = { ...rt, resume: true, runId: 124, developmentAttempt: '123/1' };
+  const before = local.comment.body;
+  for (const bad of [
+    { resume: false },
+    { attempt: 2 },
+    { developmentAttempt: '123/2' },
+    { ciAttempt: '1/1' },
+  ]) {
+    await assert.rejects(run({ ...retry, ...bad }, 'develop', hooks), { code: 'manual_input' });
+    assert.equal(local.comment.body, before);
+  }
+  local.respond = undefined;
+  const done = await run(retry, 'develop', hooks);
+  assert.equal(done.status, 'waiting_merge');
+  assert.equal(done.counts.development_runs, 1);
+  assert.equal(done.counts.manual_development, 1);
+  assert.equal(done.counts.requests, s.counts.requests + 2);
+  assert.ok(done.reviewed && done.reviewed === done.validated);
+  assert.deepEqual(done.manualDevelopment, { source: '123/1', runId: 124 });
+  const list = rt.repo.list;
+  rt.repo.ciRun = async () => ({ id: 91, conclusion: 'success' });
+  rt.repo.list = async (path) =>
+    path.endsWith('/artifacts')
+      ? [
+          {
+            id: 31,
+            name: 'preview',
+            expired: false,
+            expires_at: '2099-01-01',
+            workflow_run: { head_sha: done.head, id: 91 },
+          },
+        ]
+      : list(path);
+  assert.equal((await run({ ...rt, runId: 124 }, 'complete', hooks)).reasonCode, 'waiting_preview');
+  assert.equal(local.mergeCount, 0);
+  await assert.rejects(
+    run({ ...retry, runId: 125, developmentAttempt: '124/1' }, 'develop', hooks),
+    { code: 'manual_input' },
+  );
+});
+test('추가 개발 중 다시 중단되어도 중복 승인과 재실행을 거부한다', async (t) => {
+  const { local, rt, hooks } = project(t, 'automatic');
+  rt.config.limits.attempts = 1;
+  local.respond = holdDevelopment;
+  const s = await run(rt, 'develop', hooks);
+  const retry = { ...rt, resume: true, runId: 124, developmentAttempt: '123/1' };
+  for (const change of [
+    { pending: { kind: 'push' } },
+    { head: 'a'.repeat(40) },
+    { pullNumber: 3 },
+    { counts: { ...s.counts, requests: rt.config.limits.requests } },
+    { counts: { ...s.counts, development_runs: 0 } },
+  ]) {
+    local.comment.body = encode({ ...s, ...change }, rt.key);
+    await assert.rejects(run(retry, 'develop', hooks), { code: 'manual_input' });
+  }
+  local.comment.body = encode(s, rt.key);
+  await run(retry, 'develop', hooks);
+  assert.equal(commonState(local).resumable, false);
+  assert.doesNotMatch(local.comment.body, /manual_development_attempt/);
+  await assert.rejects(
+    run({ ...retry, runId: 125, developmentAttempt: '124/1' }, 'develop', hooks),
+    { code: 'manual_input' },
+  );
+  assert.equal(local.modelCalls, 2);
+});
+test('엔진이 직접 거부한 경로는 규칙만 공개하고 모델 입력 경로를 노출하지 않는다', async (t) => {
+  const { local, rt, hooks } = project(t, 'automatic');
+  local.respond = (_, result) => {
+    result.edits[0].path = 'outside/private-123.mjs';
+    return result;
+  };
+  const s = await run(rt, 'develop', hooks);
+  assert.equal(s.reasonCode, 'protected_path');
+  assert.match(s.reason, /엔진.*allow/);
+  assert.equal(commonState(local).resumable, true);
+  assert.doesNotMatch(local.comment.body, /private-123/);
+});
+test('추가 개발은 승인 범위나 정책의 변경을 승인하지 않는다', async (t) => {
+  const { local, rt, hooks } = project(t, 'automatic');
+  rt.config.limits.attempts = 1;
+  local.respond = holdDevelopment;
+  await run(rt, 'develop', hooks);
+  const before = local.comment.body;
+  const retry = { ...rt, resume: true, runId: 124, developmentAttempt: '123/1' };
+  const original = local.issue.body;
+  for (const code of ['policy_changed', 'scope_changed']) {
+    local.comment.body = before;
+    if (code === 'scope_changed') local.issue.body += ' changed';
+    const s = await run(
+      code === 'policy_changed' ? { ...retry, policySHA: '0'.repeat(64) } : retry,
+      'develop',
+      hooks,
+    );
+    assert.equal(s.reasonCode, code);
+    assert.equal(commonState(local).resumable, false);
+    assert.equal(s.counts.manual_development, undefined);
+    assert.match(local.comment.body, /124\/1/);
+    local.issue.body = original;
+    const restored = await run(
+      { ...retry, runId: 125, developmentAttempt: '124/1' },
+      'develop',
+      hooks,
+    );
+    assert.equal(restored.counts.manual_development, 1);
+  }
+  assert.equal(local.modelCalls, 3);
+});
+test('공개 가능한 고정 보호 파일만 표시하고 모델 요청 한도가 소진되면 재개를 안내하지 않는다', async (t) => {
+  const { local, rt, hooks } = project(t, 'automatic');
+  rt.config.protect.push('package.json');
+  rt.config.limits.requests = 1;
+  local.respond = (_, result) => {
+    result.edits[0].path = 'package.json';
+    return result;
+  };
+  const s = await run(rt, 'develop', hooks);
+  assert.match(s.reason, /protect.*package\.json/);
+  assert.equal(commonState(local).resumable, false);
+  assert.match(local.comment.body, /모델 요청 한도를 소진/);
+  assert.doesNotMatch(local.comment.body, /manual_development_attempt/);
+});
+
+test('같은 이슈의 복구 경로에 맞춰 순서 재확정과 게시된 후보의 한도를 표시한다', async (t) => {
+  const { local, rt, hooks } = project(t, 'automatic');
+  local.respond = holdDevelopment;
+  const s = await run(rt, 'develop', hooks);
+  const show = (change) => {
+    local.comment.body = encode({ ...s, ...change }, rt.key, rt.config.limits);
+    return commonState(local).resumable;
+  };
+  assert.equal(show({ base: undefined, reasonCode: 'sequence_changed', counts: {} }), true);
+  assert.match(local.comment.body, /confirm_sequence/);
+  assert.equal(show({ reasonCode: 'sequence_changed' }), true);
+  assert.doesNotMatch(local.comment.body, /confirm_sequence/);
+  assert.equal(show({ reasonCode: 'head_changed' }), false);
+  const head = 'a'.repeat(40);
+  const review = {
+    head,
+    pullNumber: 8,
+    validated: s.base + ':' + head,
+    phase: 'review',
+    reasonCode: 'review_blocked',
+    counts: { development_runs: rt.config.limits.attempts, manual_review: 1 },
+  };
+  assert.equal(show(review), false);
+  assert.doesNotMatch(local.comment.body, /review_head/);
+  assert.equal(show({ ...review, reviewed: review.validated }), true);
 });

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
   existingOnly,
+  requireEditable,
   allowed,
   Halt,
   isSha,
@@ -36,7 +37,7 @@ export function edit(d: string, edits: Edit[], c: Policy): Changes {
   );
   const blocked = new Set<string>();
   for (const [i, { path: p, before, after }] of edits.entries()) {
-    requireThat(allowed(p, c), 'protected_path', '허용 범위 밖의 경로입니다.');
+    requireEditable(p, c);
     requireThat(
       !existingOnly(p, c) || (before !== null && after !== null),
       'existing_only',
@@ -292,7 +293,7 @@ export function validate(
   baseDir = dir,
 ) {
   for (const [path, value] of changes) {
-    requireThat(allowed(path, c), 'protected_path', '검증 대상에 보호된 경로가 있습니다.');
+    requireEditable(path, c);
     if (existingOnly(path, c))
       requireThat(
         value !== null && fs.lstatSync(join(baseDir, path), { throwIfNoEntry: false })?.isFile(),

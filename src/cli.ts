@@ -83,13 +83,14 @@ async function main() {
   const manual = stage === 'develop' && !released && !labeled ? event.inputs : {};
   const note = manual.development_note?.trim() || undefined;
   const reviewHead = manual.review_head?.trim() || undefined;
+  const developmentAttempt = manual.manual_development_attempt?.trim() || undefined;
   const ciAttempt = manual.manual_ci_attempt?.trim() || undefined;
   const sequence = manual.confirm_sequence?.trim() || undefined;
   requireThat(
-    (!note && !reviewHead && !ciAttempt && !sequence) ||
+    (!note && !developmentAttempt && !reviewHead && !ciAttempt && !sequence) ||
       (resume &&
         (note?.length ?? 0) <= 2000 &&
-        [reviewHead, ciAttempt, sequence].filter(Boolean).length <= 1 &&
+        [developmentAttempt, reviewHead, ciAttempt, sequence].filter(Boolean).length <= 1 &&
         req('GITHUB_RUN_ATTEMPT') === '1'),
     'manual_input',
     '수동 재개와 하나의 승인 대상을 선택하세요.',
@@ -105,6 +106,7 @@ async function main() {
       resume,
       note,
       reviewHead,
+      developmentAttempt,
       ciAttempt,
       sequence,
       followUp: released,

@@ -1,6 +1,7 @@
 import { blockers, mergedOnBase, completedOnGitHub } from './dependencies.ts';
 import {
   charge,
+  canExtendDevelopment,
   hash,
   positive,
   proof,
@@ -37,6 +38,7 @@ export interface Runtime {
   resume: boolean;
   note?: string;
   reviewHead?: string;
+  developmentAttempt?: string;
   ciAttempt?: string;
   sequence?: string;
   followUp?: boolean;
@@ -52,6 +54,20 @@ export async function start(rt: Runtime, mode: 'develop' | 'complete') {
   );
   const journal = new Journal(repo, n, key);
   const prior = await journal.load();
+  if (rt.developmentAttempt)
+    requireThat(
+      mode === 'develop' &&
+        rt.resume &&
+        attempt === 1 &&
+        !rt.reviewHead &&
+        !rt.ciAttempt &&
+        !rt.sequence &&
+        prior &&
+        rt.developmentAttempt === prior.runId + '/' + prior.attempt &&
+        canExtendDevelopment(prior, c.limits),
+      'manual_input',
+      '미게시 개발 한도를 소진한 최신 실행 ID와 시도 번호를 확인하세요.',
+    );
   if (rt.reviewHead || rt.note || rt.ciAttempt || rt.sequence)
     requireThat(
       mode === 'develop' && rt.resume && prior && !prior.pending,
@@ -173,11 +189,11 @@ export class Session {
       this.s.phase = phase;
       delete this.s.model;
     }
-    await this.journal.save(this.s);
+    await this.journal.save(this.s, this.config.limits);
   }
   summary() {
     const path = process.env.GITHUB_STEP_SUMMARY;
-    if (path) appendFileSync(path, display(this.s) + '\n\n');
+    if (path) appendFileSync(path, display(this.s, this.config.limits) + '\n\n');
   }
   async guard(verifyHead = true) {
     const { s, repo } = this;
