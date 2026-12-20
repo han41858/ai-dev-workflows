@@ -104,14 +104,14 @@ const change = {
   repo: 'sample',
   branch: 'dev',
   base,
-  bot: 'sync[bot]',
+  actor: 'sync[bot]',
   changes: new Map([['AGENTS.md', block]]),
   ci: { workflow: 'ci.yml', jobs: ['검증'] },
 };
 const ref = 'sync/common-' + base;
 const pr = {
   number: 7,
-  user: { login: change.bot },
+  user: { login: change.actor },
   head: { ref, sha, repo: { full_name: 'han41858/sample' } },
   base: { ref: 'dev', sha: base },
   state: 'open',
@@ -130,13 +130,15 @@ function fixture(over = {}) {
     if (path.includes('pulls?')) return over.existing ?? [];
     if (path.includes('matching-refs')) return [];
     if (path.includes('compare/'))
-      return {
-        status: 'ahead',
-        total_commits: 1,
-        commits: [
-          { author: pr.user, committer: pr.user, parents: [{}], commit: { tree: { sha: tree } } },
-        ],
-      };
+      return (
+        over.diff ?? {
+          status: 'ahead',
+          total_commits: 1,
+          commits: [
+            { author: pr.user, committer: pr.user, parents: [{}], commit: { tree: { sha: tree } } },
+          ],
+        }
+      );
     if (path.endsWith('git/trees')) return { sha: tree };
     if (path.endsWith('git/commits')) return { sha };
     if (path.includes('git/commits/')) return { tree: { sha: tree } };
@@ -300,4 +302,81 @@ test('진단에는 허용한 상태 코드만 남기고 제품명과 본문은 �
       (error) => diagnostic(error) === want,
     );
   }
+});
+
+test('PAT로 소유 저장소를 자동 조회하고 기존 도입 여부 대조에 넘긴다', async () => {
+  const { credentials } = await import('../scripts/sync/auth.ts');
+  const env = { SYNC_AUTH: 'pat', AI_GITHUB_TOKEN: 'fixture' };
+  const auth = credentials(env, false);
+  const user = { login: 'han41858', type: 'User' };
+  const entry = { owner: user, name: 'sample' };
+  assert.deepEqual(
+    await auth.identify(async (path) => {
+      if (path === 'user') return user;
+      assert.match(path, /^user\/repos\?affiliation=owner&per_page=100&page=/);
+      return path.endsWith('1')
+        ? Array(100).fill(entry)
+        : [
+            { ...entry, name: 'second' },
+            { ...entry, name: 'ai-native' },
+            { ...entry, name: 'ai-dev-workflows' },
+            { ...entry, name: 'archive', archived: true },
+            { ...entry, name: 'fork', fork: true },
+          ];
+    }),
+    { actor: 'han41858', repos: ['sample', 'second', 'fork'], pat: true },
+  );
+  await assert.rejects(
+    auth.identify(async () => ({ login: 'other', type: 'User' })),
+    /unexpected-actor/,
+  );
+  assert.throws(() => credentials({ ...env, AI_GITHUB_TOKEN: '' }, true));
+  await assert.rejects(auth.product('repos/han41858/sample/git/refs', 'POST', {}));
+});
+test('App 기본 인증은 기존 설치 목록과 봇을 사용하고 PAT와 섞지 않는다', async () => {
+  const { credentials } = await import('../scripts/sync/auth.ts');
+  const env = { APP_SLUG: 'sync', APP_TOKEN: 'fixture' };
+  const auth = credentials(env, true);
+  assert.deepEqual(
+    await auth.identify(async (path) => {
+      assert.match(path, /^installation\/repositories/);
+      return { repositories: [{ name: 'sample', owner: { login: 'han41858' } }] };
+    }),
+    { actor: 'sync[bot]', repos: ['sample'], pat: false },
+  );
+  assert.throws(() => credentials({ ...env, AI_GITHUB_TOKEN: 'extra' }, false));
+  const steps = parse(readFileSync('.github/workflows/sync.yml', 'utf8')).jobs.sync.steps;
+  assert.match(steps.find((s) => s.id === 'app').if, /SYNC_AUTH == 'app'/);
+  assert.match(steps.at(-1).env.AI_GITHUB_TOKEN, /SYNC_AUTH == 'pat' && secrets.AI_GITHUB_TOKEN/);
+});
+test('PAT의 같은 사용자 PR은 표시와 단일 커밋 및 전체 트리가 일치할 때만 재사용한다', async () => {
+  const c = { ...change, actor: 'han41858', pat: true };
+  const created = fixture();
+  await publish(created.get, c, src);
+  const { title, body } = created.writes.find(([, p]) => p.endsWith('/pulls'))[2];
+  const user = { login: c.actor };
+  const existing = { ...pr, user, title, body };
+  const commit = {
+    sha,
+    parents: [{ sha: base }],
+    author: user,
+    committer: user,
+    commit: { message: title, tree: { sha: tree } },
+  };
+  const diff = { status: 'ahead', total_commits: 1, commits: [commit] };
+  const same = fixture({ existing: [existing], diff });
+  assert.equal((await publish(same.get, c, src)).sha, sha);
+  assert.equal(same.writes.length, 1);
+  for (const extra of [
+    { existing: [{ ...existing, body: '수동 PR' }] },
+    { diff: { ...diff, commits: [{ ...commit, commit: { message: title, tree: { sha: old } } }] } },
+    { diff: { ...diff, commits: [{ ...commit, parents: [{ sha: old }] }] } },
+    { diff: { ...diff, total_commits: 2, commits: [commit, commit] } },
+  ]) {
+    const f = fixture({ existing: [existing], diff, ...extra });
+    await assert.rejects(publish(f.get, c, src));
+    assert(f.writes.every(([, path]) => path.endsWith('/git/trees')));
+  }
+  const merged = fixture({ pr: existing });
+  assert.equal(await merge(merged.get, { ...pending, ...c }, src, approved), true);
 });
