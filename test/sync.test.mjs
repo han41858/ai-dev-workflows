@@ -57,7 +57,10 @@ test('기본 호출부와 부가 참조를 함께 갱신하고 셸 검색 패턴
     readdirSync(dir).map((f) => ['.github/workflows/' + f, readFileSync(join(dir, f), 'utf8')]),
   );
   const extra = '.github/workflows/other.yml';
-  files.set(extra, '  ENGINE_SHA: ' + old + '\n  grep han41858/ai-dev-workflows@[[:xdigit:]]+');
+  files.set(
+    extra,
+    '  ENGINE_SHA: ' + old + ' # pinned\n  grep han41858/ai-dev-workflows@[[:xdigit:]]+',
+  );
   files.set('AGENTS.md', block);
   const { changes } = await plan(root, files, src);
   assert.equal(changes.size, 5);
@@ -226,4 +229,70 @@ test('중앙 동기화는 매일 06시 KST 한 번과 수동 실행만 허용한
   const run = w.jobs.sync.steps.at(-1);
   assert.match(run.env.MODE, /inputs.preview && 'preview'/);
   assert.equal(run.run, 'node scripts/sync/run.ts');
+});
+
+test('지침 변경 때만 README와 docs 직속 문서의 기존 고정 링크 및 검토 기록을 함께 갱신한다', async () => {
+  const link = 'https://github.com/han41858/ai-native/blob/' + old + '/docs/a.md';
+  const record = '| 검토한 ai-native 커밋      | `' + old + '`    |';
+  const docs = {
+    'AGENTS.md': link + '\n' + block,
+    'README.md': '[링크](' + link + '#section) ' + old,
+    'docs/development.md': record + '\n' + link + '\n| 기타 | `' + old + '` |',
+    'docs/guide.md': link,
+    'docs/sub/other.md': link,
+    'docs/plain.md': old,
+  };
+  const calls = [];
+  const get = async (path) => {
+    if (path.includes('/trees/'))
+      return {
+        tree: Object.keys(docs).map((path, i) => ({
+          path,
+          type: 'blob',
+          mode: '100644',
+          sha: String(i).repeat(40),
+        })),
+      };
+    const name = Object.keys(docs)[Number(path.at(-1))];
+    calls.push(name);
+    return {
+      encoding: 'base64',
+      size: docs[name].length,
+      content: Buffer.from(docs[name]).toString('base64'),
+    };
+  };
+  const { changes } = await snapshot(get, 'sample', base, src);
+  assert.equal(changes.size, 4);
+  assert.ok(changes.get('AGENTS.md').startsWith(link.replace(old, sha)));
+  assert.equal(changes.get('README.md'), docs['README.md'].replace(old, sha));
+  assert.equal(
+    changes.get('docs/development.md'),
+    record.replace(old, sha) + '\n' + link.replace(old, sha) + '\n| 기타 | `' + old + '` |',
+  );
+  assert.equal(changes.get('docs/guide.md'), link.replace(old, sha));
+  assert(!calls.includes('docs/sub/other.md'));
+  calls.length = 0;
+  docs['AGENTS.md'] = changes.get('AGENTS.md');
+  await snapshot(get, 'sample', base, src);
+  assert.deepEqual(calls, ['AGENTS.md']);
+});
+test('전진한 기본 브랜치의 기존 PR은 쓰기 없이 별도 보류한다', async () => {
+  const f = fixture({ existing: [{ ...pr, head: { ...pr.head, ref: 'sync/common-' + old } }] });
+  await assert.rejects(publish(f.get, change, src), { message: 'base-advanced' });
+  assert.deepEqual(f.writes, []);
+});
+
+test('진단에는 허용한 상태 코드만 남기고 제품명과 본문은 버린다', async () => {
+  const { diagnostic } = await import('../scripts/sync/diagnostics.ts');
+  assert.equal(diagnostic(new Error('private/path secret')), 'unexpected');
+  for (const [message, want] of [
+    ['github-403', 'github-403'],
+    ['ci-jobs', 'ci-jobs'],
+    ['github-404 secret', 'validation'],
+  ]) {
+    assert.throws(
+      () => assert(false, message),
+      (error) => diagnostic(error) === want,
+    );
+  }
 });

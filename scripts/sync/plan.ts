@@ -1,3 +1,4 @@
+import { Blocked } from './diagnostics.ts';
 import { check } from '../installation.ts';
 import { isSha } from '../../src/policy.ts';
 import { strict as assert } from 'node:assert';
@@ -44,6 +45,7 @@ async function guidelines(file: string, source: Sources['native']) {
   assert.equal(
     canonical(body.replaceAll(origin + old + '/', '')),
     canonical(render(await source.read(old))),
+    'guidance-modified',
   );
   let next = render(await source.read(source.sha));
   if (!local) next = next.replaceAll('](docs/', '](' + origin + source.sha + '/docs/');
@@ -54,8 +56,25 @@ async function guidelines(file: string, source: Sources['native']) {
     () => `<!-- ai-native:begin ${source.sha} -->\n\n${next}\n\n<!-- ai-native:end -->`,
   );
 }
-const caller = /^(\s*(?:- )?uses: han41858\/ai-dev-workflows@|\s*ENGINE_SHA: )([a-f0-9]+)$/gm;
-export async function plan(root: string, files: Files, sources: Sources) {
+const caller =
+  /^(\s*(?:- )?uses: han41858\/ai-dev-workflows@|\s*ENGINE_SHA: )([a-f0-9]+)(?=[ \t]*(?:#.*)?$)/gm;
+export const documentPath = /^(?:README\.md|docs\/[^/]+\.md)$/;
+function updateReferences(text: string, old: string, sha: string) {
+  const updated = text.replaceAll(origin + old + '/', origin + sha + '/');
+  return updated.replace(
+    /^(\|[ \t]+검토한 ai-native 커밋[ \t]+\|[ \t]+`)([0-9a-f]+)(`[ \t]*\|[ \t]*\r?)$/gm,
+    (_, prefix, pin, suffix) => {
+      if (pin !== old && pin !== sha) throw new Blocked('document-pin-conflict');
+      return prefix + sha + suffix;
+    },
+  );
+}
+export async function plan(
+  root: string,
+  files: Files,
+  sources: Sources,
+  loadDocuments?: () => Promise<void>,
+) {
   const changes: Files = new Map();
   const { engine, native } = sources;
   assert(isSha(engine.sha) && isSha(native.sha));
@@ -69,17 +88,32 @@ export async function plan(root: string, files: Files, sources: Sources) {
         assert.equal(ref, policy.pin);
         return prefix + engine.sha;
       });
-      assert(!next.includes(policy.pin));
+      assert(!next.includes(policy.pin), 'engine-pin');
       for (const line of next.split('\n'))
         if (/^\s*(?:- )?uses:.*han41858\/ai-dev-workflows@/.test(line))
-          assert(line.endsWith('@' + engine.sha));
+          assert(
+            line
+              .split(/\s+#/)[0]
+              .trimEnd()
+              .endsWith('@' + engine.sha),
+            'engine-pin',
+          );
       if (next !== body) changes.set(path, next);
     }
     assert(changes.size >= 3);
   }
   const doc = files.get('AGENTS.md') ?? '';
   const next = await guidelines(doc, native);
-  if (next !== doc) changes.set('AGENTS.md', next);
+  if (next !== doc) {
+    const old = doc.match(begin)![1];
+    changes.set('AGENTS.md', updateReferences(next, old, native.sha));
+    await loadDocuments?.();
+    for (const [path, text] of files) {
+      if (!documentPath.test(path)) continue;
+      const updated = updateReferences(text, old, native.sha);
+      if (updated !== text) changes.set(path, updated);
+    }
+  }
   return {
     changes,
     ci: policy?.config.ci,

@@ -1,3 +1,4 @@
+import { Blocked } from './diagnostics.ts';
 import { strict as assert } from 'node:assert';
 import { type Api, prefix, owner, engine, native, head } from './github.ts';
 import type { Files, Sources } from './plan.ts';
@@ -26,9 +27,10 @@ export function owned(pr: any, change: Change, ref: string) {
   );
 }
 export async function fresh(get: Api, change: Change, s: Sources) {
-  assert((await head(get, engine, 'main')) === s.engine.sha);
-  assert((await head(get, native, 'main')) === s.native.sha);
-  assert((await head(get, change.repo, change.branch)) === change.base);
+  assert((await head(get, engine, 'main')) === s.engine.sha, 'source-changed');
+  assert((await head(get, native, 'main')) === s.native.sha, 'source-changed');
+  if ((await head(get, change.repo, change.branch)) !== change.base)
+    throw new Blocked('base-advanced');
 }
 export async function publish(get: Api, c: Change, s: Sources): Promise<Pending> {
   const path = prefix(c.repo);
@@ -44,7 +46,14 @@ export async function publish(get: Api, c: Change, s: Sources): Promise<Pending>
   let parent = c.base;
   let previous = '';
   if (pr) {
-    assert(owned(pr, c, ref));
+    if (
+      pr.user.login === c.bot &&
+      pr.base.ref === c.branch &&
+      isSha(pr.head.ref.slice('sync/common-'.length)) &&
+      (pr.head.ref !== ref || pr.base.sha !== c.base)
+    )
+      throw new Blocked('base-advanced');
+    assert(owned(pr, c, ref), 'unowned-pr');
     parent = pr.head.sha;
     const diff = await get(path + 'compare/' + c.base + '...' + parent);
     assert(
@@ -54,11 +63,12 @@ export async function publish(get: Api, c: Change, s: Sources): Promise<Pending>
           (x: any) =>
             x.author?.login === c.bot && x.committer?.login === c.bot && x.parents.length === 1,
         ),
+      'untrusted-history',
     );
     previous = diff.commits.at(-1).commit.tree.sha;
   } else {
     const refs = await get(path + 'git/matching-refs/heads/' + ref);
-    assert(refs.length === 0);
+    if (refs.length) throw new Blocked('branch-exists');
   }
   await fresh(get, c, s);
   const baseTree = (await get(path + 'git/commits/' + c.base)).tree.sha;
@@ -115,6 +125,7 @@ export async function checks(get: Api, p: Pending) {
         run.event === 'pull_request' &&
         run.head_repository.full_name === owner + '/' + p.repo &&
         run.path === '.github/workflows/' + ci.workflow,
+      'ci-run',
     );
     const { jobs, total_count } = await get(path + 'actions/runs/' + run.id + '/jobs?per_page=100');
     assert(
@@ -124,18 +135,28 @@ export async function checks(get: Api, p: Pending) {
             jobs.filter((j: any) => j.name === name).length === 1 &&
             jobs.some((j: any) => j.name === name && j.conclusion === 'success'),
         ),
+      'ci-jobs',
     );
   }
   return true;
 }
-export async function merge(get: Api, p: Pending, s: Sources, approved: string) {
+export async function merge(
+  get: Api,
+  p: Pending,
+  s: Sources,
+  approved: string,
+  onStage?: (stage: 'checks' | 'merge') => void,
+) {
+  onStage?.('checks');
   assert(approved === s.engine.sha + ':' + s.native.sha);
   if (!(await checks(get, p))) return false;
+  onStage?.('merge');
   const path = prefix(p.repo);
   const commit = await get(path + 'git/commits/' + p.sha);
-  assert(commit.tree.sha === p.tree);
+  assert(commit.tree.sha === p.tree, 'tree-mismatch');
   const reviews = await get(path + 'pulls/' + p.number + '/reviews?per_page=100');
-  assert(reviews.length < 100 && !reviews.some((r: any) => r.state === 'CHANGES_REQUESTED'));
+  if (reviews.length >= 100 || reviews.some((r: any) => r.state === 'CHANGES_REQUESTED'))
+    throw new Blocked('review-requested');
   for (const file of ['ai-development.yml', 'ai-reconcile.yml']) {
     const data = await get(path + 'actions/workflows/' + file + '/runs?per_page=100');
     assert(data.workflow_runs.length < 100 || data.workflow_runs.at(-1).status === 'completed');
@@ -143,14 +164,15 @@ export async function merge(get: Api, p: Pending, s: Sources, approved: string) 
   }
   await fresh(get, p, s);
   const pr = await get(path + 'pulls/' + p.number);
-  assert(owned(pr, p, p.ref) && pr.head.sha === p.sha);
+  if (pr.base.sha !== p.base) throw new Blocked('base-advanced');
+  assert(owned(pr, p, p.ref) && pr.head.sha === p.sha, 'unowned-pr');
   if (pr.mergeable === null || pr.mergeable_state === 'unstable') return false;
-  assert(pr.mergeable === true && pr.mergeable_state === 'clean');
+  assert(pr.mergeable === true && pr.mergeable_state === 'clean', 'merge-policy');
   const result = await get(path + 'pulls/' + p.number + '/merge', 'PUT', {
     sha: p.sha,
     merge_method: 'squash',
   });
-  assert(result.merged && isSha(result.sha));
+  assert(result.merged && isSha(result.sha), 'merge-result');
   assert((await get(path + 'git/commits/' + result.sha)).tree.sha === p.tree);
   assert((await head(get, p.repo, p.branch)) === result.sha);
   return true;

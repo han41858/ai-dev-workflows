@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isSha, safePath } from '../../src/policy.ts';
-import { plan, type Files, type Sources } from './plan.ts';
+import { documentPath, plan, type Files, type Sources } from './plan.ts';
 
 export const owner = 'han41858';
 export const engine = 'ai-dev-workflows',
@@ -12,7 +12,7 @@ export const engine = 'ai-dev-workflows',
 type Entry = { path: string; mode: string; type: string; sha: string };
 export type Api = (path: string, method?: string, body?: unknown) => Promise<any>;
 export function api(token: string, write = false): Api {
-  assert(token);
+  assert(token, 'token-missing');
   return async (path, method = 'GET', body) => {
     assert(method === 'GET' || write);
     for (let i = 0; ; i++) {
@@ -77,10 +77,14 @@ export async function source(
         run.event === 'push' &&
         run.head_branch === 'main' &&
         run.path === '.github/workflows/' + workflow,
+      'source-ci',
     );
-    assert(run.conclusion === 'success');
+    assert(run.conclusion === 'success', 'source-ci');
     const { jobs } = await get(path + 'actions/runs/' + run.id + '/jobs');
-    assert(jobs.some((j: any) => j.name === job && j.conclusion === 'success'));
+    assert(
+      jobs.some((j: any) => j.name === job && j.conclusion === 'success'),
+      'source-ci',
+    );
   }
   const cache = new Map<string, boolean>();
   return {
@@ -152,7 +156,7 @@ export async function snapshot(get: Api, repo: string, sha: string, sources: Sou
   const dir = mkdtempSync(join(tmpdir(), 'sync-'));
   try {
     mkdirSync(join(dir, '.github/workflows'), { recursive: true });
-    for (const e of entries) {
+    const load = async (e: Entry) => {
       assert(safePath(e.path) && e.mode === '100644' && e.type === 'blob' && isSha(e.sha));
       const blob = await get(path + 'git/blobs/' + e.sha);
       assert(blob.encoding === 'base64' && blob.size < 1024 * 1024);
@@ -160,9 +164,12 @@ export async function snapshot(get: Api, repo: string, sha: string, sources: Sou
         Buffer.from(blob.content, 'base64'),
       );
       files.set(e.path, content);
-      writeFileSync(join(dir, e.path), content, { flag: 'wx' });
-    }
-    return await plan(dir, files, sources);
+      if (!documentPath.test(e.path)) writeFileSync(join(dir, e.path), content, { flag: 'wx' });
+    };
+    for (const entry of entries) await load(entry);
+    return await plan(dir, files, sources, async () => {
+      for (const entry of data.tree) if (documentPath.test(entry.path)) await load(entry);
+    });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
