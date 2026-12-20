@@ -1,7 +1,6 @@
 import { credentials } from './auth.ts';
 import { Blocked, diagnostic, failure } from './diagnostics.ts';
 import { strict as assert } from 'node:assert';
-import { setTimeout as sleep } from 'node:timers/promises';
 import {
   api,
   verifyMergedSources,
@@ -19,7 +18,10 @@ let stage = 'setup';
 async function run() {
   const env = process.env;
   const mode = env.MODE || 'preview';
-  assert(mode === 'preview' || mode === 'pr' || mode === 'auto', 'invalid-mode');
+  assert(
+    mode === 'preview' || mode === 'pr' || mode === 'auto' || mode === 'merge',
+    'invalid-mode',
+  );
   const { product, identify } = credentials(env, mode !== 'preview');
   const reader = api(env.SOURCE_TOKEN ?? '');
   const get: Api = (path, ...args) =>
@@ -29,13 +31,16 @@ async function run() {
   stage = 'sources';
   const src = await sources(get);
   assert(src.engine.sha === env.GITHUB_SHA, 'source-changed');
-  if (mode === 'auto') await verifyMergedSources(reader, src);
+  const apply = mode === 'auto' || mode === 'merge';
+  if (apply) await verifyMergedSources(reader, src);
   stage = 'targets';
   const { actor, repos, pat } = await identify(product);
   assert(repos.length > 0, 'no-targets');
-  const pending: Awaited<ReturnType<typeof publish>>[] = [];
+  const pending: NonNullable<Awaited<ReturnType<typeof publish>>>[] = [];
   let current = 0,
     changed = 0,
+    waiting = 0,
+    absent = 0,
     blocked = 0,
     merged = 0,
     errors = 0;
@@ -56,7 +61,7 @@ async function run() {
       const metadata = await get(prefix(repo).slice(0, -1));
       const branch = metadata.default_branch;
       const base = await head(get, repo, branch);
-      const { changes, ci, adopted, config } = await snapshot(get, repo, base, src);
+      const { changes, ci, adopted, config, guidanceOnly } = await snapshot(get, repo, base, src);
       if (!adopted || (metadata.fork && !config)) continue;
       if (config)
         assert(config.repository === 'han41858/' + repo && config.base === branch, 'configuration');
@@ -66,41 +71,49 @@ async function run() {
       }
       changed++;
       if (mode === 'preview') continue;
-      stage = 'publish';
-      const pr = await publish(get, { repo, branch, base, changes, ci, actor, pat }, src);
-      if (mode === 'auto') {
-        if (!ci) hold(i + 1, 'no-ci');
+      stage = mode === 'merge' ? 'inspect' : 'publish';
+      const pr = await publish(
+        get,
+        { repo, branch, base, changes, ci, actor, pat, guidanceOnly },
+        src,
+        mode === 'merge',
+      );
+      if (!pr) {
+        absent++;
+        continue;
+      }
+      if (apply) {
+        if (!ci && !guidanceOnly) hold(i + 1, 'no-ci');
         else pending.push(pr);
       }
     } catch (error) {
       report(i + 1, error);
     }
   }
-  const deadline = Date.now() + 30 * 60_000;
   let failures = 0;
-  while (pending.length && Date.now() < deadline && failures < 2) {
-    for (const item of [...pending]) {
-      try {
-        if (
-          !(await merge(get, item, src, (step) => {
-            stage = step;
-          }))
-        )
-          continue;
-        merged++;
-      } catch (error) {
-        report(repos.indexOf(item.repo) + 1, error);
-        if (!(error instanceof Blocked)) failures++;
-      }
-      pending.splice(pending.indexOf(item), 1);
-      if (failures >= 2) break;
+  for (const item of pending) {
+    const index = repos.indexOf(item.repo) + 1;
+    if (failures >= 2) {
+      hold(index, 'stopped');
+      continue;
     }
-    if (pending.length && failures < 2) await sleep(45000);
+    try {
+      if (
+        await merge(get, item, src, (step) => {
+          stage = step;
+        })
+      )
+        merged++;
+      else {
+        waiting++;
+        console.log({ index, stage, code: 'waiting' });
+      }
+    } catch (error) {
+      report(index, error);
+      if (!(error instanceof Blocked)) failures++;
+    }
   }
-  stage = 'waiting';
-  for (const item of pending)
-    hold(repos.indexOf(item.repo) + 1, failures >= 2 ? 'stopped' : 'deadline');
-  console.log({ current, changed, merged, blocked, errors, holds });
+  console.log({ current, changed, merged, waiting, absent, blocked, errors, holds });
   if (errors || blocked) process.exitCode = 1;
 }
 run().catch((error) => {

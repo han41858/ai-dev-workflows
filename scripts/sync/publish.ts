@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { guidanceChecks } from './guidance.ts';
 import { Blocked } from './diagnostics.ts';
 import { strict as assert } from 'node:assert';
 import { type Api, prefix, owner, engine, native, head, snapshot } from './github.ts';
@@ -11,10 +13,11 @@ export type Change = {
   base: string;
   changes: Files;
   ci?: CI;
+  guidanceOnly?: boolean;
   actor: string;
   pat?: boolean;
 };
-type Pending = Change & { number: number; sha: string; ref: string; tree: string };
+export type Pending = Change & { number: number; sha: string; ref: string; tree: string };
 const title = '🔄 자동 개발: 공통 엔진·지침 동기화';
 const marker = '<!-- ai-dev-workflows:sync-v1 -->';
 export function owned(pr: any, change: Change, ref: string) {
@@ -95,7 +98,37 @@ async function matchesPrevious(
   return changes.size > 0 && (await writeTree(get, path, baseTree, changes)) === previous;
 }
 
-export async function publish(get: Api, c: Change, s: Sources): Promise<Pending> {
+// Merge-only must not POST a Git tree. Verify every leaf and its mode against the base.
+async function matchesPlan(get: Api, path: string, c: Change, tree: string) {
+  async function leaves(ref: string) {
+    const result = await get(path + 'git/trees/' + ref + '?recursive=1');
+    assert(result.truncated === false, 'tree-mismatch');
+    const files = new Map<string, string>();
+    for (const entry of result.tree)
+      if (entry.type !== 'tree') files.set(entry.path, entry.mode + ':' + entry.sha);
+    return files;
+  }
+  const expected = await leaves(c.base);
+  const actual = await leaves(tree);
+  for (const [name, content] of c.changes) {
+    const hash = createHash(tree.length === 64 ? 'sha256' : 'sha1')
+      .update('blob ' + Buffer.byteLength(content) + '\0')
+      .update(content)
+      .digest('hex');
+    expected.set(name, '100644:' + hash);
+  }
+  return (
+    actual.size === expected.size &&
+    [...expected].every(([name, value]) => actual.get(name) === value)
+  );
+}
+
+export async function publish(
+  get: Api,
+  c: Change,
+  s: Sources,
+  mergeOnly = false,
+): Promise<Pending | undefined> {
   const path = prefix(c.repo);
   const ref = 'sync/common-' + c.base;
   const pulls = await get(path + 'pulls?state=open&per_page=100');
@@ -106,6 +139,7 @@ export async function publish(get: Api, c: Change, s: Sources): Promise<Pending>
   );
   assert(existing.length <= 1);
   let pr = existing[0];
+  if (mergeOnly && !pr) return;
   let parent = c.base;
   let previous = '';
   let files: ComparedFile[] = [];
@@ -149,6 +183,11 @@ export async function publish(get: Api, c: Change, s: Sources): Promise<Pending>
     if (refs.length) throw new Blocked('branch-exists');
   }
   await fresh(get, c, s);
+  if (mergeOnly) {
+    assert(isSha(previous) && Number.isSafeInteger(pr.number), 'tree-mismatch');
+    if (!(await matchesPlan(get, path, c, previous))) throw new Blocked('stale-proposal');
+    return { ...c, number: pr.number, ref, sha: parent, tree: previous };
+  }
   const baseTree = (await get(path + 'git/commits/' + c.base)).tree.sha;
   const tree = await writeTree(get, path, baseTree, c.changes);
   let sha = parent;
@@ -183,6 +222,7 @@ export async function publish(get: Api, c: Change, s: Sources): Promise<Pending>
 
 export async function checks(get: Api, p: Pending) {
   const path = prefix(p.repo);
+  if (p.guidanceOnly) return guidanceChecks(get, p);
   assert(p.ci && p.ci.jobs.length);
   for (const ci of [p.ci, { workflow: 'ai-compatibility.yml', jobs: ['자동 개발 호환성'] }]) {
     const data = await get(
@@ -232,7 +272,7 @@ export async function merge(
   if (reviews.length >= 100) throw new Blocked('review-limit');
   if (reviews.some((r: any) => r.state === 'CHANGES_REQUESTED'))
     throw new Blocked('review-requested');
-  for (const file of ['ai-development.yml', 'ai-reconcile.yml']) {
+  for (const file of p.guidanceOnly ? [] : ['ai-development.yml', 'ai-reconcile.yml']) {
     const data = await get(path + 'actions/workflows/' + file + '/runs?per_page=100');
     assert(data.workflow_runs.length < 100 || data.workflow_runs.at(-1).status === 'completed');
     if (data.workflow_runs.some((r: any) => r.status !== 'completed')) return false;
