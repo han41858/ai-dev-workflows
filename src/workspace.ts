@@ -239,16 +239,21 @@ export function docker(dir: string, image: string, step: Stage, changed: string[
     );
     return { ok: true, ms: Date.now() - start, diagnosis: '', bytes: output.length };
   } catch (error) {
-    const fail = error as { status?: number; stderr?: Buffer; stdout?: Buffer; signal?: string };
-    if (!fail.status)
+    const fail = error as {
+      status?: number | null;
+      stderr?: Buffer;
+      stdout?: Buffer;
+      code?: string;
+    };
+    // Docker may exit with a numeric status after Node sends SIGTERM on timeout.
+    const timedOut = fail.code === 'ETIMEDOUT';
+    if (timedOut || !fail.status)
       try {
         execFileSync('docker', ['rm', '-f', name], { stdio: 'ignore', timeout: 10000 });
       } catch {}
-    if (!fail.status || [125, 126, 127].includes(fail.status))
+    if (timedOut || !fail.status || [125, 126, 127].includes(fail.status))
       throw new Halt(
-        (fail as { code?: string }).code === 'ETIMEDOUT'
-          ? 'validation_timeout'
-          : 'validation_unavailable',
+        timedOut ? 'validation_timeout' : 'validation_unavailable',
         step.name + ' 검사 환경 또는 제한 시간을 확인하세요.',
       );
     const lines = String(fail.stdout) + '\n' + String(fail.stderr);

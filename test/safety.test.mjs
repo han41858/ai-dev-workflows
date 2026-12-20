@@ -284,7 +284,7 @@ test('실행 오류 분류는 정해진 범주만 사용한다', async () => {
     'model_step',
   );
 });
-test('CI 후속 검사를 개발자에게 전달하고 실제 필수 검사 실패는 게시를 차단한다', async (t) => {
+test('CI 후속 검사를 개발자에게 전달하고 후보와 기준 검사 모두 실패하면 게시를 차단한다', async (t) => {
   const { local, rt, hooks } = project(t, 'automatic');
   local.respond = (dev, result, body) => {
     if (dev) assert.match(body, /postSubmissionCI/);
@@ -304,4 +304,42 @@ test('진단 코드를 추출할 때 변경 파일명과 실제 오류를 구분
     'TS1234',
     'E1234',
   ]);
+});
+
+test(
+  '실제 Docker 검사 시간 초과는 보완 차감과 게시 없이 timeout으로 기록한다',
+  { skip: process.env.TEST_DOCKER !== '1' },
+  async (t) => {
+    const { local, rt, hooks } = project(t, 'automatic');
+    rt.config.format = { ...rt.config.format, command: 'sleep 10', timeoutSeconds: 1 };
+    const s = await run(rt, 'develop', hooks);
+    assert.equal(s.reasonCode, 'validation_timeout');
+    assert.equal(s.failureKind, 'timeout');
+    assert.equal(s.counts.repairs ?? 0, 0);
+    assert.equal(local.prCount, 0);
+    assert.equal(await rt.repo.head('ai/issue-7'), null);
+  },
+);
+test('기준 검사는 통과해도 후보만 계속 실패하면 보완 상한에서 게시를 차단한다', async (t) => {
+  const { local, rt, hooks } = project(t, 'automatic');
+  rt.config.limits.stageRepairs = 1;
+  let checks = 0;
+  hooks.runner = (_dir, _image, step) => ({
+    ok: step.name !== 'test' || ++checks % 2 === 0,
+    diagnosis: 'test exit 1',
+  });
+  const s = await run(rt, 'develop', hooks);
+  assert.equal(checks, 4);
+  assert.equal(s.reasonCode, 'budget_exhausted');
+  assert.equal(s.lastRepair.reason, 'check_test');
+  assert.equal(s.lastRepair.result, 'failed');
+  assert.equal(local.prCount, 0);
+  assert.equal(await rt.repo.head('ai/issue-7'), null);
+});
+test('중단 예외는 원인에 시간 제한 근거가 있을 때만 timeout으로 분류한다', async () => {
+  const { failureKind } = await import('../src/diagnostic.ts');
+  const abort = (cause) => Object.assign(new Error('abort', { cause }), { code: 'ABORT_ERR' });
+  for (const cause of [new DOMException('', 'TimeoutError'), { code: 'ETIMEDOUT' }])
+    assert.equal(failureKind(abort(cause), 'execution_error', 'development'), 'timeout');
+  assert.equal(failureKind(abort(undefined), 'execution_error', 'development'), 'unknown');
 });
