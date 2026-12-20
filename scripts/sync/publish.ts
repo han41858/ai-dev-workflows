@@ -11,14 +11,18 @@ export type Change = {
   base: string;
   changes: Files;
   ci?: CI;
-  bot: string;
+  actor: string;
+  pat?: boolean;
 };
 type Pending = Change & { number: number; sha: string; ref: string; tree: string };
+const title = '🔄 자동 개발: 공통 엔진·지침 동기화';
+const marker = '<!-- ai-dev-workflows:sync-v1 -->';
 export function owned(pr: any, change: Change, ref: string) {
   return (
     pr.state === 'open' &&
     !pr.draft &&
-    pr.user.login === change.bot &&
+    (!change.pat || (pr.title === title && pr.body?.startsWith(marker + '\n'))) &&
+    pr.user.login === change.actor &&
     pr.head.repo.full_name === owner + '/' + change.repo &&
     pr.head.ref === ref &&
     pr.base.ref === change.branch &&
@@ -47,7 +51,7 @@ export async function publish(get: Api, c: Change, s: Sources): Promise<Pending>
   let previous = '';
   if (pr) {
     if (
-      pr.user.login === c.bot &&
+      pr.user.login === c.actor &&
       pr.base.ref === c.branch &&
       isSha(pr.head.ref.slice('sync/common-'.length)) &&
       (pr.head.ref !== ref || pr.base.sha !== c.base)
@@ -61,10 +65,20 @@ export async function publish(get: Api, c: Change, s: Sources): Promise<Pending>
         diff.total_commits === diff.commits.length &&
         diff.commits.every(
           (x: any) =>
-            x.author?.login === c.bot && x.committer?.login === c.bot && x.parents.length === 1,
+            x.author?.login === c.actor && x.committer?.login === c.actor && x.parents.length === 1,
         ),
       'untrusted-history',
     );
+    if (c.pat) {
+      const first = diff.commits[0];
+      if (
+        diff.total_commits !== 1 ||
+        first.sha !== parent ||
+        first.parents[0].sha !== c.base ||
+        first.commit.message !== title
+      )
+        throw new Blocked('pat-pr-changed');
+    }
     previous = diff.commits.at(-1).commit.tree.sha;
   } else {
     const refs = await get(path + 'git/matching-refs/heads/' + ref);
@@ -85,7 +99,7 @@ export async function publish(get: Api, c: Change, s: Sources): Promise<Pending>
   ).sha;
   assert(isSha(tree));
   let sha = parent;
-  const title = '🔄 자동 개발: 공통 엔진·지침 동기화';
+  if (c.pat && pr && previous !== tree) throw new Blocked('pat-pr-changed');
   if (previous !== tree) {
     sha = (await get(path + 'git/commits', 'POST', { message: title, tree, parents: [parent] }))
       .sha;
@@ -97,7 +111,10 @@ export async function publish(get: Api, c: Change, s: Sources): Promise<Pending>
         base: c.branch,
         head: ref,
         title,
-        body: '관리 대상의 변경분만 반영합니다. 현재 커밋의 제품 CI와 호환성 검사를 확인하세요.',
+        body:
+          marker +
+          '\n' +
+          '관리 대상의 변경분만 반영합니다. 현재 커밋의 제품 CI와 호환성 검사를 확인하세요.',
       });
     }
   }

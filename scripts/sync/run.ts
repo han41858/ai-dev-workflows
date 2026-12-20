@@ -1,17 +1,8 @@
+import { credentials } from './auth.ts';
 import { Blocked, diagnostic } from './diagnostics.ts';
 import { strict as assert } from 'node:assert';
 import { setTimeout as sleep } from 'node:timers/promises';
-import {
-  api,
-  targets,
-  sources,
-  prefix,
-  head,
-  snapshot,
-  engine,
-  native,
-  type Api,
-} from './github.ts';
+import { api, sources, prefix, head, snapshot, engine, native, type Api } from './github.ts';
 import { publish, merge } from './publish.ts';
 
 let stage = 'setup';
@@ -19,19 +10,17 @@ async function run() {
   const env = process.env;
   const mode = env.MODE;
   assert(mode === 'preview' || mode === 'pr' || mode === 'auto', 'invalid-mode');
-  const product = api(env.APP_TOKEN ?? '', mode !== 'preview');
+  const { product, identify } = credentials(env, mode !== 'preview');
   const reader = api(env.SOURCE_TOKEN ?? '');
   const get: Api = (path, ...args) =>
     [engine, native].some((repo) => path.startsWith(prefix(repo)))
       ? reader(path, ...args)
       : product(path, ...args);
-  const bot = env.APP_SLUG + '[bot]';
-  assert(env.APP_SLUG);
   stage = 'sources';
   const src = await sources(get);
   assert(src.engine.sha === env.GITHUB_SHA, 'source-changed');
   stage = 'targets';
-  const repos = await targets(get);
+  const { actor, repos, pat } = await identify(product);
   assert(repos.length > 0, 'no-targets');
   const pending: Awaited<ReturnType<typeof publish>>[] = [];
   let current = 0,
@@ -54,10 +43,11 @@ async function run() {
   for (const [i, repo] of repos.entries()) {
     stage = 'snapshot';
     try {
-      const branch = (await get(prefix(repo).slice(0, -1))).default_branch;
+      const metadata = await get(prefix(repo).slice(0, -1));
+      const branch = metadata.default_branch;
       const base = await head(get, repo, branch);
       const { changes, ci, adopted, config } = await snapshot(get, repo, base, src);
-      if (!adopted) continue;
+      if (!adopted || (metadata.fork && !config)) continue;
       if (config)
         assert(config.repository === 'han41858/' + repo && config.base === branch, 'configuration');
       if (!changes.size) {
@@ -67,7 +57,7 @@ async function run() {
       changed++;
       if (mode === 'preview') continue;
       stage = 'publish';
-      const pr = await publish(get, { repo, branch, base, changes, ci, bot }, src);
+      const pr = await publish(get, { repo, branch, base, changes, ci, actor, pat }, src);
       if (mode === 'auto') {
         if (!ci || approved !== src.engine.sha + ':' + src.native.sha)
           hold(i + 1, ci ? 'approval-required' : 'no-ci');

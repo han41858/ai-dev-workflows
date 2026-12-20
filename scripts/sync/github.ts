@@ -45,16 +45,24 @@ export async function head(get: Api, repo: string, branch: string) {
   assert(isSha(sha));
   return sha;
 }
-export async function targets(get: Api) {
+export async function targets(get: Api, pat = false) {
   const repos: string[] = [];
   for (let page = 1; ; page++) {
-    const { repositories } = await get('installation/repositories?per_page=100&page=' + page);
+    const repositories = pat
+      ? await get('user/repos?affiliation=owner&per_page=100&page=' + page)
+      : (await get('installation/repositories?per_page=100&page=' + page)).repositories;
     for (const r of repositories) {
       assert(r.owner.login === owner);
-      if (!r.archived && !r.disabled && !r.fork && ![engine, native].includes(r.name))
+      if (
+        r.size !== 0 &&
+        !r.archived &&
+        !r.disabled &&
+        (pat || !r.fork) &&
+        ![engine, native].includes(r.name)
+      )
         repos.push(r.name);
     }
-    if (repositories.length < 100) return repos;
+    if (repositories.length < 100) return [...new Set(repos)];
   }
 }
 export async function source(

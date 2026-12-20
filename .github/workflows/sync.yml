@@ -37,6 +37,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: 전파 전용 설치 토큰
         id: app
+        if: vars.SYNC_AUTH == '' || vars.SYNC_AUTH == 'app'
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
         with:
           owner: han41858
@@ -50,6 +51,8 @@ jobs:
         env:
           MODE: ${{ inputs.preview && 'preview' || vars.SYNC_MODE }}
           SOURCE_TOKEN: ${{ github.token }}
+          SYNC_AUTH: ${{ vars.SYNC_AUTH }}
+          AI_GITHUB_TOKEN: ${{ vars.SYNC_AUTH == 'pat' && secrets.AI_GITHUB_TOKEN || '' }}
           APP_TOKEN: ${{ steps.app.outputs.token }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
           APPROVED_PAIR: ${{ vars.SYNC_APPROVED_PAIR }}

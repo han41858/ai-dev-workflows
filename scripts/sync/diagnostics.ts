@@ -5,6 +5,7 @@ export class Blocked extends Error {
     reason:
       | 'base-advanced'
       | 'branch-exists'
+      | 'pat-pr-changed'
       | 'review-requested'
       | 'review-limit'
       | 'document-pin-conflict',
@@ -15,6 +16,8 @@ export class Blocked extends Error {
 
 // Assertion messages may include product text, file paths or API data.
 const codes = new Set([
+  'invalid-auth',
+  'unexpected-actor',
   'source-ci',
   'source-changed',
   'engine-pin',
