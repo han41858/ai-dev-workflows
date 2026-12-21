@@ -6,7 +6,8 @@ import {
   approval,
   type Json,
 } from './github/client.ts';
-import { planFor, childEvidence } from './session.ts';
+import { result } from './preview.ts';
+import { planFor, childEvidence, scope } from './session.ts';
 import { Journal } from './github/journal.ts';
 import { Halt, hash, positive, requireThat, type Policy, type State } from './policy.ts';
 import { errorCode, GithubUnavailable } from './diagnostic.ts';
@@ -33,7 +34,47 @@ export function resumeReason(state: State | undefined, runs: Json[], pr?: Json) 
   return 'interrupted';
 }
 
-// Runs independently of the development workflow. Dispatches contain only an issue number.
+// Only routing information is consumed. Payload issue numbers, URLs and conclusions
+// never replace the signed journal, live CI or the publisher's evidence.
+export function reconcileSignal(name: string, event: Json, c: Policy) {
+  if (name === 'workflow_dispatch') return true;
+  if (name === 'issues') return ['closed', 'reopened', 'edited'].includes(event.action);
+  if (name === 'repository_dispatch')
+    return ['ai-preview-ready-v1', 'ai-dependencies-changed-v1'].includes(event.action);
+  if (name === 'pull_request_target')
+    return (
+      event.action === 'closed' &&
+      event.pull_request?.merged === true &&
+      event.pull_request.base?.ref === c.base
+    );
+  const run = event.workflow_run;
+  if (
+    name !== 'workflow_run' ||
+    event.action !== 'completed' ||
+    run?.head_repository?.full_name !== c.repository
+  )
+    return false;
+  if (run.path === '.github/workflows/' + c.ci.workflow)
+    return run.event === 'pull_request' && /^ai\/issue-[1-9]\d*$/.test(run.head_branch);
+  if (run.head_branch !== c.base || run.conclusion !== 'success') return false;
+  if (run.path === '.github/workflows/ai-development.yml')
+    return ['issues', 'workflow_dispatch'].includes(run.event);
+  const publisher = c.preview && 'vercel' in c.preview && c.preview.vercel.publisher;
+  return !!publisher && run.path === '.github/workflows/' + publisher.workflow;
+}
+
+function settled(state: State, history: Json[], now: number) {
+  // Only a confirmed finish can supersede the recent-request guard. A later failed
+  // or pending request must not be retried by an unrelated completion event.
+  return history.every((r) => {
+    if (r.status !== 'completed') return false;
+    if (r.id === state.runId) return r.run_attempt === state.attempt && r.conclusion === 'success';
+    if (Date.parse(r.created_at) <= now - 180000 || r.conclusion === 'skipped') return true;
+    return positive(r.id) && (r.id < state.runId || r.conclusion === 'success');
+  });
+}
+
+// Runs independently of the development workflow. Automatic requests are bound to the exact signed checkpoint.
 // The receiving workflow checks authorization, the PR and its current HEAD again.
 export async function reconcile(
   repo: GitHub,
@@ -42,6 +83,7 @@ export async function reconcile(
   now = Date.now(),
   policy?: string,
   summary?: (line: string) => void,
+  automatic = false,
 ) {
   const workflow = '/actions/workflows/ai-development.yml';
   const since = new Date(now - 24 * 60 * 60 * 1000).toISOString();
@@ -58,7 +100,7 @@ export async function reconcile(
         candidates.set(item.number, item);
     }
   }
-  const work: { id: number; reason: string; order: string }[] = [];
+  const work: { id: number; reason: string; order: string; checkpoint?: string }[] = [];
   let errors = 0;
   if (c.sequential && policy) {
     for (const parent of await repo.list('/issues?state=open&labels=ai%3Asequential')) {
@@ -79,8 +121,8 @@ export async function reconcile(
         (r) =>
           r.display_title?.match(/이슈 #(\d+)\b/)?.[1] === String(id) && r.head_branch === c.base,
       );
-      if (history.some((r) => r.status !== 'completed' || Date.parse(r.created_at) > now - 180000))
-        continue;
+      if (history.some((r) => r.status !== 'completed')) continue;
+      if (!automatic && history.some((r) => Date.parse(r.created_at) > now - 180000)) continue;
       const state = await new Journal(repo, id, key).predecessor(
         issue.state === 'closed' && c.dependencies?.githubCompletion === true,
       );
@@ -96,6 +138,15 @@ export async function reconcile(
         summary?.('- ' + message);
         continue;
       }
+      if (
+        automatic &&
+        (state.pending ||
+          (policy && state.policy !== policy) ||
+          !['waiting_ci', 'waiting_merge', 'waiting_dependency'].includes(state.status) ||
+          !settled(state, history, now))
+      )
+        continue;
+      const checkpoint = automatic ? hash(JSON.stringify(state)) : undefined;
       const pr = state?.pullNumber ? await repo.call('/pulls/' + state.pullNumber) : undefined;
       if (pr) {
         const expected = state?.pending?.kind === 'push' ? state.pending.sha : state?.head;
@@ -116,6 +167,27 @@ export async function reconcile(
         reason = 'hold_changed';
 
       if (!reason) continue;
+      if (automatic) {
+        if (!['completion', 'ci', 'dependency', 'preview'].includes(reason)) continue;
+        if (issue.state !== 'open' && !pr?.merged) continue;
+        if (reason !== 'dependency') {
+          if (
+            !pr ||
+            !state.head ||
+            !state.pullNumber ||
+            pr.number !== state.pullNumber ||
+            !pr.body?.includes('<!-- ai-dev-workflows ' + c.repository + ' issue ' + id + ' -->') ||
+            (!pr.merged && (pr.state !== 'open' || pr.draft))
+          )
+            continue;
+          if (
+            reason === 'preview' &&
+            ((await repo.ci(c, state.head, state.pullNumber)) !== 'pass' ||
+              !(await result({ repo, config: c, s: state })))
+          )
+            continue;
+        }
+      }
       if (reason === 'dependency' && state) {
         const plan = await planFor(repo, c, key, state, issue);
         if (!plan.ready) {
@@ -134,7 +206,24 @@ export async function reconcile(
         console.log('이슈 #' + id + ' · 인계 재시도 한도 도달');
         continue;
       }
-      work.push({ id, reason, order: state?.queueAt || issue.created_at });
+      if (automatic) {
+        const label = developmentLabel(issue)!;
+        const grant = await approval(repo, issue, label);
+        if (
+          !grant ||
+          grant.id !== state.approval ||
+          (grant.stopId && grant.stopId !== state.confirmedStop) ||
+          scope(issue) !== state.scope ||
+          state.developer !== (label === 'ai:develop' ? 'codex' : 'claude')
+        )
+          continue;
+      }
+      work.push({
+        id,
+        reason,
+        ...(checkpoint ? { checkpoint } : {}),
+        order: state?.queueAt || issue.created_at,
+      });
     } catch {
       errors++;
       console.log('이슈 #' + issue.number + ' · 상태 대조 불가');
@@ -145,7 +234,11 @@ export async function reconcile(
       // GitHub rejects workflow_dispatch inputs that are not strings with HTTP 422.
       await repo.call(workflow + '/dispatches', 'POST', {
         ref: c.base,
-        inputs: { issue: String(task.id), resume: 'false' },
+        inputs: {
+          issue: String(task.id),
+          resume: 'false',
+          ...(task.checkpoint ? { checkpoint: task.checkpoint } : {}),
+        },
       });
       console.log('이슈 #' + task.id + ' · ' + task.reason + ' 재확인 요청');
     } catch (error) {
@@ -159,7 +252,7 @@ export async function reconcile(
   return work;
 }
 
-// One scheduled reconciler per repository. A parent never grants development permission.
+// One serialized reconciler per repository. A parent never grants development permission.
 export async function summarize(repo: GitHub, c: Policy, key: string, policy: string, id: number) {
   const path = '/issues/' + id;
   async function read() {

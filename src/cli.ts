@@ -3,7 +3,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { parsePolicy, requireThat, hash, Halt, positive } from './policy.ts';
 import { GitHub } from './github/client.ts';
 import { run } from './pipeline.ts';
-import { reconcile } from './reconcile.ts';
+import { reconcile, reconcileSignal } from './reconcile.ts';
 
 const env = process.env;
 const req = (name: string) => {
@@ -43,12 +43,16 @@ async function main() {
   );
   await repo.access(config.base);
   if (stage === 'reconcile') {
-    requireThat(
-      ['schedule', 'workflow_dispatch', 'workflow_run'].includes(req('GITHUB_EVENT_NAME')),
-      'event',
-      '독립 대조 이벤트를 확인하세요.',
+    if (!reconcileSignal(req('GITHUB_EVENT_NAME'), event, config)) return;
+    const tasks = await reconcile(
+      repo,
+      config,
+      key,
+      Date.now(),
+      hash(raw),
+      summary,
+      env.GITHUB_EVENT_NAME !== 'workflow_dispatch',
     );
-    const tasks = await reconcile(repo, config, key, Date.now(), hash(raw), summary);
     summary('후속 처리 대조 완료 · 재확인 요청 ' + tasks.length + '건');
     return;
   }
@@ -81,6 +85,12 @@ async function main() {
       '쓰기 권한이 있는 담당자가 재개해야 합니다.',
     );
   const manual = stage === 'develop' && !released && !labeled ? event.inputs : {};
+  const checkpoint = manual.checkpoint?.trim() || undefined;
+  requireThat(
+    !checkpoint || (!resume && /^[a-f0-9]{64}$/.test(checkpoint)),
+    'checkpoint',
+    '대조 인계 값을 확인하세요.',
+  );
   const note = manual.development_note?.trim() || undefined;
   const reviewHead = manual.review_head?.trim() || undefined;
   const developmentAttempt = manual.manual_development_attempt?.trim() || undefined;
@@ -104,6 +114,7 @@ async function main() {
       key,
       issue,
       resume,
+      checkpoint,
       note,
       reviewHead,
       developmentAttempt,

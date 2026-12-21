@@ -18,7 +18,7 @@ function vercelHost(host: string, { project, scope }: { project: string; scope: 
 }
 
 // Consume GitHub metadata only. No candidate files, artifact downloads or outbound requests to preview URLs.
-export async function result(ctx: Session) {
+export async function result(ctx: Pick<Session, 'repo' | 'config' | 's'>) {
   const { repo, config: c, s } = ctx;
   const p = c.preview;
   requireThat(
