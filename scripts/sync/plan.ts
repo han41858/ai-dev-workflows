@@ -1,5 +1,5 @@
 import { Blocked } from './diagnostics.ts';
-import { check } from '../installation.ts';
+import { checkForUpdate } from '../installation.ts';
 import { isSha } from '../../src/policy.ts';
 import { strict as assert } from 'node:assert';
 import { format } from 'prettier';
@@ -92,10 +92,11 @@ export async function plan(
   assert(isSha(engine.sha) && isSha(native.sha));
   const workflows = [...files].filter(([path]) => path.startsWith('.github/workflows/'));
   const usesEngine = workflows.some(([, body]) => body.includes('han41858/ai-dev-workflows@'));
-  const policy = usesEngine ? check(root) : undefined;
-  if (policy && policy.pin !== engine.sha && (await engine.changed(policy.pin))) {
+  const policy = usesEngine ? checkForUpdate(root) : undefined;
+  const upgrade = policy && policy.pin !== engine.sha && (await engine.changed(policy.pin));
+  if (policy && upgrade) {
     for (const [path, body] of workflows) {
-      const next = body.replace(caller, (_, prefix, ref) => {
+      const next = (policy.migrations.get(path) ?? body).replace(caller, (_, prefix, ref) => {
         if (prefix.includes('ENGINE_SHA')) assert(body.includes('han41858/ai-dev-workflows'));
         assert.equal(ref, policy.pin);
         return prefix + engine.sha;
@@ -113,8 +114,10 @@ export async function plan(
       if (next !== body) changes.set(path, next);
     }
     assert(changes.size >= 3);
+  } else if (policy) {
+    for (const [path, text] of policy.migrations) changes.set(path, text);
   }
-  const enginePin = changes.size ? policy?.pin : undefined;
+  const enginePin = upgrade ? policy?.pin : undefined;
   const doc = files.get('AGENTS.md') ?? '';
   const next = await guidelines(doc, native);
   const nativePin = next !== doc ? doc.match(begin)![1] : undefined;

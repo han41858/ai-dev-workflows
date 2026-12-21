@@ -100,21 +100,61 @@ function configuration(root: string) {
   );
   return { config: c, ciName };
 }
+// Only migrate known callers or published event blocks. The complete caller must still match a template.
+function migrateCaller(name: string, text: string, [standard, authenticated]: string[]) {
+  if (name === 'ai-development.yml') {
+    const previous = priorDevelopmentCallers.get(hash(text));
+    if (previous === 'standard') return standard;
+    if (previous === 'private-ghcr' && authenticated) return authenticated;
+  }
+  if (name === 'ai-reconcile.yml' && priorReconcileCallers.has(hash(text))) return standard;
+  if (name === 'ai-reconcile.yml')
+    return text.replace(
+      "on:\n  schedule:\n    - cron: '17,47 * * * *'\n",
+      "on:\n  schedule:\n    - cron: '5 * * * *'\n",
+    );
+  if (name === 'ai-compatibility.yml')
+    return text.replace(
+      "on:\n  pull_request:\n  schedule:\n    - cron: '23 3 * * 1'\n  workflow_dispatch:",
+      'on:\n  pull_request:\n  workflow_dispatch:',
+    );
+  return text;
+}
+// Pin only engine references. A CI name may itself contain the placeholder text.
+function withPin(source: string, pin: string) {
+  return source.replaceAll(
+    'han41858/ai-dev-workflows@ENGINE_SHA',
+    () => 'han41858/ai-dev-workflows@' + pin,
+  );
+}
 export function check(root: string) {
+  return inspect(root);
+}
+export function checkForUpdate(root: string) {
+  const migrations = new Map<string, string>();
+  return { ...inspect(root, migrations), migrations };
+}
+function inspect(root: string, migrations?: Map<string, string>) {
   const { config: c, ciName } = configuration(root);
   const refs = new Set<string>();
   for (const name of callers) {
     const content = readWorkflow(root, name);
+    const templates = callerTemplates(name, c.image, ciName);
     const normalized = content.replace(engine, (_m, ref) => {
       requireThat(isSha(ref), 'pin', '전체 커밋 SHA를 지정하세요.');
       refs.add(ref);
       return 'han41858/ai-dev-workflows@ENGINE_SHA';
     });
+    const target = migrations ? migrateCaller(name, normalized, templates) : normalized;
     requireThat(
-      callerTemplates(name, c.image, ciName).includes(normalized) && content !== normalized,
+      templates.includes(target) &&
+        content !== normalized &&
+        !content.includes('han41858/ai-dev-workflows@ENGINE_SHA'),
       'caller',
       name + '의 이벤트·입력·권한·실행 조건을 현재 templates와 대조하세요.',
     );
+    if (target !== normalized)
+      migrations?.set('.github/workflows/' + name, withPin(target, [...refs][0]));
   }
   requireThat(refs.size === 1, 'version', '모든 호출부를 같은 SHA로 갱신하세요.');
   return { config: c, pin: [...refs][0] };
@@ -126,23 +166,11 @@ export function install(root: string, pin: string, updates = false) {
   for (const name of [...callers, ...(updates ? ['dependabot.yml'] : [])]) {
     const path = name === 'dependabot.yml' ? pathFor(root, name) : pathFor(root, 'workflows', name);
     const original = existsSync(path) ? readFileSync(path, 'utf8') : undefined;
-    const [standard, authenticated] = callerTemplates(name, c.image, ciName);
-    const normalized = original?.replace(engine, 'han41858/ai-dev-workflows@ENGINE_SHA');
-    const previous =
-      name === 'ai-development.yml' && normalized
-        ? priorDevelopmentCallers.get(hash(normalized))
-        : name === 'ai-reconcile.yml' && normalized && priorReconcileCallers.has(hash(normalized))
-          ? 'standard'
-          : undefined;
-    const source =
-      authenticated && (normalized === authenticated || previous === 'private-ghcr')
-        ? authenticated
-        : standard;
-    // Pin only engine references. A CI name may itself contain the placeholder text.
-    const next = source.replaceAll(
-      'han41858/ai-dev-workflows@ENGINE_SHA',
-      () => 'han41858/ai-dev-workflows@' + pin,
-    );
+    const templates = callerTemplates(name, c.image, ciName);
+    const unpinned = original?.replace(engine, 'han41858/ai-dev-workflows@ENGINE_SHA');
+    const normalized = unpinned && migrateCaller(name, unpinned, templates);
+    const source = templates.find((text) => text === normalized) ?? templates[0];
+    const next = withPin(source, pin);
     if (original === next) continue;
     // Only the generated single CI name may differ after the required CI workflow is renamed.
     // A list the project extended is its own change and is kept as a conflict.
@@ -153,9 +181,7 @@ export function install(root: string, pin: string, updates = false) {
     requireThat(
       original === undefined ||
         normalized === source ||
-        (name === 'ai-reconcile.yml' && !!normalized && sameExceptCiName(normalized)) ||
-        previous === 'standard' ||
-        (previous === 'private-ghcr' && !!authenticated),
+        (name === 'ai-reconcile.yml' && !!normalized && sameExceptCiName(normalized)),
       'conflict',
       name + '에 별도 변경이 있습니다. templates와 비교해 수동으로 통합하세요.',
     );

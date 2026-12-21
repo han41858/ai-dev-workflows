@@ -71,6 +71,7 @@ test('대조 호출부는 필수 CI 완료에서도 시작하고 CI 표시 이�
   const doc = parse(readFileSync(p, 'utf8'));
   assert.deepEqual(doc.on.workflow_run, { workflows: ['예제 검사'], types: ['completed'] });
   assert.deepEqual(Object.keys(doc.on), ['schedule', 'workflow_dispatch', 'workflow_run']);
+  assert.deepEqual(doc.on.schedule, [{ cron: '5 * * * *' }]);
   for (const guard of [
     "github.event.workflow_run.event == 'pull_request'",
     'github.event.workflow_run.head_repository.full_name == github.repository',
@@ -300,4 +301,39 @@ test('호환성 검사에 등록한 리뷰 전용 경로를 출력한다', async
     process.env = env;
   }
   for (const file of config.reviewReadOnly) assert.ok(lines.some((line) => line.includes(file)));
+});
+
+test('이벤트 우선 예약으로 갱신할 때 CI 이름 변경을 반영하고 미확인 변경은 보존한다', (t) => {
+  const { root, dir } = target(t, 'automatic');
+  install(root, previous);
+  const rec = join(dir, 'ai-reconcile.yml');
+  const compat = join(dir, 'ai-compatibility.yml');
+  const ci = join(dir, 'ci.yml');
+  const read = (file) => readFileSync(file, 'utf8');
+  const oldRec = read(rec).replace("'5 * * * *'", "'17,47 * * * *'");
+  const oldCompat = read(compat).replace(
+    '  workflow_dispatch:',
+    "  schedule:\n    - cron: '23 3 * * 1'\n  workflow_dispatch:",
+  );
+  writeFileSync(rec, oldRec);
+  writeFileSync(compat, oldCompat);
+  assert.throws(() => check(root), { code: 'caller' });
+  writeFileSync(ci, read(ci).replace('예제 검사', "It's CI"));
+  const custom = oldCompat.replace('issues: read', 'issues: write');
+  writeFileSync(compat, custom);
+  assert.throws(() => install(root, fixed), { code: 'conflict' });
+  assert.equal(read(compat), custom);
+  assert.equal(read(rec), oldRec);
+  writeFileSync(compat, oldCompat);
+  assert.equal(install(root, fixed), 3);
+  assert.equal(check(root).pin, fixed);
+  assert.equal(install(root, fixed), 0);
+  assert.deepEqual(parse(read(rec)).on.schedule, [{ cron: '5 * * * *' }]);
+  assert.deepEqual(parse(read(rec)).on.workflow_run.workflows, ["It's CI"]);
+  const checkWorkflow = parse(read(compat));
+  assert.deepEqual(checkWorkflow.on, { pull_request: null, workflow_dispatch: null });
+  assert.equal(checkWorkflow.name, 'AI 개발 설정 검사');
+  assert.equal(checkWorkflow.jobs.compatibility.name, '자동 개발 호환성');
+  assert.deepEqual(checkWorkflow.permissions, { contents: 'read', issues: 'read' });
+  assert.equal(checkWorkflow.jobs.compatibility.steps.at(-1).with.stage, 'check');
 });

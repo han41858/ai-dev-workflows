@@ -689,3 +689,57 @@ test('모든 중단 상태는 사유가 없을 때도 서명된 상태와 표시
     assert.equal(decode(journal.last, state.repo, 17, key).reasonCode, 'unknown');
   }
 });
+
+for (const trigger of ['workflow_run', 'schedule', 'workflow_dispatch']) {
+  test(trigger + ' · CI 완료 후 첫 대조로 한 번만 재개하고 머지한다', async (t) => {
+    const { local, rt, hooks } = project(t, 'automatic');
+    await run(rt, 'develop', hooks);
+    local.ci = 'waiting';
+    assert.equal((await run(rt, 'complete', hooks)).status, 'waiting_ci');
+    const history = [
+      {
+        display_title: 'AI 자동 개발 · 이슈 #7',
+        head_branch: config.base,
+        status: 'completed',
+        created_at: old,
+        conclusion: 'success',
+      },
+    ];
+    const posted = [];
+    const { list, call } = rt.repo;
+    rt.repo.list = async (path) => {
+      if (path.includes('/runs?')) return history;
+      if (path.startsWith('/issues?'))
+        return path.includes('state=open&labels=ai%3Adevelop') ? [local.issue] : [];
+      return list(path);
+    };
+    rt.repo.call = async (path, method, body) => {
+      if (path !== '/actions/workflows/ai-development.yml/dispatches')
+        return call(path, method, body);
+      posted.push(body);
+      history.push({ ...history[0], status: 'queued' });
+    };
+    const scan = (time) => reconcile(rt.repo, rt.config, rt.key, time, rt.policySHA);
+    assert.deepEqual(await scan(now), []);
+    local.ci = 'pass';
+    // No completion scan on fallback paths. The next hourly or manual scan reads live CI.
+    const time =
+      trigger === 'workflow_run' ? now : trigger === 'schedule' ? now + 3600000 : now + 300000;
+    assert.equal((await scan(time))[0].reason, 'ci');
+    assert.deepEqual(await scan(time), []);
+    assert.deepEqual(posted, [{ ref: config.base, inputs: { issue: '7', resume: 'false' } }]);
+    rt.runId++;
+    delete rt.triggerLabel;
+    await run(rt, 'develop', hooks);
+    assert.equal((await run(rt, 'complete', hooks)).status, 'completed');
+    assert.equal(local.mergeCount, 1);
+    assert.equal(local.modelCalls, 2);
+  });
+}
+test('CI 완료 직전 3분 이내 요청은 다음 대조까지 보류한다', async () => {
+  const { scan, history } = mock({ ...state, status: 'waiting_ci', pullNumber: 18 }, 'success');
+  history[0].created_at = new Date(now - 120000).toISOString();
+  assert.deepEqual(await scan(), []);
+  history[0].created_at = old;
+  assert.equal((await scan())[0].reason, 'ci');
+});
