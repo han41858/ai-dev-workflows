@@ -910,16 +910,28 @@ for (const ghcr of [false, true])
         );
       }
       const current = new Map(files);
+      const oldDev = readFileSync('test/fixtures/development-v2.yml', 'utf8').replaceAll(
+        'ENGINE_SHA',
+        old,
+      );
       set(
         dev,
-        current
-          .get(dev)
-          .replace(
-            /      manual_development_attempt:[\s\S]*?      review_head:/,
-            '      review_head:',
-          ),
+        ghcr
+          ? oldDev
+              .replaceAll(
+                '      deployments: read\n',
+                '      deployments: read\n      packages: read\n',
+              )
+              .replace(
+                /^(          stage: (?:develop|complete))$/gm,
+                "$1\n          private-ghcr: 'true'",
+              )
+          : oldDev,
       );
-      const prior = current.get(rec).replace("'5 * * * *'", "'17,47 * * * *'");
+      const prior = readFileSync('test/fixtures/reconcile-05.yml', 'utf8')
+        .replace('ENGINE_SHA', old)
+        .replace('CI_WORKFLOW_NAME', "'예제 검사'")
+        .replace("'5 * * * *'", ghcr ? "'17,47 * * * *'" : "'5 * * * *'");
       set(rec, prior);
       set(
         compat,
@@ -944,7 +956,7 @@ for (const ghcr of [false, true])
           [compat, current.get(compat)],
         ]),
       );
-      set(rec, prior.replace('17,47', '13'));
+      set(rec, prior.replace(/(17,47|5) \*/, '13 *'));
       await assert.rejects(plan(root, files, src), { code: 'caller' });
       set(rec, prior.replace(old, base));
       await assert.rejects(plan(root, files, src), { code: 'version' });

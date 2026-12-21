@@ -4,7 +4,7 @@ import type { Session } from './session.ts';
 
 // A status link is only a locator. Never fetch the supplied URL or trust a bot name alone.
 export async function verifiedDeployment(
-  { repo, config, s }: Session,
+  { repo, config, s }: Pick<Session, 'repo' | 'config' | 's'>,
   publisher: PreviewPublisher,
   d: Json,
   status: Json,

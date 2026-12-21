@@ -14,6 +14,9 @@ on:
         description: 사람 확인 후 수동 재개
         type: boolean
         default: false
+      checkpoint:
+        description: 자동 대조 전용 상태 식별자 (수동 실행 시 비움)
+        type: string
       development_note:
         description: 수동 재개 시 개발자가 참고할 메모
         type: string
@@ -33,7 +36,7 @@ on:
 permissions: {}
 concurrency:
   group: ai-issue-${{ github.event.issue.number || inputs.issue }}
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   develop:
@@ -79,7 +82,7 @@ jobs:
     environment: ai-development
     concurrency:
       group: ai-merge-${{ github.event.repository.default_branch }}
-      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       issues: write

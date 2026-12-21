@@ -69,9 +69,26 @@ test('대조 호출부는 필수 CI 완료에서도 시작하고 CI 표시 이�
   assert.throws(() => check(root), { code: 'caller' });
   assert.equal(install(root, fixed), 3);
   const doc = parse(readFileSync(p, 'utf8'));
-  assert.deepEqual(doc.on.workflow_run, { workflows: ['예제 검사'], types: ['completed'] });
-  assert.deepEqual(Object.keys(doc.on), ['schedule', 'workflow_dispatch', 'workflow_run']);
-  assert.deepEqual(doc.on.schedule, [{ cron: '5 * * * *' }]);
+  assert.deepEqual(doc.on.workflow_run, {
+    workflows: ['예제 검사', 'AI 자동 개발'],
+    types: ['completed'],
+  });
+  assert.deepEqual(Object.keys(doc.on), [
+    'issues',
+    'pull_request_target',
+    'repository_dispatch',
+    'workflow_dispatch',
+    'workflow_run',
+  ]);
+  assert.deepEqual(doc.on.pull_request_target.types, ['closed']);
+  assert.deepEqual(doc.on.repository_dispatch.types, [
+    'ai-preview-ready-v1',
+    'ai-dependencies-changed-v1',
+  ]);
+  assert.deepEqual(doc.on.issues.types, ['closed', 'reopened', 'edited']);
+  assert.deepEqual(doc.concurrency, { group: 'ai-reconcile', queue: 'max' });
+  assert.equal(doc.jobs.reconcile.steps.length, 1);
+  assert.equal(doc.jobs.reconcile.steps[0].with.stage, 'reconcile');
   for (const guard of [
     "github.event.workflow_run.event == 'pull_request'",
     'github.event.workflow_run.head_repository.full_name == github.repository',
@@ -82,6 +99,7 @@ test('대조 호출부는 필수 CI 완료에서도 시작하고 CI 표시 이�
     actions: 'write',
     issues: 'write',
     'pull-requests': 'read',
+    deployments: 'read',
     contents: 'read',
   });
   const ci = join(dir, 'ci.yml'),
@@ -89,7 +107,10 @@ test('대조 호출부는 필수 CI 완료에서도 시작하고 CI 표시 이�
   writeFileSync(ci, raw.replace('name: 예제 검사', "name: It's CI"));
   assert.throws(() => check(root), { code: 'caller' });
   assert.equal(install(root, fixed), 1);
-  assert.deepEqual(parse(readFileSync(p, 'utf8')).on.workflow_run.workflows, ["It's CI"]);
+  assert.deepEqual(parse(readFileSync(p, 'utf8')).on.workflow_run.workflows, [
+    "It's CI",
+    'AI 자동 개발',
+  ]);
   // Replacement patterns and quotes in the name must reach the caller unchanged.
   for (const name of ['CI $&', "$' CI $`", 'CI $1 $$', "A', 'B", 'CI ENGINE_SHA']) {
     writeFileSync(
@@ -97,14 +118,17 @@ test('대조 호출부는 필수 CI 완료에서도 시작하고 CI 표시 이�
       raw.replace('name: 예제 검사', () => 'name: ' + JSON.stringify(name)),
     );
     assert.equal(install(root, fixed), 1);
-    assert.deepEqual(parse(readFileSync(p, 'utf8')).on.workflow_run.workflows, [name]);
+    assert.deepEqual(parse(readFileSync(p, 'utf8')).on.workflow_run.workflows, [
+      name,
+      'AI 자동 개발',
+    ]);
     assert.equal(check(root).pin, fixed);
   }
   // A list the project extended is not the generated form, so it is kept and reported.
   writeFileSync(ci, raw);
   assert.equal(install(root, fixed), 1);
   const extended = readFileSync(p, 'utf8').replace(
-    "workflows: ['예제 검사']",
+    "workflows: ['예제 검사', 'AI 자동 개발']",
     "workflows: ['예제 검사', 'Extra']",
   );
   const emptied = extended.replace("workflows: ['예제 검사', 'Extra']", 'workflows: []');
@@ -127,7 +151,15 @@ test('버전 혼용, 의도하지 않은 권한·입력·표시 이름 변경, �
   assert.equal(doc.on.workflow_dispatch.inputs.issue.type, 'number');
   assert.equal(doc.on.workflow_dispatch.inputs.resume.type, 'boolean');
   assert.equal(doc.jobs.develop.environment, 'ai-development');
-  assert.ok(doc.jobs.complete.concurrency.group.includes('default_branch'));
+  assert.deepEqual(doc.concurrency, {
+    group: 'ai-issue-${{ github.event.issue.number || inputs.issue }}',
+    queue: 'max',
+  });
+  assert.deepEqual(doc.jobs.complete.concurrency, {
+    group: 'ai-merge-${{ github.event.repository.default_branch }}',
+    queue: 'max',
+  });
+  assert.equal(doc.on.workflow_dispatch.inputs.checkpoint.type, 'string');
   for (const [from, to, code] of [
     [previous, fixed, 'version'],
     ['type: number', 'type: string', 'caller'],
@@ -169,12 +201,17 @@ test('GHCR 인증 호출부의 설치 검증과 버전 갱신', (t) => {
   writeFileSync(configPath, JSON.stringify(config));
   install(root, previous);
   const caller = join(dir, 'ai-development.yml');
-  const authenticated = readFileSync(caller, 'utf8')
-    .replaceAll('      deployments: read\n', '      deployments: read\n      packages: read\n')
-    .replace(/^(          stage: (?:develop|complete))$/gm, "$1\n          private-ghcr: 'true'");
+  const authenticate = (text) =>
+    text
+      .replaceAll('      deployments: read\n', '      deployments: read\n      packages: read\n')
+      .replace(/^(          stage: (?:develop|complete))$/gm, "$1\n          private-ghcr: 'true'");
+  const authenticated = authenticate(readFileSync(caller, 'utf8'));
+  const legacy = authenticate(
+    readFileSync('test/fixtures/development-v2.yml', 'utf8').replaceAll('ENGINE_SHA', previous),
+  );
   writeFileSync(
     caller,
-    authenticated.replace(
+    legacy.replace(
       /      manual_development_attempt:[\s\S]*?      review_head:/,
       '      review_head:',
     ),
@@ -184,7 +221,7 @@ test('GHCR 인증 호출부의 설치 검증과 버전 갱신', (t) => {
   assert.equal(check(root).pin, previous);
   writeFileSync(
     caller,
-    authenticated.replace(/      development_note:[\s\S]*?\n\npermissions:/, '\npermissions:'),
+    legacy.replace(/      development_note:[\s\S]*?\n\npermissions:/, '\npermissions:'),
   );
   assert.equal(install(root, fixed), 3);
   assert.equal(readFileSync(caller, 'utf8'), authenticated.replaceAll(previous, fixed));
@@ -219,6 +256,10 @@ test('검증 게시 워크플로 누락과 지원 이벤트가 없는 설정을 
   assert.throws(() => install(root, fixed), { code: 'publisher_event' });
   workflow('repository_dispatch');
   install(root, fixed);
+  assert.deepEqual(
+    parse(readFileSync(join(dir, 'ai-reconcile.yml'), 'utf8')).on.workflow_run.workflows.slice(1),
+    ['.github/workflows/publish.yml', 'AI 자동 개발'],
+  );
   for (const events of [
     'repository_dispatch',
     '[issues, workflow_dispatch]',
@@ -234,6 +275,8 @@ test('검증 게시 워크플로 누락과 지원 이벤트가 없는 설정을 
   writeFileSync(join(root, '.github/dependabot.yml'), 'on: issues');
   assert.throws(() => check(root), { code: 'publisher_workflow' });
   writeFileSync(join(dir, 'dependabot.yml'), 'on: issues');
+  assert.throws(() => check(root), { code: 'caller' });
+  writeFileSync(join(dir, 'dependabot.yml'), 'name: .github/workflows/publish.yml\non: issues');
   assert.equal(check(root).pin, fixed);
 });
 
@@ -242,9 +285,13 @@ test('이전 기본 호출부만 수동 재개 입력을 포함하도록 갱신�
   install(root, previous);
   const path = join(dir, 'ai-development.yml');
   const current = readFileSync(path, 'utf8');
+  const legacy = readFileSync('test/fixtures/development-v2.yml', 'utf8').replaceAll(
+    'ENGINE_SHA',
+    previous,
+  );
   writeFileSync(
     path,
-    current.replace(
+    legacy.replace(
       /      manual_development_attempt:[\s\S]*?      review_head:/,
       '      review_head:',
     ),
@@ -252,9 +299,9 @@ test('이전 기본 호출부만 수동 재개 입력을 포함하도록 갱신�
   assert.equal(install(root, previous), 1);
   assert.equal(readFileSync(path, 'utf8'), current);
   const old =
-    readFileSync(path, 'utf8').split('      development_note:')[0] +
+    legacy.split('      development_note:')[0] +
     '\npermissions: {}\n' +
-    readFileSync(path, 'utf8').split('permissions: {}\n')[1];
+    legacy.split('permissions: {}\n')[1];
   writeFileSync(path, old);
   assert.equal(install(root, fixed), 3);
   assert.match(readFileSync(path, 'utf8'), /manual_ci_attempt:/);
@@ -310,7 +357,10 @@ test('이벤트 우선 예약으로 갱신할 때 CI 이름 변경을 반영하�
   const compat = join(dir, 'ai-compatibility.yml');
   const ci = join(dir, 'ci.yml');
   const read = (file) => readFileSync(file, 'utf8');
-  const oldRec = read(rec).replace("'5 * * * *'", "'17,47 * * * *'");
+  const oldRec = readFileSync('test/fixtures/reconcile-05.yml', 'utf8')
+    .replace('CI_WORKFLOW_NAME', "'예제 검사'")
+    .replace('ENGINE_SHA', previous)
+    .replace("'5 * * * *'", "'17,47 * * * *'");
   const oldCompat = read(compat).replace(
     '  workflow_dispatch:',
     "  schedule:\n    - cron: '23 3 * * 1'\n  workflow_dispatch:",
@@ -328,8 +378,8 @@ test('이벤트 우선 예약으로 갱신할 때 CI 이름 변경을 반영하�
   assert.equal(install(root, fixed), 3);
   assert.equal(check(root).pin, fixed);
   assert.equal(install(root, fixed), 0);
-  assert.deepEqual(parse(read(rec)).on.schedule, [{ cron: '5 * * * *' }]);
-  assert.deepEqual(parse(read(rec)).on.workflow_run.workflows, ["It's CI"]);
+  assert.equal(parse(read(rec)).on.schedule, undefined);
+  assert.deepEqual(parse(read(rec)).on.workflow_run.workflows, ["It's CI", 'AI 자동 개발']);
   const checkWorkflow = parse(read(compat));
   assert.deepEqual(checkWorkflow.on, { pull_request: null, workflow_dispatch: null });
   assert.equal(checkWorkflow.name, 'AI 개발 설정 검사');

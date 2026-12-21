@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { reconcile, resumeReason } from '../src/reconcile.ts';
+import { reconcile, resumeReason, reconcileSignal } from '../src/reconcile.ts';
 import { Journal, encode, decode } from '../src/github/journal.ts';
 import { GitHub } from '../src/github/client.ts';
 import { planFor, scope } from '../src/session.ts';
 import { run } from '../src/pipeline.ts';
-import { Halt } from '../src/policy.ts';
+import { Halt, hash } from '../src/policy.ts';
 import { project, readConfig } from './fixtures.mjs';
 const config = JSON.parse(readConfig('automatic'));
 const key = 'x'.repeat(32),
@@ -31,6 +31,7 @@ const state = {
   repo: config.repository,
   version: 1,
   issue: 17,
+  approval: 1,
   runId: 12,
   attempt: 1,
   status: 'developing',
@@ -100,7 +101,7 @@ function mock(s, conclusion, pr = ready, rejection) {
   return {
     posted,
     history,
-    scan: (summary) => reconcile(api, config, key, now, undefined, summary),
+    scan: (summary, automatic) => reconcile(api, config, key, now, undefined, summary, automatic),
   };
 }
 for (const [s, conclusion, reason] of [
@@ -690,56 +691,403 @@ test('모든 중단 상태는 사유가 없을 때도 서명된 상태와 표시
   }
 });
 
-for (const trigger of ['workflow_run', 'schedule', 'workflow_dispatch']) {
-  test(trigger + ' · CI 완료 후 첫 대조로 한 번만 재개하고 머지한다', async (t) => {
-    const { local, rt, hooks } = project(t, 'automatic');
-    await run(rt, 'develop', hooks);
-    local.ci = 'waiting';
-    assert.equal((await run(rt, 'complete', hooks)).status, 'waiting_ci');
-    const history = [
-      {
-        display_title: 'AI 자동 개발 · 이슈 #7',
-        head_branch: config.base,
-        status: 'completed',
-        created_at: old,
-        conclusion: 'success',
-      },
-    ];
-    const posted = [];
-    const { list, call } = rt.repo;
-    rt.repo.list = async (path) => {
-      if (path.includes('/runs?')) return history;
-      if (path.startsWith('/issues?'))
-        return path.includes('state=open&labels=ai%3Adevelop') ? [local.issue] : [];
-      return list(path);
-    };
-    rt.repo.call = async (path, method, body) => {
-      if (path !== '/actions/workflows/ai-development.yml/dispatches')
-        return call(path, method, body);
-      posted.push(body);
-      history.push({ ...history[0], status: 'queued' });
-    };
-    const scan = (time) => reconcile(rt.repo, rt.config, rt.key, time, rt.policySHA);
-    assert.deepEqual(await scan(now), []);
+function handoff({ local, rt }) {
+  const history = [
+    {
+      id: rt.runId,
+      run_attempt: 1,
+      display_title: 'AI 자동 개발 · 이슈 #7',
+      head_branch: rt.config.base,
+      status: 'completed',
+      created_at: new Date(now - 1000).toISOString(),
+      conclusion: 'success',
+    },
+  ];
+  const posted = [];
+  const { list, call } = rt.repo;
+  rt.repo.list = async (path, ...args) => {
+    if (path.includes('/runs?')) return history;
+    if (path.startsWith('/issues?'))
+      return path.includes('state=open&labels=ai%3Adevelop') ? [local.issue] : [];
+    return list(path, ...args);
+  };
+  rt.repo.call = async (path, method, body, ...args) => {
+    if (path !== '/actions/workflows/ai-development.yml/dispatches')
+      return call(path, method, body, ...args);
+    posted.push(body);
+    history.unshift({ ...history[0], id: rt.runId + 1, status: 'queued' });
+  };
+  return {
+    history,
+    posted,
+    scan: (automatic = true) =>
+      reconcile(rt.repo, rt.config, rt.key, now, rt.policySHA, undefined, automatic),
+  };
+}
+for (const trigger of ['CI 완료', '개발 종료', '수동 복구']) {
+  test(trigger + ' · CI 경합 후 한 번만 인계하고 최신 HEAD를 머지한다', async (t) => {
+    const f = project(t, 'automatic');
+    const { local, rt, hooks } = f;
+    hooks.runner = () => ({ ok: true });
+    const first = await run(rt, 'develop', hooks);
+    if (trigger === '개발 종료') local.advance();
+    else local.ci = 'waiting';
+    const waiting = await run(rt, 'complete', hooks);
+    assert.equal(waiting.status, 'waiting_ci');
+    if (trigger === '개발 종료') assert.notEqual(first.head, waiting.head);
+    const calls = local.modelCalls;
+    const { history, posted, scan } = handoff(f);
+    history[0].status = 'in_progress';
+    assert.deepEqual(await scan(), []);
+    history[0].status = 'completed';
+    if (trigger !== '개발 종료') assert.deepEqual(await scan(), []);
     local.ci = 'pass';
-    // No completion scan on fallback paths. The next hourly or manual scan reads live CI.
-    const time =
-      trigger === 'workflow_run' ? now : trigger === 'schedule' ? now + 3600000 : now + 300000;
-    assert.equal((await scan(time))[0].reason, 'ci');
-    assert.deepEqual(await scan(time), []);
-    assert.deepEqual(posted, [{ ref: config.base, inputs: { issue: '7', resume: 'false' } }]);
+    if (trigger === '수동 복구') history[0].created_at = old;
+    assert.equal((await scan(trigger !== '수동 복구'))[0].reason, 'ci');
+    assert.deepEqual(await scan(), []);
+    assert.equal(posted.length, 1);
     rt.runId++;
     delete rt.triggerLabel;
-    await run(rt, 'develop', hooks);
+    rt.checkpoint = posted[0].inputs.checkpoint;
+    if (trigger !== '수동 복구') assert.match(rt.checkpoint, /^[a-f0-9]{64}$/);
+    assert.equal((await run(rt, 'develop', hooks)).head, waiting.head);
     assert.equal((await run(rt, 'complete', hooks)).status, 'completed');
     assert.equal(local.mergeCount, 1);
-    assert.equal(local.modelCalls, 2);
+    assert.equal(local.modelCalls, calls);
   });
 }
+test('프리뷰 완료 신호는 현재 HEAD 증빙이 준비됐을 때만 게시하고 늦은 요청은 무시한다', async (t) => {
+  const f = project(t, 'automatic');
+  const { local, rt, hooks } = f;
+  hooks.runner = () => ({ ok: true });
+  local.issue.labels.push({ name: 'preview' });
+  const s = await run(rt, 'develop', hooks);
+  let artifacts = [];
+  const list = rt.repo.list;
+  rt.repo.ciRun = async () => ({ id: 91, conclusion: 'success' });
+  rt.repo.list = async (path, ...args) =>
+    path.endsWith('/artifacts') ? artifacts : list(path, ...args);
+  assert.equal((await run(rt, 'complete', hooks)).reasonCode, 'building_preview');
+  const { scan, posted, history } = handoff(f);
+  assert.deepEqual(await scan(), []);
+  artifacts = [
+    {
+      name: 'preview',
+      id: 31,
+      expires_at: '2099-01-01',
+      expired: false,
+      workflow_run: { id: 91, head_sha: base },
+    },
+  ];
+  assert.deepEqual(await scan(), []);
+  artifacts[0].workflow_run.head_sha = s.head;
+  assert.equal((await scan())[0].reason, 'preview');
+  delete rt.triggerLabel;
+  rt.runId++;
+  rt.checkpoint = posted[0].inputs.checkpoint;
+  await run(rt, 'develop', hooks);
+  assert.equal((await run(rt, 'complete', hooks)).reasonCode, 'waiting_preview');
+  history[0].status = 'completed';
+  assert.deepEqual(await scan(), []);
+  assert.equal(await run({ ...rt, runId: 125 }, 'develop', hooks), undefined);
+  assert.equal(local.mergeCount, 0);
+  assert.equal(local.modelCalls, 2);
+});
+test('수동 머지 이후에만 이슈 완료를 인계하고 모델과 머지를 반복하지 않는다', async (t) => {
+  const f = project(t, 'manual');
+  const { local, rt, hooks } = f;
+  hooks.runner = () => ({ ok: true });
+  const s = await run(rt, 'develop', hooks);
+  assert.equal((await run(rt, 'complete', hooks)).reasonCode, 'manual_merge');
+  const { scan, posted } = handoff(f);
+  assert.deepEqual(await scan(), []);
+  await rt.repo.call('/pulls/8/merge', 'PUT', { sha: s.head });
+  assert.equal((await scan())[0].reason, 'completion');
+  const next = {
+    ...rt,
+    runId: 124,
+    triggerLabel: undefined,
+    checkpoint: posted[0].inputs.checkpoint,
+  };
+  assert.equal((await run(next, 'develop', hooks)).status, 'completed');
+  assert.equal(local.mergeCount, 1);
+  assert.equal(local.closeCount, 1);
+  assert.equal(local.modelCalls, 2);
+});
+test('서명 완료 전후의 순차 인계는 현재 순서와 실제 머지 및 CI를 다시 확인한다', async () => {
+  const parent = { ...issue, number: 11, labels: [{ name: 'ai:sequential' }] };
+  const child = { ...issue, state: 'closed', state_reason: 'completed' };
+  const next = { ...issue, number: 19 };
+  const parentOrder = hash(JSON.stringify([11, [17, 19]]));
+  const prior = {
+    ...state,
+    status: 'merged',
+    parentOrder,
+    mergedSha: merged,
+    pullNumber: 18,
+    reviewed: base + ':' + head,
+    validated: base + ':' + head,
+  };
+  const waiting = {
+    ...state,
+    issue: 19,
+    status: 'waiting_dependency',
+    parentOrder,
+    head: undefined,
+    base: undefined,
+  };
+  const posted = [];
+  let ci = 'pass';
+  const api = {
+    repo: state.repo,
+    writer: async () => true,
+    ci: async () => ci,
+    list: async (path) => {
+      if (path === '/issues/11/events') return [{ ...grant, label: parent.labels[0] }];
+      if (path === '/issues/11/sub_issues') return [child, next];
+      if (path === '/issues/17/comments') return [comment(prior)];
+      if (path === '/issues/19/comments') return [comment(waiting)];
+      if (path === '/issues/19/events') return [grant];
+      if (path.includes('state=open&labels=ai%3Adevelop')) return [next];
+      return [];
+    },
+    call: async (path, method, body) => {
+      if (path.endsWith('/dispatches')) return posted.push(body);
+      if (path.endsWith('/parent')) return parent;
+      if (path === '/issues/17') return child;
+      if (path === '/pulls/18') return completed;
+      throw Error(path);
+    },
+  };
+  const scan = () => reconcile(api, config, key, now, state.policy, undefined, true);
+  assert.deepEqual(await scan(), []);
+  prior.status = 'completed';
+  ci = 'failed';
+  assert.deepEqual(await scan(), []);
+  ci = 'pass';
+  assert.equal((await scan())[0].reason, 'dependency');
+  assert.equal(posted[0].inputs.issue, '19');
+});
 test('CI 완료 직전 3분 이내 요청은 다음 대조까지 보류한다', async () => {
   const { scan, history } = mock({ ...state, status: 'waiting_ci', pullNumber: 18 }, 'success');
   history[0].created_at = new Date(now - 120000).toISOString();
   assert.deepEqual(await scan(), []);
   history[0].created_at = old;
   assert.equal((await scan())[0].reason, 'ci');
+});
+
+test('개발 종료 인계는 실행 중과 최근 미확정 요청을 지키고 현재 성공한 시도만 재개한다', async () => {
+  const s = { ...state, status: 'waiting_ci', pullNumber: 18 };
+  const { history, posted, scan } = mock(s, 'success');
+  Object.assign(history[0], {
+    status: 'in_progress',
+    created_at: new Date(now - 1000).toISOString(),
+    id: s.runId,
+    run_attempt: 1,
+  });
+  assert.deepEqual(await scan(undefined, true), []);
+  history[0].status = 'completed';
+  history.unshift({ ...history[0], id: 19, conclusion: 'failure' });
+  assert.deepEqual(await scan(undefined, true), []);
+  history.shift();
+  assert.equal((await scan(undefined, true))[0].reason, 'ci');
+  assert.deepEqual(await scan(undefined, true), []);
+  assert.equal(posted.length, 1);
+  assert.match(posted[0].inputs.checkpoint, /^[a-f0-9]{64}$/);
+});
+test('정상 이벤트는 대기 상태 변화나 증빙 없이 실행을 반복하지 않는다', async () => {
+  for (const status of [
+    'completed',
+    'needs_human',
+    'failed',
+    'ci_failed',
+    'stopped',
+    'developing',
+    'waiting_merge',
+  ]) {
+    const m = mock({ ...state, status, pullNumber: 18 }, 'success');
+    assert.deepEqual(await m.scan(undefined, true), []);
+  }
+  const manual = { ...state, status: 'waiting_merge', reasonCode: 'manual_merge', pullNumber: 18 };
+  assert.deepEqual(await mock(manual, 'success').scan(undefined, true), []);
+  assert.equal(
+    (await mock(manual, 'success', completed).scan(undefined, true))[0].reason,
+    'completion',
+  );
+  assert.deepEqual(
+    await mock({ ...manual, pending: { kind: 'merge', sha: head } }, 'success', completed).scan(
+      undefined,
+      true,
+    ),
+    [],
+  );
+});
+
+test('대조 이벤트는 출처와 경로를 검사하고 payload의 승인·증빙을 사용하지 않는다', () => {
+  const run = {
+    head_repository: repo,
+    head_branch: 'ai/issue-17',
+    path: '.github/workflows/ci.yml',
+    event: 'pull_request',
+    conclusion: 'failure',
+  };
+  const signal = (patch, c = config) =>
+    reconcileSignal('workflow_run', { action: 'completed', workflow_run: { ...run, ...patch } }, c);
+  assert.equal(signal({}), true);
+  for (const patch of [
+    { head_repository: { full_name: 'fork/x' } },
+    { head_branch: 'ai/issue-17-extra' },
+    { path: '.github/workflows/other.yml' },
+    { event: 'push' },
+  ])
+    assert.equal(signal(patch), false);
+  const done = {
+    path: '.github/workflows/ai-development.yml',
+    event: 'workflow_dispatch',
+    head_branch: config.base,
+    conclusion: 'success',
+  };
+  assert.equal(signal(done), true);
+  assert.equal(signal({ ...done, conclusion: 'failure' }), false);
+  const published = { ...done, path: '.github/workflows/publish.yml', event: 'workflow_run' };
+  assert.equal(signal(published), false);
+  assert.equal(
+    signal(published, {
+      ...config,
+      preview: { vercel: { publisher: { workflow: 'publish.yml' } } },
+    }),
+    true,
+  );
+  assert.equal(reconcileSignal('schedule', {}, config), false);
+  assert.equal(reconcileSignal('workflow_dispatch', {}, config), true);
+  assert.equal(reconcileSignal('issues', { action: 'closed' }, config), true);
+  assert.equal(
+    reconcileSignal(
+      'pull_request_target',
+      { action: 'closed', pull_request: { merged: false, base: { ref: 'main' } } },
+      config,
+    ),
+    false,
+  );
+  assert.equal(
+    reconcileSignal(
+      'pull_request_target',
+      { action: 'closed', pull_request: { merged: true, base: { ref: 'main' } } },
+      config,
+    ),
+    true,
+  );
+  assert.equal(
+    reconcileSignal(
+      'repository_dispatch',
+      { action: 'ai-preview-ready-v1', client_payload: { resume: true } },
+      config,
+    ),
+    true,
+  );
+  assert.equal(
+    reconcileSignal('repository_dispatch', { action: 'ai-dependencies-changed-v1' }, config),
+    true,
+  );
+  assert.equal(reconcileSignal('repository_dispatch', { action: 'approve' }, config), false);
+});
+test('뒤늦은 CI와 위조된 연결, 변경된 승인 및 한도 소진은 인계하지 않는다', async () => {
+  const waiting = { ...state, status: 'waiting_ci', pullNumber: 18 };
+  for (const pr of [
+    { ...ready, body: '' },
+    { ...ready, number: 44 },
+    { ...ready, head: { ...ready.head, sha: base } },
+  ]) {
+    assert.deepEqual(await mock(waiting, 'success', pr).scan(undefined, true), []);
+  }
+  for (const patch of [{ approval: 999 }, { scope: 'edited' }, { developer: 'claude' }])
+    assert.deepEqual(await mock({ ...waiting, ...patch }, 'success').scan(undefined, true), []);
+  const { history, scan } = mock(waiting, 'failure');
+  for (let i = 0; i < config.limits.attempts; i++)
+    history.push({ ...history[0], event: 'workflow_dispatch' });
+  assert.deepEqual(await scan(undefined, true), []);
+});
+
+test('여러 PR의 CI 완료를 한 번에 인계하고 대기열의 기존 요청을 대체하지 않는다', async () => {
+  const children = [19, 17, 18].map((number) => ({ ...issue, number }));
+  const runs = [],
+    posted = [];
+  const api = {
+    repo: state.repo,
+    writer: async () => true,
+    ci: async () => 'pass',
+    list: async (path) => {
+      if (path.startsWith('/actions/')) return runs;
+      if (path.includes('state=open&labels=ai%3Adevelop')) return children;
+      if (path.endsWith('/events')) return [grant];
+      if (path.endsWith('/comments')) {
+        const id = Number(path.split('/')[2]);
+        return [
+          comment({
+            ...state,
+            issue: id,
+            pullNumber: id + 10,
+            status: 'waiting_ci',
+            queueAt: new Date(now + id).toISOString(),
+          }),
+        ];
+      }
+      return [];
+    },
+    call: async (path, method, body) => {
+      if (path.startsWith('/pulls/')) {
+        const number = Number(path.split('/')[2]),
+          id = number - 10;
+        return {
+          ...ready,
+          number,
+          head: { ...ready.head, ref: 'ai/issue-' + id },
+          body: '<!-- ai-dev-workflows ' + state.repo + ' issue ' + id + ' -->',
+        };
+      }
+      assert.ok(path.endsWith('/dispatches'));
+      posted.push(body.inputs.issue);
+      runs.push({
+        display_title: 'AI 자동 개발 · 이슈 #' + body.inputs.issue,
+        head_branch: config.base,
+        status: 'queued',
+      });
+    },
+  };
+  const scan = () => reconcile(api, config, key, now, state.policy, undefined, true);
+  await scan();
+  assert.deepEqual(posted, ['17', '18', '19']);
+  assert.deepEqual(await scan(), []);
+});
+test('외부 프리뷰는 정확한 HEAD 배포와 최종 성공 상태가 함께 준비되면 인계한다', async (t) => {
+  const f = project(t, 'manual');
+  const { local, rt, hooks } = f;
+  hooks.runner = () => ({ ok: true });
+  local.issue.labels.push({ name: 'preview' });
+  const s = await run(rt, 'develop', hooks);
+  const deployment = { sha: base, id: 15, environment: 'Preview' };
+  const status = { state: 'pending', environment_url: 'https://preview.example.com' };
+  const list = rt.repo.list;
+  rt.repo.list = async (path, ...args) => {
+    if (path.startsWith('/deployments?')) return [deployment];
+    if (path === '/deployments/15/statuses') return [status];
+    return list(path, ...args);
+  };
+  assert.equal((await run(rt, 'complete', hooks)).reasonCode, 'building_preview');
+  const { scan, posted } = handoff(f);
+  assert.deepEqual(await scan(), []);
+  deployment.sha = s.head;
+  assert.deepEqual(await scan(), []);
+  status.state = 'success';
+  assert.equal((await scan())[0].reason, 'preview');
+  const next = {
+    ...rt,
+    runId: 124,
+    triggerLabel: undefined,
+    checkpoint: posted[0].inputs.checkpoint,
+  };
+  await run(next, 'develop', hooks);
+  assert.equal((await run(next, 'complete', hooks)).reasonCode, 'waiting_preview');
+  assert.equal(local.mergeCount, 0);
+  assert.equal(local.modelCalls, 2);
 });

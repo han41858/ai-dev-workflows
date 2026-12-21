@@ -41,6 +41,7 @@ export interface Runtime {
   developmentAttempt?: string;
   ciAttempt?: string;
   sequence?: string;
+  checkpoint?: string;
   followUp?: boolean;
   triggerLabel?: string;
   policySHA: string;
@@ -54,6 +55,13 @@ export async function start(rt: Runtime, mode: 'develop' | 'complete') {
   );
   const journal = new Journal(repo, n, key);
   const prior = await journal.load();
+  // The issue queue may deliver a second wake-up after an earlier one made progress.
+  if (
+    mode === 'develop' &&
+    rt.checkpoint &&
+    (!prior || hash(JSON.stringify(prior)) !== rt.checkpoint)
+  )
+    return;
   if (rt.developmentAttempt)
     requireThat(
       mode === 'develop' &&
