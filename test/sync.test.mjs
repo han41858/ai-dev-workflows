@@ -876,3 +876,77 @@ test('자동 개발 설정이 일부 남아 있는 제품은 지침 전용으로
     assert.equal((await plan('', new Map([...files, [file, '']]), src)).guidanceOnly, false);
   }
 });
+
+for (const ghcr of [false, true])
+  test(
+    (ghcr ? 'GHCR' : '표준') +
+      ' 공통 전파는 이전 예약과 SHA를 함께 갱신하고 다른 일정이나 혼합 SHA는 거부한다',
+    async (t) => {
+      const { root, files } = installed(t);
+      const rec = '.github/workflows/ai-reconcile.yml';
+      const compat = '.github/workflows/ai-compatibility.yml';
+      const set = (path, text) => {
+        files.set(path, text);
+        writeFileSync(join(root, path), text);
+      };
+      const dev = '.github/workflows/ai-development.yml';
+      if (ghcr) {
+        const config = join(root, '.github/ai-development.json');
+        const c = JSON.parse(readFileSync(config, 'utf8'));
+        c.image = 'ghcr.io/example/checks@sha256:' + 'a'.repeat(64);
+        writeFileSync(config, JSON.stringify(c));
+        set(
+          dev,
+          files
+            .get(dev)
+            .replaceAll(
+              '      deployments: read\n',
+              '      deployments: read\n      packages: read\n',
+            )
+            .replace(
+              /^(          stage: (?:develop|complete))$/gm,
+              "$1\n          private-ghcr: 'true'",
+            ),
+        );
+      }
+      const current = new Map(files);
+      set(
+        dev,
+        current
+          .get(dev)
+          .replace(
+            /      manual_development_attempt:[\s\S]*?      review_head:/,
+            '      review_head:',
+          ),
+      );
+      const prior = current.get(rec).replace("'5 * * * *'", "'17,47 * * * *'");
+      set(rec, prior);
+      set(
+        compat,
+        current
+          .get(compat)
+          .replace(
+            '  workflow_dispatch:',
+            "  schedule:\n    - cron: '23 3 * * 1'\n  workflow_dispatch:",
+          ),
+      );
+      const { changes } = await plan(root, files, src);
+      assert.equal(changes.size, 3);
+      for (const [path, value] of changes)
+        assert.equal(value, current.get(path).replaceAll(old, version));
+      assert.equal(readFileSync(join(root, rec), 'utf8'), prior);
+      const repaired = await plan(root, files, { ...src, engine: { ...src.engine, sha: old } });
+      assert.deepEqual(
+        repaired.changes,
+        new Map([
+          [dev, current.get(dev)],
+          [rec, current.get(rec)],
+          [compat, current.get(compat)],
+        ]),
+      );
+      set(rec, prior.replace('17,47', '13'));
+      await assert.rejects(plan(root, files, src), { code: 'caller' });
+      set(rec, prior.replace(old, base));
+      await assert.rejects(plan(root, files, src), { code: 'version' });
+    },
+  );

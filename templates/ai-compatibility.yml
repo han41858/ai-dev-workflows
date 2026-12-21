@@ -2,8 +2,6 @@ name: AI 개발 설정 검사
 run-name: AI 개발 설정과 공통 엔진 버전 확인
 on:
   pull_request:
-  schedule:
-    - cron: '23 3 * * 1'
   workflow_dispatch:
 permissions:
   contents: read
