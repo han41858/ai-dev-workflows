@@ -21,6 +21,7 @@ const codes = new Set([
   'invalid-auth',
   'unexpected-actor',
   'source-ci',
+  'source-ci-pending',
   'source-not-merged',
   'source-changed',
   'engine-pin',

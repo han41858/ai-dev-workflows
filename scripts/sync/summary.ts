@@ -1,0 +1,68 @@
+import { appendFileSync } from 'node:fs';
+import type { failure } from './diagnostics.ts';
+
+const actions: Record<string, string> = {
+  'source-ci-pending': '원본 CI 완료 후 다시 실행',
+  'source-ci': '원본 HEAD와 필수 작업 성공 확인 후 재실행',
+  'source-changed': '최신 원본에서 미리보기부터 재실행',
+  'source-not-merged': '원본 PR 머지 확인 후 재실행',
+  waiting: '제품 CI·개발·대조 및 머지 가능 여부 계산 완료 후 다음 대조',
+  absent: '전파 PR 생성 후 머지 전용 실행',
+  'no-ci': '필수 검사와 보호 규칙 등록 후 재검증',
+  'ci-jobs': '필수 작업 이름과 해당 시도의 성공 확인 후 재검증',
+  'ci-run': '제품 PR HEAD와 CI 성공 확인 후 재검증',
+  'base-advanced': '새 기본 브랜치에서 변경안 재검토',
+  'review-requested': '수정 요청 해소 후 재검증',
+  'review-limit': '전체 리뷰 이력 수동 확인',
+  'document-pin-conflict': '문서의 기준 버전 정리 후 재검증',
+  stopped: '앞선 오류 두 건 해결 후 재실행',
+  'merge-result': '실제 머지와 기본 브랜치를 대조한 뒤 재실행',
+  'merge-policy': '브랜치 보호 조건 충족 후 재검증',
+};
+function action(code: string, reason?: string) {
+  if (reason === 'rate-limit' || reason === 'secondary-rate-limit' || code === 'github-429')
+    return 'API 제한 해제 후 재실행';
+  if (/^github-40[134]$|auth|token|actor|no-targets/.test(code))
+    return '대상과 토큰 권한 확인 후 재실행';
+  if (/^github-5|timeout/.test(code)) return 'API 복구와 직전 쓰기 결과 확인 후 재실행';
+  if (
+    /^(pat-pr-changed|stale-proposal|branch-exists|unowned-pr|untrusted-history|tree-mismatch)$/.test(
+      code,
+    )
+  )
+    return 'PR 작성자·변경 이력과 최신 기준 확인 후 재검증';
+  return actions[code] ?? '설정과 검증 조건을 바로잡은 뒤 재실행';
+}
+type Info = ReturnType<typeof failure>;
+export function diagnosis(stage: string, index: number | undefined, info: Info, blocked = false) {
+  const { code, reason, operation } = info;
+  const status = ['waiting', 'absent', 'source-ci-pending'].includes(code)
+    ? '🟡 대기'
+    : blocked
+      ? '🟠 보류'
+      : '🔴 오류';
+  return (
+    '| ' +
+    [
+      stage,
+      index ?? '전체',
+      status,
+      [code, operation, reason].filter(Boolean).join(' · '),
+      action(code, reason),
+    ].join(' | ') +
+    ' |'
+  );
+}
+let started = false;
+export function record(stage: string, index: number | undefined, info: Info, blocked = false) {
+  if (info.code === 'source-ci-pending')
+    console.log(
+      '::notice::원본 CI가 진행 중이어서 이번 동기화를 건너뜁니다. 자동 재시도는 없습니다. CI 성공 후 필요하면 수동으로 다시 실행하세요.',
+    );
+  const path = process.env.GITHUB_STEP_SUMMARY;
+  if (!path) return;
+  const title =
+    '\n## 동기화 진단\n\n| 단계 | 대상 순번 | 상태 | 사유 | 다음 조치 |\n|---|---|---|---|---|\n';
+  appendFileSync(path, (started ? '' : title) + diagnosis(stage, index, info, blocked) + '\n');
+  started = true;
+}

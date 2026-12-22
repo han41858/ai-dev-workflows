@@ -88,6 +88,13 @@ export async function source(
         run.path === '.github/workflows/' + workflow,
       'source-ci',
     );
+    assert(
+      !(
+        run.conclusion == null &&
+        ['queued', 'in_progress', 'waiting', 'pending', 'requested'].includes(run.status)
+      ),
+      'source-ci-pending',
+    );
     assert(run.conclusion === 'success', 'source-ci');
     const { jobs } = await get(path + 'actions/runs/' + run.id + '/jobs');
     assert(
