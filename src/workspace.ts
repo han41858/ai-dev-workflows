@@ -92,11 +92,14 @@ function apply(dir: string, changes: Changes) {
     }
   }
 }
-function segment(s: string, n: number) {
+function segment(s: string, n: number, count?: number | null) {
+  const length = count ?? 150;
+  if (!Number.isSafeInteger(n) || !Number.isSafeInteger(length) || length < 1 || length > 150)
+    throw new RangeError('조회 범위를 확인하세요.');
   const lines = s.split('\n'),
     offset = n < 0 ? Math.max(0, lines.length + n) : Math.max(0, n - 1);
   return lines
-    .slice(offset, offset + 150)
+    .slice(offset, offset + length)
     .map((x, i) => String(i + offset + 1) + ' ' + x)
     .join('\n')
     .slice(0, 24000);
@@ -114,14 +117,20 @@ export function explorer(
     .sort();
   return (
     name: string,
-    { path, line, query, offset }: { path: string; line: number; query: string; offset: number },
+    {
+      path,
+      line,
+      query,
+      offset,
+      count,
+    }: { count?: number | null; path: string; line: number; query: string; offset: number },
   ) => {
-    if (name === 'read_diff') return segment(diff, line);
+    if (name === 'read_diff') return segment(diff, line, count);
     if (name === 'read_file') {
-      if (paths.includes(path)) return segment(read(dir, path), line);
+      if (paths.includes(path)) return segment(read(dir, path), line, count);
       if (review && policy.reviewReadOnly?.includes(path)) {
         const text = review.work.reviewText(review.head, path);
-        if (text !== undefined) return segment(text, line);
+        if (text !== undefined) return segment(text, line, count);
       }
       return '조회할 수 없습니다.';
     }
