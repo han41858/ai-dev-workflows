@@ -71,9 +71,11 @@ test('미리보기에서 열린 PR과 대조 실행을 읽되 인계 성공으�
 });
 
 test('현재 기본 브랜치의 자동 개발이 체크포인트를 수신한 경우만 실제 인계로 표시한다', async () => {
-  for (const [sha, actor, step, want] of [
+  for (const [sha, actor, step, want, trigger = 'github-actions[bot]'] of [
     [current, 'github-actions[bot]', 'success', true],
     [target, 'github-actions[bot]', 'success', false],
+    [current, 'github-actions[bot]', 'success', false, 'human'],
+    [current, 'github-actions[bot]', 'success', false, null],
     [current, 'other', 'success', false],
     [current, 'github-actions[bot]', 'skipped', false],
   ]) {
@@ -99,6 +101,7 @@ test('현재 기본 브랜치의 자동 개발이 체크포인트를 수신한 �
                 run_attempt: 1,
                 event: 'workflow_dispatch',
                 actor: { login: actor },
+                triggering_actor: trigger ? { login: trigger } : null,
                 head_repository: { full_name: 'han41858/public-product' },
                 head_branch: 'main',
                 head_sha: sha,

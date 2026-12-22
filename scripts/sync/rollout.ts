@@ -69,6 +69,7 @@ async function received(get: Api, repo: string, tip: Tip, since: string) {
     (run: any) =>
       run.event === 'workflow_dispatch' &&
       run.actor?.login === 'github-actions[bot]' &&
+      run.triggering_actor?.login === 'github-actions[bot]' &&
       run.head_repository?.full_name === 'han41858/' + repo &&
       run.path === '.github/workflows/ai-development.yml' &&
       run.head_branch === tip.branch &&

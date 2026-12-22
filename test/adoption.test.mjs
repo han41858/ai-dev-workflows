@@ -168,6 +168,7 @@ test('버전 혼용, 의도하지 않은 권한·입력·표시 이름 변경, �
   assert.equal(install(root, previous), 1);
   assert.equal(readFileSync(p, 'utf8'), raw);
   assert.equal(marker.name, '자동 대조 인계 수신');
+  assert.ok(marker.if.includes("github.triggering_actor == 'github-actions[bot]'"));
   assert.match(
     marker.if,
     /github-actions.*inputs.checkpoint != ''.*steps.develop.outputs.ready == 'true'/,
