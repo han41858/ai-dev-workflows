@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, lstatSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { parse } from 'yaml';
+import { parse, parseDocument } from 'yaml';
 import { hash, isSha, parsePolicy, positive, publisherEvents, requireThat } from '../src/policy.ts';
 
 // SHA-256 of each supported caller after normalizing the engine pin.
@@ -152,6 +152,15 @@ function withPin(source: string, pin: string) {
   );
 }
 export function check(root: string) {
+  // Report the legacy trigger even if an earlier caller also needs migration.
+  const name = 'ai-reconcile.yml';
+  if (existsSync(pathFor(root, 'workflows', name))) {
+    const doc = parseDocument(readWorkflow(root, name), { logLevel: 'silent' });
+    if (doc.hasIn(['on', 'schedule']))
+      console.warn(
+        '::warning file=.github/workflows/ai-reconcile.yml::정기 대조 schedule이 남아 있습니다. 검토한 공통 엔진에서 node scripts/adopt.ts <제품 경로>로 갱신하고 사용자 변경은 수동 통합한 뒤 --check로 다시 확인하세요.',
+      );
+  }
   return inspect(root);
 }
 export function checkForUpdate(root: string) {
