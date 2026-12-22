@@ -3,8 +3,8 @@ run-name: AI 후속 실행과 실제 이슈 대조
 on:
   issues:
     types: [closed, reopened, edited]
-  pull_request_target:
-    types: [closed]
+  push:
+    branches: ['BASE_BRANCH']
   repository_dispatch:
     types: [ai-preview-ready-v1, ai-dependencies-changed-v1]
   workflow_dispatch:
@@ -20,8 +20,8 @@ jobs:
     name: 누락된 실행 찾기
     if: >-
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
-      (github.event_name != 'pull_request_target' ||
-       (github.event.pull_request.merged && github.event.pull_request.base.ref == github.event.repository.default_branch)) &&
+      github.ref_protected &&
+      (github.event_name != 'push' || github.event.deleted == false) &&
       (github.event_name != 'workflow_run' ||
        (github.event.workflow_run.head_repository.full_name == github.repository &&
         ((github.event.workflow_run.event == 'pull_request' &&

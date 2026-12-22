@@ -9,7 +9,7 @@ import {
 import { result } from './preview.ts';
 import { planFor, childEvidence, scope } from './session.ts';
 import { Journal } from './github/journal.ts';
-import { Halt, hash, positive, requireThat, type Policy, type State } from './policy.ts';
+import { Halt, hash, isSha, positive, requireThat, type Policy, type State } from './policy.ts';
 import { errorCode, GithubUnavailable } from './diagnostic.ts';
 
 // Engine-owned codes only, never a GitHub message or response body.
@@ -41,11 +41,14 @@ export function reconcileSignal(name: string, event: Json, c: Policy) {
   if (name === 'issues') return ['closed', 'reopened', 'edited'].includes(event.action);
   if (name === 'repository_dispatch')
     return ['ai-preview-ready-v1', 'ai-dependencies-changed-v1'].includes(event.action);
-  if (name === 'pull_request_target')
+  if (name === 'push')
     return (
-      event.action === 'closed' &&
-      event.pull_request?.merged === true &&
-      event.pull_request.base?.ref === c.base
+      event.repository?.full_name === c.repository &&
+      event.repository.default_branch === c.base &&
+      event.ref === 'refs/heads/' + c.base &&
+      event.deleted === false &&
+      isSha(event.after) &&
+      !/^0+$/.test(event.after)
     );
   const run = event.workflow_run;
   if (
@@ -84,13 +87,33 @@ export async function reconcile(
   policy?: string,
   summary?: (line: string) => void,
   automatic = false,
+  pauseOnPush?: (ms: number) => Promise<void>,
 ) {
   const workflow = '/actions/workflows/ai-development.yml';
   const since = new Date(now - 24 * 60 * 60 * 1000).toISOString();
-  const runs = await repo.list(
-    workflow + '/runs?created=' + encodeURIComponent('>=' + since),
-    'workflow_runs',
-  );
+  const historyForDay = () =>
+    repo.list(workflow + '/runs?created=' + encodeURIComponent('>=' + since), 'workflow_runs');
+  let runs = await historyForDay();
+  // A push may precede the signed completion. Wait at most once, before reading
+  // candidates or dispatching anything. Never replay a partially executed scan.
+  if (automatic && pauseOnPush) {
+    for (const run of runs) {
+      if (run.status !== 'in_progress' || run.head_branch !== c.base) continue;
+      const id = Number(run.display_title?.match(/이슈 #(\d+)\b/)?.[1]);
+      if (!positive(id)) continue;
+      const state = await new Journal(repo, id, key).load().catch(() => undefined);
+      if (
+        !state ||
+        state.runId !== run.id ||
+        state.attempt !== run.run_attempt ||
+        !(state.pending?.kind === 'merge' || state.status === 'merged')
+      )
+        continue;
+      await pauseOnPush(25000);
+      runs = await historyForDay();
+      break;
+    }
+  }
   const candidates = new Map<number, Json>();
   for (const label of ['ai:develop', 'ai:develop:claude']) {
     for (const filter of ['open', 'closed&since=' + encodeURIComponent(since)]) {
