@@ -949,6 +949,16 @@ for (const ghcr of [false, true])
         );
       }
       const current = new Map(files);
+      const targetCaller = readFileSync('test/fixtures/reconcile-target.yml', 'utf8')
+        .replace('ENGINE_SHA', old)
+        .replace('CI_WORKFLOW_NAME', "'예제 검사'");
+      set(rec, targetCaller);
+      const migrated = await plan(root, files, src);
+      assert.equal(migrated.changes.get(rec), current.get(rec).replaceAll(old, version));
+      assert.match(migrated.changes.get(rec), /branches: \['main'\]/);
+      set(rec, targetCaller.replace('actions: write', 'actions: read'));
+      await assert.rejects(plan(root, files, src), { code: 'caller' });
+      set(rec, current.get(rec));
       const oldDev = readFileSync('test/fixtures/development-v2.yml', 'utf8').replaceAll(
         'ENGINE_SHA',
         old,

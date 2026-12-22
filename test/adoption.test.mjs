@@ -28,6 +28,19 @@ for (const name of ['automatic', 'manual']) {
         .map((p) => readFileSync(join(dir, p), 'utf8'));
     assert.equal(install(root, previous, true), 4);
     const baseline = snapshot();
+    const path = join(dir, 'ai-reconcile.yml');
+    const expected = readFileSync(path, 'utf8');
+    const doc = parse(expected);
+    assert.deepEqual(doc.on.push.branches, [JSON.parse(readConfig(name)).base]);
+    assert.match(doc.jobs.reconcile.if, /github.ref_protected/);
+    assert.match(doc.jobs.reconcile.if, /github.event.deleted == false/);
+    const legacy = readFileSync('test/fixtures/reconcile-target.yml', 'utf8')
+      .replace('ENGINE_SHA', previous)
+      .replace('CI_WORKFLOW_NAME', () => "'" + doc.on.workflow_run.workflows[0] + "'");
+    writeFileSync(path, legacy);
+    assert.throws(() => check(root), { code: 'caller' });
+    assert.equal(install(root, previous, true), 1);
+    assert.equal(readFileSync(path, 'utf8'), expected);
     const before = check(root);
     const newPin = await latest(async (url) =>
       url.endsWith('/latest')
@@ -77,12 +90,12 @@ test('대조 호출부는 필수 CI 완료에서도 시작하고 CI 표시 이�
   });
   assert.deepEqual(Object.keys(doc.on), [
     'issues',
-    'pull_request_target',
+    'push',
     'repository_dispatch',
     'workflow_dispatch',
     'workflow_run',
   ]);
-  assert.deepEqual(doc.on.pull_request_target.types, ['closed']);
+  assert.deepEqual(doc.on.push.branches, ['main']);
   assert.deepEqual(doc.on.repository_dispatch.types, [
     'ai-preview-ready-v1',
     'ai-dependencies-changed-v1',
@@ -114,7 +127,7 @@ test('대조 호출부는 필수 CI 완료에서도 시작하고 CI 표시 이�
     'AI 자동 개발',
   ]);
   // Replacement patterns and quotes in the name must reach the caller unchanged.
-  for (const name of ['CI $&', "$' CI $`", 'CI $1 $$', "A', 'B", 'CI ENGINE_SHA']) {
+  for (const name of ['CI $&', "$' CI $`", 'CI $1 $$', "A', 'B", 'CI ENGINE_SHA', 'BASE_BRANCH']) {
     writeFileSync(
       ci,
       raw.replace('name: 예제 검사', () => 'name: ' + JSON.stringify(name)),

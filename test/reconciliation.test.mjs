@@ -838,11 +838,22 @@ test('서명 완료 전후의 순차 인계는 현재 순서와 실제 머지 �
   };
   const posted = [];
   let ci = 'pass';
+  let active = false;
   const api = {
     repo: state.repo,
     writer: async () => true,
     ci: async () => ci,
     list: async (path) => {
+      if (path.includes('/runs?') && active)
+        return [
+          {
+            id: prior.runId,
+            run_attempt: prior.attempt,
+            status: 'in_progress',
+            head_branch: config.base,
+            display_title: 'AI 자동 개발 · 이슈 #17',
+          },
+        ];
       if (path === '/issues/11/events') return [{ ...grant, label: parent.labels[0] }];
       if (path === '/issues/11/sub_issues') return [child, next];
       if (path === '/issues/17/comments') return [comment(prior)];
@@ -865,7 +876,31 @@ test('서명 완료 전후의 순차 인계는 현재 순서와 실제 머지 �
   ci = 'failed';
   assert.deepEqual(await scan(), []);
   ci = 'pass';
-  assert.equal((await scan())[0].reason, 'dependency');
+  prior.status = 'merged';
+  active = true;
+  let pauses = 0;
+  const delayed = () =>
+    reconcile(api, config, key, now, state.policy, undefined, true, async () => {
+      pauses++;
+    });
+  assert.deepEqual(await delayed(), []);
+  assert.equal(pauses, 1);
+  assert.equal(posted.length, 0);
+  prior.status = 'waiting_merge';
+  assert.deepEqual(await delayed(), []);
+  assert.equal(pauses, 1);
+  prior.pending = { kind: 'merge', sha: head };
+  pauses = 0;
+  const work = await reconcile(api, config, key, now, state.policy, undefined, true, async (ms) => {
+    delete prior.pending;
+    assert.equal(ms, 25000);
+    pauses++;
+    active = false;
+    prior.status = 'completed';
+  });
+  assert.equal(pauses, 1);
+  assert.equal(work[0].reason, 'dependency');
+  assert.equal(posted.length, 1);
   assert.equal(posted[0].inputs.issue, '19');
 });
 test('CI 완료 직전 3분 이내 요청은 다음 대조까지 보류한다', async () => {
@@ -975,7 +1010,7 @@ test('대조 이벤트는 출처와 경로를 검사하고 payload의 승인·�
       { action: 'closed', pull_request: { merged: true, base: { ref: 'main' } } },
       config,
     ),
-    true,
+    false,
   );
   assert.equal(
     reconcileSignal(
@@ -1090,4 +1125,24 @@ test('외부 프리뷰는 정확한 HEAD 배포와 최종 성공 상태가 함�
   assert.equal((await run(next, 'complete', hooks)).reasonCode, 'waiting_preview');
   assert.equal(local.mergeCount, 0);
   assert.equal(local.modelCalls, 2);
+});
+
+test('보호된 기본 브랜치의 갱신만 대조 신호로 사용한다', () => {
+  const event = {
+    repository: { full_name: config.repository, default_branch: config.base },
+    ref: 'refs/heads/' + config.base,
+    deleted: false,
+    after: merged,
+  };
+  assert.equal(reconcileSignal('push', event, config), true);
+  for (const patch of [
+    { deleted: true },
+    { deleted: undefined },
+    { ref: 'refs/tags/main' },
+    { ref: 'refs/heads/topic' },
+    { repository: { ...event.repository, default_branch: 'dev' } },
+    { repository: { ...event.repository, full_name: 'other/repo' } },
+    { after: '0'.repeat(40) },
+  ])
+    assert.equal(reconcileSignal('push', { ...event, ...patch }, config), false);
 });

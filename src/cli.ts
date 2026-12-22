@@ -1,3 +1,4 @@
+import { setTimeout as pause } from 'node:timers/promises';
 import { GithubUnavailable } from './diagnostic.ts';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { parsePolicy, requireThat, hash, Halt, positive } from './policy.ts';
@@ -52,6 +53,7 @@ async function main() {
       hash(raw),
       summary,
       env.GITHUB_EVENT_NAME !== 'workflow_dispatch',
+      env.GITHUB_EVENT_NAME === 'push' ? pause : undefined,
     );
     summary('후속 처리 대조 완료 · 재확인 요청 ' + tasks.length + '건');
     return;

@@ -24,11 +24,13 @@ const callers = ['ai-development.yml', 'ai-reconcile.yml', 'ai-compatibility.yml
 const engine = /han41858\/ai-dev-workflows@([0-9a-f]{40,64})\b/g;
 const template = (name: string) =>
   readFileSync(join(import.meta.dirname, '../templates', name), 'utf8');
-function callerTemplates(name: string, image: string, names: string[]) {
+function callerTemplates(name: string, image: string, names: string[], base: string) {
   // workflow_run matches the CI workflow by its display name, so the caller must carry it.
   // A replacer function keeps `$&` and similar patterns in the name literal.
-  const source = template(name).replace('CI_WORKFLOW_NAME', () =>
-    names.map((name) => "'" + name.replaceAll("'", "''") + "'").join(', '),
+  const source = template(name).replace(/BASE_BRANCH|CI_WORKFLOW_NAME/g, (field) =>
+    field === 'BASE_BRANCH'
+      ? base
+      : names.map((name) => "'" + name.replaceAll("'", "''") + "'").join(', '),
   );
   if (name !== 'ai-development.yml' || !image.startsWith('ghcr.io/')) return [source];
   const authenticated = source
@@ -129,6 +131,14 @@ function migrateCaller(name: string, text: string, [standard, authenticated]: st
     if (previous === 'private-ghcr' && authenticated) return authenticated;
   }
   if (name === 'ai-reconcile.yml') {
+    // Only migrate the published target caller with the configured CI/publisher list.
+    const workflows = standard.split('\n').find((line) => line.startsWith('    workflows: '))!;
+    if (
+      hash(text.replace(workflows, "    workflows: [CI_WORKFLOW_NAME, 'AI 자동 개발']")) ===
+        'd5c4c8818eb7eea76f7f9e6240bbc1f61c10df1d1953eca519dd96e1d34c86fb' &&
+      text.includes(workflows)
+    )
+      return standard;
     const prior = text.replace(
       /^ {4}workflows: \['(?:[^'\n]|'')*'\]$/m,
       '    workflows: [CI_WORKFLOW_NAME]',
@@ -174,7 +184,7 @@ function inspect(root: string, migrations?: Map<string, string>) {
   const refs = new Set<string>();
   for (const name of callers) {
     const content = readWorkflow(root, name);
-    const templates = callerTemplates(name, c.image, names);
+    const templates = callerTemplates(name, c.image, names, c.base);
     const normalized = content.replace(engine, (_m, ref) => {
       requireThat(isSha(ref), 'pin', '전체 커밋 SHA를 지정하세요.');
       refs.add(ref);
@@ -201,7 +211,7 @@ export function install(root: string, pin: string, updates = false) {
   for (const name of [...callers, ...(updates ? ['dependabot.yml'] : [])]) {
     const path = name === 'dependabot.yml' ? pathFor(root, name) : pathFor(root, 'workflows', name);
     const original = existsSync(path) ? readFileSync(path, 'utf8') : undefined;
-    const templates = callerTemplates(name, c.image, names);
+    const templates = callerTemplates(name, c.image, names, c.base);
     const unpinned = original?.replace(engine, 'han41858/ai-dev-workflows@ENGINE_SHA');
     const normalized = unpinned && migrateCaller(name, unpinned, templates);
     const source = templates.find((text) => text === normalized) ?? templates[0];
