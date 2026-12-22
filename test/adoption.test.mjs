@@ -160,6 +160,18 @@ test('버전 혼용, 의도하지 않은 권한·입력·표시 이름 변경, �
     queue: 'max',
   });
   assert.equal(doc.on.workflow_dispatch.inputs.checkpoint.type, 'string');
+  const marker = doc.jobs.develop.steps.at(-1);
+  writeFileSync(
+    p,
+    raw.replace(/      - name: 자동 대조 인계 수신[\s\S]*?\n  complete:/, '  complete:'),
+  );
+  assert.equal(install(root, previous), 1);
+  assert.equal(readFileSync(p, 'utf8'), raw);
+  assert.equal(marker.name, '자동 대조 인계 수신');
+  assert.match(
+    marker.if,
+    /github-actions.*inputs.checkpoint != ''.*steps.develop.outputs.ready == 'true'/,
+  );
   for (const [from, to, code] of [
     [previous, fixed, 'version'],
     ['type: number', 'type: string', 'caller'],
@@ -206,6 +218,12 @@ test('GHCR 인증 호출부의 설치 검증과 버전 갱신', (t) => {
       .replaceAll('      deployments: read\n', '      deployments: read\n      packages: read\n')
       .replace(/^(          stage: (?:develop|complete))$/gm, "$1\n          private-ghcr: 'true'");
   const authenticated = authenticate(readFileSync(caller, 'utf8'));
+  writeFileSync(
+    caller,
+    authenticated.replace(/      - name: 자동 대조 인계 수신[\s\S]*?\n  complete:/, '  complete:'),
+  );
+  assert.equal(install(root, previous), 1);
+  assert.equal(readFileSync(caller, 'utf8'), authenticated);
   const legacy = authenticate(
     readFileSync('test/fixtures/development-v2.yml', 'utf8').replaceAll('ENGINE_SHA', previous),
   );

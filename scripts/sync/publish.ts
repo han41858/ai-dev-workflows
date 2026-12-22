@@ -1,3 +1,4 @@
+import { candidates } from './rollout.ts';
 import { createHash } from 'node:crypto';
 import { guidanceChecks } from './guidance.ts';
 import { Blocked } from './diagnostics.ts';
@@ -128,17 +129,16 @@ export async function publish(
   c: Change,
   s: Sources,
   mergeOnly = false,
+  observePR?: (pr: any, created: boolean) => void,
 ): Promise<Pending | undefined> {
   const path = prefix(c.repo);
   const ref = 'sync/common-' + c.base;
   const pulls = await get(path + 'pulls?state=open&per_page=100');
   assert(pulls.length < 100);
-  const existing = pulls.filter(
-    (p: any) =>
-      p.head.repo?.full_name === owner + '/' + c.repo && p.head.ref.startsWith('sync/common-'),
-  );
+  const existing = candidates(pulls, c.repo);
   assert(existing.length <= 1);
   let pr = existing[0];
+  observePR?.(pr, false);
   if (mergeOnly && !pr) return;
   let parent = c.base;
   let previous = '';
@@ -216,6 +216,7 @@ export async function publish(
       });
     }
   }
+  if (!existing.length) observePR?.(pr, true);
   assert(Number.isSafeInteger(pr.number));
   return { ...c, number: pr.number, ref, sha, tree };
 }

@@ -2,6 +2,7 @@ import { Blocked } from './diagnostics.ts';
 import { checkForUpdate } from '../installation.ts';
 import { isSha } from '../../src/policy.ts';
 import { strict as assert } from 'node:assert';
+import { parse } from 'yaml';
 import { format } from 'prettier';
 
 export type Files = Map<string, string>;
@@ -136,7 +137,16 @@ export async function plan(
       if (updated !== text) changes.set(path, updated);
     }
   }
+  // checkForUpdate accepted either the complete current caller or a known predecessor.
+  const reconcile = '.github/workflows/ai-reconcile.yml';
+  const events = policy && parse(files.get(reconcile)!).on;
   return {
+    rollout: policy && {
+      pin: policy.pin,
+      target: upgrade ? engine.sha : policy.pin,
+      schedule: Object.hasOwn(events, 'schedule'),
+      events: !policy.migrations.has(reconcile),
+    },
     changes,
     guidanceOnly:
       !usesEngine &&
