@@ -387,3 +387,36 @@ test('이벤트 우선 예약으로 갱신할 때 CI 이름 변경을 반영하�
   assert.deepEqual(checkWorkflow.permissions, { contents: 'read', issues: 'read' });
   assert.equal(checkWorkflow.jobs.compatibility.steps.at(-1).with.stage, 'check');
 });
+
+test('설치 검사는 대조 예약만 경고하고 수동 복구와 사용자 변경을 보존한다', (t) => {
+  const { root, dir } = target(t, 'automatic');
+  install(root, previous);
+  const path = join(dir, 'ai-reconcile.yml');
+  const current = readFileSync(path, 'utf8');
+  const warnings = t.mock.method(console, 'warn', () => {});
+  writeFileSync(join(dir, 'unrelated.yml'), "on:\n  schedule:\n    - cron: '5 * * * *'\n");
+  check(root);
+  assert.equal(warnings.mock.callCount(), 0);
+  writeFileSync(path, current.replace('  workflow_dispatch:\n', ''));
+  assert.throws(() => check(root), { code: 'caller' });
+  assert.equal(warnings.mock.callCount(), 0);
+  const old = readFileSync('test/fixtures/reconcile-05.yml', 'utf8')
+    .replace('CI_WORKFLOW_NAME', "'예제 검사'")
+    .replace('ENGINE_SHA', previous);
+  for (const text of [old, old.replace('issues: write', 'issues: read') + '# custom\n']) {
+    writeFileSync(path, text);
+    assert.throws(() => check(root), { code: 'caller' });
+    assert.match(
+      warnings.mock.calls.at(-1).arguments[0],
+      /::warning file=.github\/workflows\/ai-reconcile.yml::.*schedule.*scripts\/adopt.ts/,
+    );
+    if (text !== old) assert.throws(() => install(root, fixed), { code: 'conflict' });
+    assert.equal(readFileSync(path, 'utf8'), text);
+  }
+  assert.equal(warnings.mock.callCount(), 2);
+  writeFileSync(path, old);
+  install(root, fixed);
+  check(root);
+  assert.equal(warnings.mock.callCount(), 2);
+  assert.ok(Object.hasOwn(parse(readFileSync(path, 'utf8')).on, 'workflow_dispatch'));
+});
