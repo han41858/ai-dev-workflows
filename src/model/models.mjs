@@ -1,5 +1,6 @@
+import { inputMeter } from './input-budget.mjs';
 import { detailCodes, reasonDetail } from './hold.ts';
-import { callProvider } from './transport.mjs';
+import { callProvider, serializeRequest } from './transport.mjs';
 import { modelUsageFields } from './model-usage.mjs';
 import { setTimeout as wait } from 'node:timers/promises';
 import { Halt } from '../policy.ts';
@@ -52,6 +53,9 @@ export const reviewSchema = object({
   },
 });
 
+const count = { anyOf: [integer, { type: 'null' }] };
+const rangeHint =
+  ' line은 시작 줄(음수는 끝 기준), count는 필요한 줄 수(1~150, null은 150)입니다. 최대 24,000자이므로 필요한 구간만 요청하세요.';
 const tools = {
   list_files: {
     description:
@@ -60,8 +64,9 @@ const tools = {
   },
   read_file: {
     description:
-      '추적 중인 UTF-8 텍스트를 줄 번호와 함께 읽습니다. 처음부터 읽으려면 line에 1을 넣으세요.',
-    input: object({ path: string, line: integer }),
+      '추적 중인 UTF-8 텍스트를 줄 번호와 함께 읽습니다. 처음부터 읽으려면 line에 1을 넣으세요.' +
+      rangeHint,
+    input: object({ path: string, line: integer, count }),
   },
   search_text: {
     description:
@@ -69,14 +74,16 @@ const tools = {
     input: object({ query: string, offset: integer }),
   },
   read_diff: {
-    description: '최초 기준 커밋부터 현재 HEAD까지의 전체 PR diff를 줄 단위로 나누어 읽습니다.',
-    input: object({ line: integer }),
+    description:
+      '최초 기준 커밋부터 현재 HEAD까지의 전체 PR diff를 줄 단위로 나누어 읽습니다.' + rangeHint,
+    input: object({ line: integer, count }),
   },
 };
 
 function validate(value, schema, label) {
   if (schema.anyOf) {
-    if (value === null || typeof value === 'string') return;
+    if (value === null) return;
+    return validate(value, schema.anyOf[0], label);
   } else if (
     schema.type === 'object' &&
     value &&
@@ -191,6 +198,7 @@ export function createModels({
   log = console.log,
   usageTracker,
 }) {
+  let runSequence = 0;
   const names = Object.fromEntries(
     Object.keys(modelVariables).map((agent) => {
       const name = modelNames?.[agent];
@@ -216,8 +224,9 @@ export function createModels({
       );
   }
 
-  function call(agent, body, mode, turn) {
+  function call(agent, body, mode, turn, inputBudget) {
     return callProvider({
+      inputBudget,
       provider: agent === 'codex' ? 'openai' : 'anthropic',
       key: keys[agent],
       agent,
@@ -244,8 +253,11 @@ export function createModels({
         mode === 'development'
           ? (value) => validateDevelopment(value, limits.edits)
           : validateReview;
-      const input = [];
+      let input = [];
+      const withoutHint = new WeakMap();
+      const meter = inputMeter(context, ++runSequence);
       let corrected = false;
+      let correcting = false;
       let requiredStatus;
       let originalFindings = [];
       let nextMessage = context;
@@ -258,29 +270,29 @@ export function createModels({
         const finalTurn = turn === turnLimit;
         // When possible, leave the last call available for one format correction.
         const finalOutput = finalTurn || (turnLimit > 2 && turn === turnLimit - 1);
-        const guidance = finalOutput
+        const turnGuidance = finalOutput
           ? '지금 최종 구조화 결과를 반환하세요. 근거가 부족하면 needs_human을 반환하고 reasonDetailCode를 선택하세요.'
           : `이번 요청을 포함해 남은 API 요청 횟수는 ${turnLimit - turn + 1}회입니다. 근거가 충분해지면 최종 구조화 결과를 반환하세요.`;
-        if (isCodex) {
-          // The fixed instructions open the input so they stay in the cached
-          // prefix. The per-turn guidance is sent after the conversation and
-          // is not kept, so nothing before it changes between requests.
-          if (!input.length) input.push({ role: 'developer', content: instructions });
-          if (nextMessage) input.push({ role: 'user', content: nextMessage });
-        } else {
-          const note = [nextMessage, guidance].filter(Boolean).join('\n\n');
-          const latest = input.at(-1);
-          if (latest?.role === 'user' && Array.isArray(latest.content))
-            latest.content.push({ type: 'text', text: note });
-          else input.push({ role: 'user', content: note });
-        }
-        nextMessage = undefined;
-        const data = await call(
-          agent,
-          isCodex
+        const build = (hint = '') => {
+          const guidance = turnGuidance + hint;
+          const messages = [...input];
+          if (isCodex) {
+            if (!messages.length) messages.push({ role: 'developer', content: instructions });
+            if (nextMessage) messages.push({ role: 'user', content: nextMessage });
+          } else {
+            const note = [nextMessage, guidance].filter(Boolean).join('\n\n');
+            const latest = messages.at(-1);
+            if (latest?.role === 'user' && Array.isArray(latest.content))
+              messages[messages.length - 1] = {
+                ...latest,
+                content: [...latest.content, { type: 'text', text: note }],
+              };
+            else messages.push({ role: 'user', content: note });
+          }
+          return isCodex
             ? {
                 model,
-                input: [...input, { role: 'developer', content: guidance }],
+                input: [...messages, { role: 'developer', content: guidance }],
                 store: false,
                 include: ['reasoning.encrypted_content'],
                 max_output_tokens: limits.outputTokens,
@@ -317,7 +329,7 @@ export function createModels({
                 // result turns set tool_choice to none, which invalidates the
                 // message cache: a write there would rarely be read back.
                 ...(finalOutput ? {} : { cache_control: { type: 'ephemeral' } }),
-                messages: input,
+                messages,
                 max_tokens: limits.outputTokens,
                 output_config: { format: { type: 'json_schema', schema } },
                 ...(finalOutput ? { tool_choice: { type: 'none' } } : {}),
@@ -327,10 +339,27 @@ export function createModels({
                   input_schema: input,
                   strict: true,
                 })),
-              },
-          mode,
-          turn,
-        ).catch((error) => {
+              };
+        };
+        // Keep Claude's cached history unless previous optional hints alone prevent sending.
+        let body = build();
+        let remaining = limits.inputBytes - Buffer.byteLength(serializeRequest(body));
+        if (!isCodex && remaining < 0) {
+          input = input.map((message) => withoutHint.get(message) ?? message);
+          body = build();
+          remaining = limits.inputBytes - Buffer.byteLength(serializeRequest(body));
+        }
+        const hint = ' (안내 추가 전 입력 여유 ' + remaining + 'B)';
+        if (remaining >= Buffer.byteLength(hint)) {
+          const original = body;
+          body = build(hint);
+          if (!isCodex) withoutHint.set(body.messages.at(-1), original.messages.at(-1));
+        }
+        const inputBudget = meter.snapshot(correcting);
+        correcting = false;
+        input = isCodex ? body.input.slice(0, -1) : body.messages;
+        nextMessage = undefined;
+        const data = await call(agent, body, mode, turn, inputBudget).catch((error) => {
           log(
             JSON.stringify({
               agent,
@@ -371,12 +400,13 @@ export function createModels({
           const calls = output.filter(({ type }) => type === 'function_call');
           if (calls.length) {
             if (finalOutput) throw new Error('최종 요청에서 도구를 호출했습니다.');
+            meter.response(output);
             input.push(
               ...output,
               ...calls.map(({ name, arguments: args, call_id }) => ({
                 type: 'function_call_output',
                 call_id,
-                output: invokeTool(inspect, name, parseJSON(args)),
+                output: invokeTool(meter, inspect, name, parseJSON(args), false),
               })),
             );
             continue;
@@ -386,14 +416,20 @@ export function createModels({
             .filter(({ type }) => type === 'output_text')
             .map(({ text }) => text)
             .join('');
-          remember = () => input.push(...output);
+          remember = () => {
+            meter.response(output);
+            input.push(...output);
+          };
         } else {
           const output = data.content ?? [];
-          remember = () =>
+          remember = () => {
+            const content = claudeAssistantContent(output);
+            meter.response(content);
             input.push({
               role: 'assistant',
-              content: claudeAssistantContent(output),
+              content,
             });
+          };
           if (data.stop_reason === 'tool_use') {
             if (finalOutput) throw new Error('최종 요청에서 도구를 호출했습니다.');
             const calls = output.filter(({ type }) => type === 'tool_use');
@@ -404,7 +440,7 @@ export function createModels({
               content: calls.map(({ name, input: args, id }) => ({
                 type: 'tool_result',
                 tool_use_id: id,
-                content: invokeTool(inspect, name, args) || '일치하는 줄이 없습니다.',
+                content: invokeTool(meter, inspect, name, args, true),
               })),
             });
             continue;
@@ -445,6 +481,7 @@ export function createModels({
           )
             throw error;
           corrected = true;
+          correcting = true;
           if (value?.status === 'needs_human' || value?.status === 'changes_requested')
             requiredStatus = value.status;
           const findings = Array.isArray(value?.findings) ? value.findings : [];
@@ -465,6 +502,7 @@ export function createModels({
             requiredStatus = 'changes_requested';
           const correction = requiredStatus ? ` 상태는 ${requiredStatus}로 유지하세요.` : '';
           nextMessage = `출력 형식만 수정하세요. ${error.message}${correction} 기존 리뷰 지적은 모두 유지하세요.`;
+          meter.correction(nextMessage);
           remember();
           continue;
         }
@@ -493,12 +531,27 @@ function parseJSON(text) {
   }
 }
 
-function invokeTool(inspect, name, input) {
+function invokeTool(meter, inspect, name, input, claude) {
   if (!Object.hasOwn(tools, name)) return '알 수 없는 도구입니다.';
+  let result,
+    valid = false;
   try {
-    validate(input, tools[name].input, 'tool');
-    return inspect(name, input);
+    const schema = tools[name].input;
+    if (schema.properties.count) {
+      input = { count: null, ...input };
+      if (
+        input.count !== null &&
+        (!Number.isSafeInteger(input.count) || input.count < 1 || input.count > 150)
+      )
+        throw new RangeError();
+    }
+    validate(input, schema, 'tool');
+    result = inspect(name, input);
+    valid = true;
   } catch {
-    return '인자가 올바르지 않거나 요청한 자료를 가져올 수 없습니다.';
+    result = '인자가 올바르지 않거나 요청한 자료를 가져올 수 없습니다.';
   }
+  const content = claude && !result ? '일치하는 줄이 없습니다.' : result;
+  meter.tool(name, input, result, content, valid);
+  return content;
 }

@@ -126,7 +126,11 @@ function summaryRow(label, rows) {
 export function createModelUsageTracker({ log = console.log } = {}) {
   const rows = [];
   return {
+    blocked({ agent, mode, turn, inputBudget }) {
+      log(JSON.stringify({ event: 'model_input_blocked', agent, mode, turn, inputBudget }));
+    },
     record({
+      inputBudget,
       agent,
       mode,
       requestedModel,
@@ -144,6 +148,7 @@ export function createModelUsageTracker({ log = console.log } = {}) {
         return typeof value === 'number';
       });
       const row = {
+        ...(inputBudget && { inputBudget }),
         agent,
         mode,
         requestedModel: safeModel(requestedModel),

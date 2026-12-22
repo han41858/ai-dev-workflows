@@ -151,7 +151,9 @@ const endpoints = {
   xai: 'https://api.x.ai/v1/responses',
 };
 
+export const serializeRequest = (body) => JSON.stringify({ ...body, stream: true });
 export async function callProvider({
+  inputBudget: measureInput,
   provider,
   key,
   agent,
@@ -179,13 +181,16 @@ export async function callProvider({
   };
   // The provider may already have processed a request with an unknown transport outcome.
   for (let attempt = 0; attempt < 2; attempt++) {
-    const serialized = JSON.stringify({ ...body, stream: true });
+    const serialized = serializeRequest(body);
     const size = Buffer.byteLength(serialized);
-    if (size > limits.inputBytes)
+    const inputBudget = measureInput?.(size, limits.inputBytes);
+    if (size > limits.inputBytes) {
+      if (inputBudget) usageTracker?.blocked?.({ agent, mode, turn, inputBudget });
       throw Object.assign(new Halt('input_limit', '공급자 요청 크기 상한에 도달했습니다.'), {
         limit: limits.inputBytes,
         size,
       });
+    }
     await beforeCall(mode, serialized);
     const idle = new AbortController();
     let timer;
@@ -247,6 +252,7 @@ export async function callProvider({
     } finally {
       clearTimeout(timer);
       const row = {
+        ...(inputBudget && { inputBudget }),
         agent,
         mode,
         requestedModel: body.model,
