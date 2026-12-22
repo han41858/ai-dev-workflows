@@ -1,3 +1,4 @@
+import { record } from './summary.ts';
 import { credentials } from './auth.ts';
 import { Blocked, diagnostic, failure } from './diagnostics.ts';
 import { strict as assert } from 'node:assert';
@@ -46,12 +47,14 @@ async function run() {
     errors = 0;
   const holds: Record<string, number> = {};
   function hold(index: number, code: string) {
+    record(stage, index, { code }, true);
     blocked++;
     holds[code] = (holds[code] ?? 0) + 1;
     console.log({ index, stage, code });
   }
   function report(index: number, error: unknown) {
     if (error instanceof Blocked) return hold(index, diagnostic(error));
+    record(stage, index, failure(error));
     errors++;
     console.error({ index, stage, ...failure(error) });
   }
@@ -79,6 +82,7 @@ async function run() {
         mode === 'merge',
       );
       if (!pr) {
+        record(stage, i + 1, { code: 'absent' });
         absent++;
         continue;
       }
@@ -93,6 +97,7 @@ async function run() {
   let failures = 0;
   for (const item of pending) {
     const index = repos.indexOf(item.repo) + 1;
+    stage = 'checks';
     if (failures >= 2) {
       hold(index, 'stopped');
       continue;
@@ -106,6 +111,7 @@ async function run() {
         merged++;
       else {
         waiting++;
+        record(stage, index, { code: 'waiting' });
         console.log({ index, stage, code: 'waiting' });
       }
     } catch (error) {
@@ -117,6 +123,12 @@ async function run() {
   if (errors || blocked) process.exitCode = 1;
 }
 run().catch((error) => {
-  console.error({ stage, ...failure(error) });
+  const info = failure(error);
+  record(stage, undefined, info);
+  if (info.code === 'source-ci-pending') {
+    console.log({ stage, ...info });
+    return;
+  }
+  console.error({ stage, ...info });
   process.exitCode = 1;
 });
