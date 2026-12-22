@@ -981,7 +981,8 @@ for (const ghcr of [false, true])
             "  schedule:\n    - cron: '23 3 * * 1'\n  workflow_dispatch:",
           ),
       );
-      const { changes } = await plan(root, files, src);
+      const { changes, rollout } = await plan(root, files, src);
+      assert.deepEqual(rollout, { pin: old, target: version, schedule: true, events: false });
       assert.equal(changes.size, 3);
       for (const [path, value] of changes)
         assert.equal(value, current.get(path).replaceAll(old, version));

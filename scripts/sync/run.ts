@@ -15,6 +15,8 @@ import {
 } from './github.ts';
 import { publish, merge } from './publish.ts';
 
+import { applied, observe, proposal, rollout, writeRollout } from './rollout.ts';
+
 let stage = 'setup';
 async function run() {
   const env = process.env;
@@ -37,6 +39,7 @@ async function run() {
   stage = 'targets';
   const { actor, repos, pat } = await identify(product);
   assert(repos.length > 0, 'no-targets');
+  const rows = new Map<number, ReturnType<typeof rollout>>();
   const pending: NonNullable<Awaited<ReturnType<typeof publish>>>[] = [];
   let current = 0,
     changed = 0,
@@ -62,12 +65,31 @@ async function run() {
     stage = 'snapshot';
     try {
       const metadata = await get(prefix(repo).slice(0, -1));
+      rows.set(i + 1, rollout(i + 1, metadata.name === repo ? metadata : undefined));
       const branch = metadata.default_branch;
       const base = await head(get, repo, branch);
-      const { changes, ci, adopted, config, guidanceOnly } = await snapshot(get, repo, base, src);
-      if (!adopted || (metadata.fork && !config)) continue;
+      const {
+        changes,
+        ci,
+        adopted,
+        config,
+        guidanceOnly,
+        rollout: version,
+      } = await snapshot(get, repo, base, src);
+      if (!adopted || (metadata.fork && !config)) {
+        rows.delete(i + 1);
+        continue;
+      }
       if (config)
         assert(config.repository === 'han41858/' + repo && config.base === branch, 'configuration');
+      const row = rollout(
+        i + 1,
+        metadata.name === repo ? metadata : undefined,
+        version,
+        changes.size > 0,
+      );
+      rows.set(i + 1, row);
+      await observe(get, row, repo, mode === 'preview', { branch, sha: base });
       if (!changes.size) {
         current++;
         continue;
@@ -80,6 +102,7 @@ async function run() {
         { repo, branch, base, changes, ci, actor, pat, guidanceOnly },
         src,
         mode === 'merge',
+        (pr, created) => proposal(row, pr, created),
       );
       if (!pr) {
         record(stage, i + 1, { code: 'absent' });
@@ -91,6 +114,7 @@ async function run() {
         else pending.push(pr);
       }
     } catch (error) {
+      if (!rows.has(i + 1)) rows.set(i + 1, rollout(i + 1));
       report(i + 1, error);
     }
   }
@@ -107,9 +131,10 @@ async function run() {
         await merge(get, item, src, (step) => {
           stage = step;
         })
-      )
+      ) {
         merged++;
-      else {
+        applied(rows.get(index)!);
+      } else {
         waiting++;
         record(stage, index, { code: 'waiting' });
         console.log({ index, stage, code: 'waiting' });
@@ -119,6 +144,7 @@ async function run() {
       if (!(error instanceof Blocked)) failures++;
     }
   }
+  writeRollout([...rows.values()]);
   console.log({ current, changed, merged, waiting, absent, blocked, errors, holds });
   if (errors || blocked) process.exitCode = 1;
 }
