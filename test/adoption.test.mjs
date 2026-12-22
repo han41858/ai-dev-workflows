@@ -66,7 +66,9 @@ test('대조 호출부는 필수 CI 완료에서도 시작하고 CI 표시 이�
       join(dir, name),
       readFileSync('templates/' + name, 'utf8').replaceAll('ENGINE_SHA', previous),
     );
+  const warning = t.mock.method(console, 'warn', () => {});
   assert.throws(() => check(root), { code: 'caller' });
+  assert.equal(warning.mock.callCount(), 1);
   assert.equal(install(root, fixed), 3);
   const doc = parse(readFileSync(p, 'utf8'));
   assert.deepEqual(doc.on.workflow_run, {
@@ -367,7 +369,9 @@ test('이벤트 우선 예약으로 갱신할 때 CI 이름 변경을 반영하�
   );
   writeFileSync(rec, oldRec);
   writeFileSync(compat, oldCompat);
+  const warning = t.mock.method(console, 'warn', () => {});
   assert.throws(() => check(root), { code: 'caller' });
+  assert.equal(warning.mock.callCount(), 1);
   writeFileSync(ci, read(ci).replace('예제 검사', "It's CI"));
   const custom = oldCompat.replace('issues: read', 'issues: write');
   writeFileSync(compat, custom);
