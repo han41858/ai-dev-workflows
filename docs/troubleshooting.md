@@ -11,6 +11,11 @@
 
 [호출부 갱신](updates.md#호출부-갱신) 후 `node scripts/adopt.ts ../project --check`로 확인합니다.
 
+## 후속 작업 대조가 시작되지 않을 때
+
+- `AI 후속 작업 대조`의 Job이 `skipped`라면 실행 대상이 GitHub 기본 브랜치인지, 해당 브랜치에 보호 규칙이나 Ruleset이 적용되어 `github.ref_protected`가 참인지 확인합니다. 이 조건은 이슈 변경·워크플로 완료·수동 실행에도 적용됩니다. `workflow_run`은 [대조 대상 이벤트](operations.md#후속-작업-대조)에 해당하지 않으면 정상적으로 건너뜁니다.
+- 기본 브랜치 갱신 후 실행 자체가 없으면 `.github/ai-development.json`의 `base`와 `ai-reconcile.yml`의 `on.push.branches`가 GitHub 기본 브랜치와 일치하는지 확인합니다. 중앙 동기화는 설정의 저장소 이름이나 `base`가 실제 대상과 다르면 해당 저장소의 변경을 중단합니다. 설정과 [호출부를 갱신](updates.md#호출부-갱신)한 뒤 기본 브랜치에서 수동 대조합니다.
+
 ## 실행 중단 진단
 
 이슈 진행 댓글과 Job Summary에서 실행 ID·시도·HEAD·상태를 확인합니다. `automation_halt`가 있으면 `stage`, `phase`, `status`, `code`를 대조합니다. `input_limit`은 `size`와 `limit`을 바이트로, `output_limit`은 `limit`을 토큰으로 표시합니다. 직접 저장한 대기·중단 상태는 이 로그가 없을 수 있습니다. [실행과 이슈 상태](operations.md#진행과-관측)를 함께 확인하세요.
