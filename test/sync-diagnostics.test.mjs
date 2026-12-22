@@ -53,16 +53,31 @@ test('거부·변경·필수 검사 부재와 정상 대기는 다음 조치만 
       { status: 403 },
     ),
   );
-  for (const [info, match] of [
+  for (const [info, match, blocked = false] of [
     [failure(denied), /오류.*github-403.*pat-denied.*권한/],
-    [failure(new Blocked('pat-pr-changed')), /보류.*PR/],
-    [failure(new Blocked('no-ci')), /보류.*필수/],
+    [failure(new Blocked('pat-pr-changed')), /보류.*PR/, true],
+    [failure(new Blocked('no-ci')), /보류.*필수/, true],
     [{ code: 'waiting' }, /대기.*완료/],
     [failure(new Error('secret-value')), /오류.*unexpected/],
   ]) {
-    const text = diagnosis('checks', 4, info);
+    const text = diagnosis('checks', 4, info, blocked);
     assert.match(text, /checks.*4/);
     assert.match(text, match);
     assert.doesNotMatch(text, /secret|personal access/);
   }
+});
+
+test('원본 CI 진행 중에만 비식별 건너뜀 알림을 한 번 남긴다', async (t) => {
+  const { record } = await import('../scripts/sync/summary.ts');
+  const path = process.env.GITHUB_STEP_SUMMARY;
+  delete process.env.GITHUB_STEP_SUMMARY;
+  t.after(() => {
+    if (path !== undefined) process.env.GITHUB_STEP_SUMMARY = path;
+  });
+  const log = t.mock.method(console, 'log', () => {});
+  record('sources', undefined, { code: 'source-ci' });
+  record('checks', 1, { code: 'waiting' });
+  record('sources', undefined, { code: 'source-ci-pending' });
+  assert.equal(log.mock.callCount(), 1);
+  assert.match(log.mock.calls[0].arguments[0], /^::notice::.*원본 CI.*건너.*자동 재시도/);
 });

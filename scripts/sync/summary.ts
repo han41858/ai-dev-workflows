@@ -38,7 +38,7 @@ export function diagnosis(stage: string, index: number | undefined, info: Info, 
   const { code, reason, operation } = info;
   const status = ['waiting', 'absent', 'source-ci-pending'].includes(code)
     ? '🟡 대기'
-    : blocked || ['no-ci', 'pat-pr-changed'].includes(code)
+    : blocked
       ? '🟠 보류'
       : '🔴 오류';
   return (
@@ -55,6 +55,10 @@ export function diagnosis(stage: string, index: number | undefined, info: Info, 
 }
 let started = false;
 export function record(stage: string, index: number | undefined, info: Info, blocked = false) {
+  if (info.code === 'source-ci-pending')
+    console.log(
+      '::notice::원본 CI가 진행 중이어서 이번 동기화를 건너뜁니다. 자동 재시도는 없습니다. CI 성공 후 필요하면 수동으로 다시 실행하세요.',
+    );
   const path = process.env.GITHUB_STEP_SUMMARY;
   if (!path) return;
   const title =
