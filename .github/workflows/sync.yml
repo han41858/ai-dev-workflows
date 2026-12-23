@@ -1,10 +1,6 @@
 name: 공통 엔진과 지침 동기화
 run-name: 공통 변경 대조 · ${{ github.event_name }}
 on:
-  schedule:
-    # 06:00 KST publish and check once, 06:30 KST check existing PRs only
-    - cron: '0 21 * * *'
-    - cron: '30 21 * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -25,39 +21,26 @@ jobs:
     if: >-
       github.repository == 'han41858/ai-dev-workflows' &&
       github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+      github.event_name == 'workflow_dispatch'
     env:
-      MODE: ${{ github.event.schedule == '30 21 * * *' && 'merge' || github.event_name == 'schedule' && 'auto' || inputs.mode || 'preview' }}
+      MODE: ${{ inputs.mode || 'preview' }}
       SYNC_AUTH: ${{ vars.SYNC_AUTH || 'pat' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     environment: common-sync
     steps:
-      - name: 공통 동기화 실행 여부 확인
-        id: gate
-        env:
-          SYNC_ENABLED: ${{ vars.SYNC_ENABLED }}
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "${SYNC_ENABLED,,}" == true ]]; then
-            echo 'enabled=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'SYNC_ENABLED가 true가 아니어서 예약 동기화를 생략했습니다.' >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - if: steps.gate.outputs.enabled == 'true'
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
-      - if: steps.gate.outputs.enabled == 'true'
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: '24'
           package-manager-cache: false
-      - if: steps.gate.outputs.enabled == 'true'
-        run: npm ci --ignore-scripts
+      - run: npm ci --ignore-scripts
       - name: 전파 전용 설치 토큰
         id: app
-        if: steps.gate.outputs.enabled == 'true' && env.SYNC_AUTH == 'app'
+        if: env.SYNC_AUTH == 'app'
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
         with:
           owner: han41858
@@ -68,7 +51,6 @@ jobs:
           permission-pull-requests: ${{ env.MODE == 'preview' && 'read' || 'write' }}
           permission-workflows: ${{ env.MODE != 'preview' && 'write' || '' }}
       - name: 기본 브랜치 대조 및 갱신
-        if: steps.gate.outputs.enabled == 'true'
         env:
           SOURCE_TOKEN: ${{ github.token }}
           AI_GITHUB_TOKEN: ${{ env.SYNC_AUTH == 'pat' && secrets.AI_GITHUB_TOKEN || '' }}

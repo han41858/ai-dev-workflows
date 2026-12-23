@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSync } from 'node:fs';
@@ -263,10 +262,13 @@ test('검사 실패·생략, 진행 중 개발, 리뷰 차단, 다른 SHA는 머
     assert.equal(f.writes.length, 0);
   }
 });
-test('중앙 동기화는 06시 전파 후 06시 30분에는 머지만 확인한다', () => {
+test('중앙 동기화는 보호된 실행 설정을 유지하고 workflow_dispatch만 받는다', () => {
   const w = parse(readFileSync('.github/workflows/sync.yml', 'utf8'));
-  assert.deepEqual(Object.keys(w.on).sort(), ['schedule', 'workflow_dispatch']);
-  assert.deepEqual(w.on.schedule, [{ cron: '0 21 * * *' }, { cron: '30 21 * * *' }]);
+  assert.deepEqual(Object.keys(w.on), ['workflow_dispatch']);
+  assert.match(w.jobs.sync.if, /github.event_name == 'workflow_dispatch'/);
+  assert.match(w.jobs.sync.if, /github.repository == 'han41858\/ai-dev-workflows'/);
+  assert.doesNotMatch(JSON.stringify(w), /SYNC_ENABLED|github.event.schedule|steps.gate/);
+  assert.equal(w.jobs.sync.steps.find((step) => step.id === 'app').if, "env.SYNC_AUTH == 'app'");
   assert.deepEqual(w.on.workflow_dispatch.inputs.mode.options, ['preview', 'pr', 'auto', 'merge']);
   assert.equal(w.on.workflow_dispatch.inputs.mode.default, 'preview');
   assert.equal(w.on.workflow_dispatch.inputs.mode.type, 'choice');
@@ -422,49 +424,6 @@ test('PAT의 같은 사용자 PR은 표시와 커밋 이력 및 전체 트리가
   assert.equal(await merge(merged.get, { ...pending, ...c }, src), true);
 });
 
-test('common-sync 환경을 연 뒤 예약 스위치를 확인하고 수동 실행은 허용한다', (t) => {
-  const job = parse(readFileSync('.github/workflows/sync.yml', 'utf8')).jobs.sync;
-  assert.doesNotMatch(job.if, /SYNC_ENABLED/);
-  assert.match(job.if, /github.repository == 'han41858\/ai-dev-workflows'/);
-  const [gate, ...steps] = job.steps;
-  assert.equal(gate.id, 'gate');
-  assert.equal(gate.env.SYNC_ENABLED, '${{ vars.SYNC_ENABLED }}');
-  const enabled = "steps.gate.outputs.enabled == 'true'";
-  for (const step of steps)
-    assert.equal(step.if, step.id === 'app' ? enabled + " && env.SYNC_AUTH == 'app'" : enabled);
-
-  const dir = mkdtempSync(join(tmpdir(), 'sync-gate-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const output = join(dir, 'output');
-  const summary = join(dir, 'summary');
-  for (const [event, value, expected] of [
-    ['schedule', 'true', true],
-    ['schedule', 'TRUE', true],
-    ['schedule', '', false],
-    ['schedule', 'false', false],
-    ['schedule', 'yes', false],
-    ['workflow_dispatch', '', true],
-    ['workflow_dispatch', 'false', true],
-  ]) {
-    writeFileSync(output, '');
-    writeFileSync(summary, '');
-    execFileSync('bash', ['-ec', gate.run], {
-      env: {
-        GITHUB_EVENT_NAME: event,
-        SYNC_ENABLED: value,
-        GITHUB_OUTPUT: output,
-        GITHUB_STEP_SUMMARY: summary,
-      },
-    });
-    assert.equal(
-      readFileSync(output, 'utf8').trim(),
-      expected ? 'enabled=true' : '',
-      event + '/' + value,
-    );
-    assert.equal(readFileSync(summary, 'utf8').includes('생략'), !expected);
-  }
-});
-
 test('저장소 변수 없이 PAT와 읽기 전용 미리보기를 기본으로 사용한다', async () => {
   const { credentials } = await import('../scripts/sync/auth.ts');
   const auth = credentials({ AI_GITHUB_TOKEN: 'fixture' }, false);
@@ -474,10 +433,7 @@ test('저장소 변수 없이 PAT와 읽기 전용 미리보기를 기본으로 
   assert.equal(result.pat, true);
   await assert.rejects(auth.product('repos/han41858/sample/pulls', 'POST', {}));
   const job = parse(readFileSync('.github/workflows/sync.yml', 'utf8')).jobs.sync;
-  assert.equal(
-    job.env.MODE,
-    "${{ github.event.schedule == '30 21 * * *' && 'merge' || github.event_name == 'schedule' && 'auto' || inputs.mode || 'preview' }}",
-  );
+  assert.equal(job.env.MODE, "${{ inputs.mode || 'preview' }}");
   assert.equal(job.env.SYNC_AUTH, "${{ vars.SYNC_AUTH || 'pat' }}");
   const app = job.steps.find((step) => step.id === 'app');
 
