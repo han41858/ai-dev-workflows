@@ -3,7 +3,7 @@ import { scope } from '../dependencies.ts';
 import { Session } from '../session.ts';
 import { Development, verifiedProgress, type Hooks } from '../development.ts';
 import { charge, Halt, proof, requireThat, positive, type State, type Intent } from '../policy.ts';
-import { current, type Execution } from './live.ts';
+import { current, dispatchKey, type Execution } from './live.ts';
 import { publishReview } from '../review-report.ts';
 import { ModelHold } from '../model/hold.ts';
 
@@ -182,6 +182,18 @@ export async function execute(rt: Execution, stage: Stage, hooks: Hooks = {}) {
     }
     const live = await current(task, c, stage === 'merge');
     const d = live.decision;
+    if (
+      step === 0 &&
+      stage === 'issue' &&
+      rt.checkpoint &&
+      (!c || dispatchKey(c, d) !== rt.checkpoint)
+    )
+      return {
+        ...d,
+        action: 'wait' as const,
+        reason: 'stale_state',
+        recheck: 'observation' as const,
+      };
     if (stage === 'merge') {
       if (
         d.action === 'merge' &&
