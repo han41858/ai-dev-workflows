@@ -4,6 +4,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { parsePolicy, requireThat, hash, Halt, positive } from './policy.ts';
 import { GitHub } from './github/client.ts';
 import { run, runV3 } from './pipeline.ts';
+import { selectEngine } from './v3/route.ts';
 import { reconcile, reconcileSignal, reconcileV3 } from './reconcile.ts';
 
 const env = process.env;
@@ -16,7 +17,7 @@ const summary = (body: string) => {
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, body + '\n');
 };
 async function main() {
-  const stage = req('AI_STAGE');
+  let stage = req('AI_STAGE');
   const repo = new GitHub(req('GITHUB_REPOSITORY'), req('GH_TOKEN'));
   const key = req('AI_STATE_KEY');
   const event = JSON.parse(readFileSync(req('GITHUB_EVENT_PATH'), 'utf8'));
@@ -43,10 +44,12 @@ async function main() {
     '대상 저장소가 다릅니다.',
   );
   await repo.access(config.base);
-  if (stage === 'v3-reconcile') {
-    requireThat(env.AI_V3_ENABLED === 'true', 'mode', 'v3 실행 설정을 확인하세요.');
+  if (stage === 'mixed-reconcile') {
     if (!reconcileSignal(req('GITHUB_EVENT_NAME'), event, config, true)) return;
-    const ids = await reconcileV3(repo, config, key, hash(raw), summary);
+    const ids = await reconcileV3(repo, config, key, hash(raw), summary, Date.now(), {
+      automatic: env.GITHUB_EVENT_NAME !== 'workflow_dispatch',
+      pause: env.GITHUB_EVENT_NAME === 'push' ? pause : undefined,
+    });
     summary('후속 대조 완료 · 실행 요청 ' + ids.length + '건');
     return;
   }
@@ -65,12 +68,6 @@ async function main() {
     summary('후속 처리 대조 완료 · 재확인 요청 ' + tasks.length + '건');
     return;
   }
-  const v3 = stage === 'v3-issue' || stage === 'v3-merge' || stage === 'v3-followup';
-  requireThat(
-    stage === 'develop' || stage === 'complete' || (v3 && env.AI_V3_ENABLED === 'true'),
-    'mode',
-    '지원하지 않는 실행 단계입니다.',
-  );
   const released =
     env.GITHUB_EVENT_NAME === 'issues' &&
     event.action === 'unlabeled' &&
@@ -86,6 +83,28 @@ async function main() {
   );
   const issue = Number(released || labeled ? event.issue?.number : event.inputs?.issue);
   requireThat(positive(issue), 'issue', '이슈 번호가 필요합니다.');
+  if (stage === 'select') {
+    const engine = await selectEngine(
+      repo,
+      issue,
+      key,
+      env.AI_V3_ENABLED,
+      env.AI_V3_NEW_ISSUES,
+      labeled && req('GITHUB_RUN_ATTEMPT') === '1',
+    );
+    if (!engine) {
+      summary('이슈 #' + issue + ' · 승인된 기존 실행이 없습니다.');
+      return;
+    }
+    if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, 'engine=' + engine + '\n');
+    stage = engine === 'v3' ? 'v3-issue' : 'develop';
+  } else
+    requireThat(
+      ['develop', 'complete', 'v3-merge', 'v3-followup'].includes(stage),
+      'mode',
+      '지원하지 않는 실행 단계입니다.',
+    );
+  const v3 = stage.startsWith('v3-');
   const resume = !released && !labeled && String(event.inputs.resume) === 'true';
   if (resume)
     requireThat(
@@ -96,6 +115,11 @@ async function main() {
     );
   const manual =
     (stage === 'develop' || stage === 'v3-issue') && !released && !labeled ? event.inputs : {};
+  requireThat(
+    v3 || !manual.abandon_reservation?.trim(),
+    'manual_input',
+    'v2에는 예약 포기 입력을 사용할 수 없습니다.',
+  );
   const checkpoint = manual.checkpoint?.trim() || undefined;
   requireThat(
     !checkpoint || (!resume && /^[a-f0-9]{64}$/.test(checkpoint)),

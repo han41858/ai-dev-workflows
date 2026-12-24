@@ -68,7 +68,8 @@ function graph(t, n, prior = [], name = 'automatic') {
     messages,
     history,
     lose: () => (f.drop = true),
-    scan: (now) => reconcileV3(repo, config, key, policySHA, (x) => messages.push(x), now),
+    scan: (now) =>
+      reconcileV3(repo, config, key, policySHA, (x) => messages.push(x), now, { automatic: true }),
   };
 }
 function finish(i) {
@@ -255,8 +256,8 @@ test('v3 대조 호출부는 예약 없이 기본 브랜치와 후속 신호만 
   const dev = parse(readFileSync('templates/v3/ai-development.yml', 'utf8'));
   assert.equal(w.on.schedule, undefined);
   assert.equal(w.concurrency.group, 'ai-reconcile');
-  assert.equal(w.jobs.reconcile.steps[0].with.stage, 'v3-reconcile');
-  assert.match(w.jobs.reconcile.if, /AI_V3_ENABLED/);
+  assert.equal(w.jobs.reconcile.steps[0].with.stage, 'mixed-reconcile');
+  assert.doesNotMatch(w.jobs.reconcile.if, /AI_V3_ENABLED/);
   assert.equal(dev.on.workflow_dispatch.inputs.checkpoint.type, 'string');
   const c = { base: 'main', repository: 'o/r', ci: { workflow: 'ci.yml' } };
   const event = {

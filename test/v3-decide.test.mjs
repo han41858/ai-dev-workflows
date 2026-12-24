@@ -401,3 +401,36 @@ test('완료 이슈는 정책 변경 뒤에도 실제 머지와 기록이 일치
   o.candidate.pr.merge_commit_sha = base;
   action(x, 'hold');
 });
+
+test('전환 비교는 같은 대상의 세 개선만 구별하고 다른 승인·근거는 차단한다', async () => {
+  const { shadow } = await import('../src/v3/shadow.ts');
+  function compare(x, action, reason, previous) {
+    const { snapshot, compare } = shadow(x);
+    const target = decide(x).target;
+    assert.equal(
+      compare({ snapshot, action, reason, previous, target: { ...target, approval: 99 } }).blocked,
+      true,
+    );
+    return compare({ snapshot, action, reason, previous, target });
+  }
+  const x = fixture(true);
+  x.checkpoint.execution.status = 'ci_failed';
+  assert.equal(compare(x, 'wait', 'ci_failed').kind, 'ci_rerun');
+  x.observation.candidate.jobs[0].run_attempt = 1;
+  assert.equal(compare(x, 'wait', 'ci_failed').blocked, true);
+  x.config = { ...config, dependencies: { githubCompletion: true } };
+  Object.assign(x.observation.issue, { state: 'closed', state_reason: 'completed' });
+  x.observation.candidate.pr.merged = true;
+  x.observation.candidate.pr.head.sha = merged;
+  x.completion = 'handover';
+  assert.equal(compare(x, 'human', 'pr_changed').kind, 'handover');
+  delete x.completion;
+  assert.equal(compare(x, 'human', 'pr_changed').blocked, true);
+  const y = fixture();
+  y.issues = y.observation.relations.issues = [1, 2];
+  checkpoint(y, {}, 'waiting_dependency');
+  const order = (issues) => compare(y, 'human', 'sequence_changed', { issues, pulls: [] });
+  assert.equal(order([2, 1]).kind, 'dependency_order');
+  assert.equal(order([1, 3]).blocked, true);
+  assert.equal(order([1, 2]).blocked, true);
+});

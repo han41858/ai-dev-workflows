@@ -19,6 +19,7 @@ export async function completion(
   issue: number,
   use: Use,
   order?: string,
+  requireV3 = false,
 ): Promise<Result> {
   requireThat(
     repo.repo === config.repository &&
@@ -29,6 +30,8 @@ export async function completion(
     '저장소·이슈·설정·순서를 확인하세요.',
   );
   const snapshot = await new CheckpointJournal(repo, issue, key).load();
+  if (requireV3)
+    requireThat(snapshot?.version === 3, 'state_incompatible', 'v3 서명 기록을 확인하세요.');
   let record: CompletionRecord | undefined;
   if (snapshot) {
     const { execution, request, approval, evidence } = snapshot;

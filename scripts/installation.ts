@@ -24,10 +24,23 @@ const callers = ['ai-development.yml', 'ai-reconcile.yml', 'ai-compatibility.yml
 const engine = /han41858\/ai-dev-workflows@([0-9a-f]{40,64})\b/g;
 const template = (name: string) =>
   readFileSync(join(import.meta.dirname, '../templates', name), 'utf8');
-function callerTemplates(name: string, image: string, names: string[], base: string) {
+type Mode = 'v2' | 'mixed';
+function installedMode(root: string): Mode {
+  const paths = callers.slice(0, 2).map((name) => pathFor(root, 'workflows', name));
+  const mixed = paths.map(
+    (path) =>
+      existsSync(path) &&
+      /^          stage: (select|mixed-reconcile)$/m.test(readFileSync(path, 'utf8')),
+  );
+  requireThat(mixed[0] === mixed[1], 'caller', '개발과 대조 호출부의 설치 방식이 다릅니다.');
+  return mixed[0] ? 'mixed' : 'v2';
+}
+function callerTemplates(name: string, image: string, names: string[], base: string, mode: Mode) {
   // workflow_run matches the CI workflow by its display name, so the caller must carry it.
   // A replacer function keeps `$&` and similar patterns in the name literal.
-  const source = template(name).replace(/BASE_BRANCH|CI_WORKFLOW_NAME/g, (field) =>
+  const source = template(
+    mode === 'mixed' && callers.slice(0, 2).includes(name) ? 'v3/' + name : name,
+  ).replace(/BASE_BRANCH|CI_WORKFLOW_NAME/g, (field) =>
     field === 'BASE_BRANCH'
       ? base
       : names.map((name) => "'" + name.replaceAll("'", "''") + "'").join(', '),
@@ -35,7 +48,10 @@ function callerTemplates(name: string, image: string, names: string[], base: str
   if (name !== 'ai-development.yml' || !image.startsWith('ghcr.io/')) return [source];
   const authenticated = source
     .replaceAll('      deployments: read\n', '      deployments: read\n      packages: read\n')
-    .replace(/^(          stage: (?:develop|complete))$/gm, "$1\n          private-ghcr: 'true'");
+    .replace(
+      /^(          stage: (?:develop|complete|select|v3-followup))$/gm,
+      "$1\n          private-ghcr: 'true'",
+    );
   return [source, authenticated];
 }
 const pathFor = (root: string, ...parts: string[]) => {
@@ -189,16 +205,20 @@ export function checkForUpdate(root: string) {
 }
 function inspect(root: string, migrations?: Map<string, string>) {
   const { config: c, names } = configuration(root);
+  const mode = installedMode(root);
   const refs = new Set<string>();
   for (const name of callers) {
     const content = readWorkflow(root, name);
-    const templates = callerTemplates(name, c.image, names, c.base);
+    const templates = callerTemplates(name, c.image, names, c.base, mode);
     const normalized = content.replace(engine, (_m, ref) => {
       requireThat(isSha(ref), 'pin', '전체 커밋 SHA를 지정하세요.');
       refs.add(ref);
       return 'han41858/ai-dev-workflows@ENGINE_SHA';
     });
-    const target = migrations ? migrateCaller(name, normalized, templates) : normalized;
+    const target =
+      migrations && (mode === 'v2' || name === 'ai-compatibility.yml')
+        ? migrateCaller(name, normalized, templates)
+        : normalized;
     requireThat(
       templates.includes(target) &&
         content !== normalized &&
@@ -210,20 +230,24 @@ function inspect(root: string, migrations?: Map<string, string>) {
       migrations?.set('.github/workflows/' + name, withPin(target, [...refs][0]));
   }
   requireThat(refs.size === 1, 'version', '모든 호출부를 같은 SHA로 갱신하세요.');
-  return { config: c, pin: [...refs][0] };
+  return { mode, config: c, pin: [...refs][0] };
 }
-export function install(root: string, pin: string, updates = false) {
+export function install(root: string, pin: string, updates = false, requested?: Mode) {
   requireThat(isSha(pin), 'pin', '전체 SHA가 필요합니다.');
   const { config: c, names } = configuration(root);
+  const mode = installedMode(root);
+  const nextMode = requested ?? mode;
   const changes = new Map<string, string>();
   for (const name of [...callers, ...(updates ? ['dependabot.yml'] : [])]) {
     const path = name === 'dependabot.yml' ? pathFor(root, name) : pathFor(root, 'workflows', name);
     const original = existsSync(path) ? readFileSync(path, 'utf8') : undefined;
-    const templates = callerTemplates(name, c.image, names, c.base);
+    const templates = callerTemplates(name, c.image, names, c.base, mode);
     const unpinned = original?.replace(engine, 'han41858/ai-dev-workflows@ENGINE_SHA');
-    const normalized = unpinned && migrateCaller(name, unpinned, templates);
+    const normalized =
+      unpinned && mode === 'v2' ? migrateCaller(name, unpinned, templates) : unpinned;
     const source = templates.find((text) => text === normalized) ?? templates[0];
-    const next = withPin(source, pin);
+    const variant = templates.indexOf(source);
+    const next = withPin(callerTemplates(name, c.image, names, c.base, nextMode)[variant], pin);
     if (original === next) continue;
     // Only the generated single CI name may differ after the required CI workflow is renamed.
     // A list the project extended is its own change and is kept as a conflict.

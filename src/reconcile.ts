@@ -1,3 +1,4 @@
+import { owner } from './v3/route.ts';
 import { CheckpointJournal } from './github/checkpoint.ts';
 import { current, dispatchKey } from './v3/live.ts';
 import { completion } from './v3/completion.ts';
@@ -100,6 +101,7 @@ export async function reconcile(
   summary?: (line: string) => void,
   automatic = false,
   pauseOnPush?: (ms: number) => Promise<void>,
+  legacy?: ReadonlySet<number>,
 ) {
   const workflow = '/actions/workflows/ai-development.yml';
   const since = new Date(now - 24 * 60 * 60 * 1000).toISOString();
@@ -137,7 +139,7 @@ export async function reconcile(
   }
   const work: { id: number; reason: string; order: string; checkpoint?: string }[] = [];
   let errors = 0;
-  if (c.sequential && policy) {
+  if (c.sequential && policy && !legacy) {
     for (const parent of await repo.list('/issues?state=open&labels=ai%3Asequential')) {
       if (parent.pull_request || !positive(parent.number)) continue;
       try {
@@ -149,6 +151,7 @@ export async function reconcile(
     }
   }
   for (const issue of candidates.values()) {
+    if (legacy && !legacy.has(issue.number)) continue;
     if (issue.pull_request || has(issue, 'ai:stop') || has(issue, 'ai:sequential')) continue;
     try {
       const id = issue.number;
@@ -460,7 +463,9 @@ export async function reconcileV3(
   policy: string,
   summary: (line: string) => void,
   now = Date.now(),
+  mixed?: { automatic: boolean; pause?: (ms: number) => Promise<void> },
 ) {
+  const legacy = new Set<number>();
   const workflow = '/actions/workflows/ai-development.yml';
   const since = encodeURIComponent(new Date(now - 86400000).toISOString());
   const runs = await repo.list(
@@ -504,6 +509,10 @@ export async function reconcileV3(
         )
       ) {
         note('이미 실행 중');
+        continue;
+      }
+      if (mixed && (await owner(repo, id, key)) === 'v2') {
+        legacy.add(id);
         continue;
       }
       const state = await new CheckpointJournal(repo, id, key).load();
@@ -568,12 +577,34 @@ export async function reconcileV3(
     for (const parent of await repo.list('/issues?state=open&labels=ai%3Asequential')) {
       if (!positive(parent.number) || parent.pull_request) continue;
       try {
-        await summarize(repo, c, key, policy, parent.number, true);
+        let useV3 = !mixed;
+        if (mixed)
+          for (const child of await repo.list('/issues/' + parent.number + '/sub_issues')) {
+            if ((await owner(repo, child.number, key)) === 'v3') {
+              useV3 = true;
+              break;
+            }
+          }
+        await summarize(repo, c, key, policy, parent.number, useV3);
       } catch (error) {
         errors++;
         summary('- 상위 #' + parent.number + ' · ' + failureCode(error));
       }
     }
+  if (mixed && legacy.size) {
+    const tasks = await reconcile(
+      repo,
+      c,
+      key,
+      now,
+      policy,
+      summary,
+      mixed.automatic,
+      mixed.pause,
+      legacy,
+    );
+    sent.push(...tasks.map((t) => t.id));
+  }
   requireThat(!errors, 'dispatch_incomplete', '일부 후속 요청 또는 상위 진행표를 확인하세요.');
   return sent;
 }
