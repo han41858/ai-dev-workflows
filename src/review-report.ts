@@ -32,7 +32,7 @@ const credentialPatterns = [
   /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/i,
 ];
 
-function publicModelText(value: string) {
+export function publicModelText(value: string) {
   const normalized = value.normalize('NFC').replace(/\p{Cf}/gu, '');
   const inspect = normalized.normalize('NFKC');
   if (credentialPatterns.some((pattern) => pattern.test(inspect))) return undefined;
