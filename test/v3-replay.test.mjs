@@ -200,18 +200,21 @@ for (const moved of [false, true]) {
     const models = local.modelCalls;
     const { scan, posted } = handoff(f);
     const writes = observe(rt.repo);
-    if (moved) {
-      local.advance();
-      const retry = { ...rt, runId: 125, triggerLabel: undefined, resume: true };
-      await assert.rejects(run({ ...retry, ciAttempt: '34/1', note: 'failed' }, 'develop', hooks), {
-        code: 'ci_candidate',
-      });
-      assert.equal(local.pr.base.sha, await rt.repo.head(rt.config.base));
-      assert.notEqual(candidate.base, local.pr.base.sha);
-    } else {
+    const checkpoint = local.comment.body;
+    if (moved) local.advance();
+    else {
       Object.assign(ci, { run_attempt: 2, conclusion: 'success' });
       assert.equal(await rt.repo.ci(rt.config, candidate.head, 8), 'pass');
     }
+    const retry = { ...rt, runId: 125, triggerLabel: undefined, resume: true };
+    await assert.rejects(run({ ...retry, ciAttempt: '34/1', note: 'failed' }, 'develop', hooks), {
+      code: moved ? 'ci_candidate' : 'ci_attempt',
+    });
+    if (moved) {
+      assert.equal(local.pr.base.sha, await rt.repo.head(rt.config.base));
+      assert.notEqual(candidate.base, local.pr.base.sha);
+    }
+    assert.equal(local.comment.body, checkpoint);
     await scan();
     await scan();
     const saved = decode(local.comment.body, rt.config.repository, rt.issue, rt.key);
@@ -227,7 +230,7 @@ for (const moved of [false, true]) {
       assert.match(inputs.checkpoint, /^[a-f0-9]{64}$/);
     }
     t.diagnostic(JSON.stringify({ models: local.modelCalls - models, writes }));
-    compare(t, posted.length, 0, 1);
+    compare(t, posted.length, 0, moved ? 0 : 1);
   });
 }
 
