@@ -60,3 +60,47 @@ test('미확정 머지 예약은 댓글에 전체 ID가 보이고 포기하면 �
   assert.ok(!f.local.comment.body.split('<!--')[0].includes(id));
   assert.equal(f.local.mergeCount, 0);
 });
+
+for (const exhausted of [false, true])
+  test(
+    '리뷰 예약 포기 뒤 같은 후보를 명시적으로 재검토 · ' +
+      (exhausted ? '기본 시도 소진' : '잔여 시도'),
+    async (t) => {
+      const f = fixture(t);
+      if (exhausted) f.rt.config.limits.attempts = 1;
+      const request = f.hooks.request;
+      f.hooks.request = async (...args) => {
+        if (f.local.modelCalls === 1) throw Error('offline');
+        return request(...args);
+      };
+      await f.run();
+      f.hooks.request = request;
+      const held = await f.read();
+      assert.equal(held.execution.reservation.kind, 'review');
+      const manual = { resume: true, actor: 'maintainer', runId: 125 };
+      await f.run('issue', { ...manual, runId: 124, abandon: held.execution.reservation.id });
+      assert.equal((await f.read()).usage.requests, 2);
+      assert.equal((await f.run('issue', { runId: 125 })).reason, 'resume_required');
+      assert.equal(
+        (await f.run('issue', { ...manual, actor: 'reader' })).reason,
+        'manual_authority',
+      );
+      assert.equal(
+        (await f.run('issue', { ...manual, reviewHead: 'f'.repeat(40) })).reason,
+        'review_candidate',
+      );
+      if (exhausted) {
+        assert.equal((await f.run('issue', manual)).reason, 'resume_required');
+        assert.ok(f.local.comment.body.includes('review_head'));
+        manual.reviewHead = held.evidence.head;
+      }
+      assert.equal((await f.run('issue', manual)).action, 'queue_merge');
+      const saved = await f.read();
+      assert.equal(saved.evidence.head, held.evidence.head);
+      assert.equal(saved.evidence.reviewed, held.evidence.validated);
+      assert.equal(saved.usage.requests, 3);
+      assert.equal(saved.usage.manual_review ?? 0, Number(exhausted));
+      assert.equal((await f.run('issue', { runId: 126 })).action, 'queue_merge');
+      assert.equal((await f.read()).usage.requests, 3);
+    },
+  );

@@ -423,7 +423,7 @@ export interface State {
   lastNote?: { runId: number; digest: string };
 }
 export const proof = (base: string, head: string) => base + ':' + head;
-export function canRetryReview(s: State, limits: Policy['limits']) {
+export function canRetryReview(s: State & { abandoned?: string[] }, limits: Policy['limits']) {
   return Boolean(
     s.head &&
     (s.counts.requests ?? 0) < limits.requests &&
@@ -435,6 +435,7 @@ export function canRetryReview(s: State, limits: Policy['limits']) {
     s.status === 'needs_human' &&
     // An unpublished candidate cannot authorize another review of the old HEAD.
     (s.reasonCode === 'review_blocked' ||
+      (s.reasonCode === 'operation_abandoned' && s.phase === 'review' && !!s.abandoned?.length) ||
       (s.reasonCode === 'budget_exhausted' &&
         !['development', 'ci_repair', 'revision', 'validation'].includes(s.phase))),
   );
