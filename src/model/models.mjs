@@ -1,4 +1,4 @@
-import { inputMeter } from './input-budget.mjs';
+import { compactLookups, inputMeter, inputReserve } from './input-budget.mjs';
 import { detailCodes, reasonDetail } from './hold.ts';
 import { callProvider, serializeRequest } from './transport.mjs';
 import { modelUsageFields } from './model-usage.mjs';
@@ -273,12 +273,22 @@ export function createModels({
       requireModelNames([agent]);
       const model = names[agent];
       const turnLimit = mode === 'review' ? (limits.reviewTurns ?? limits.turns) : limits.turns;
+      const reserve = mode === 'development' ? inputReserve(limits) : 0;
+      let compacted = 0;
+      const explored = (history) =>
+        history.some((item) =>
+          isCodex
+            ? item?.type === 'function_call_output'
+            : item?.role === 'user' &&
+              Array.isArray(item.content) &&
+              item.content.some((block) => block?.type === 'tool_result'),
+        );
       for (let turn = 1; turn <= turnLimit; turn++) {
         const started = performance.now();
         const finalTurn = turn === turnLimit;
         // When possible, leave the last call available for one format correction.
-        const finalOutput = finalTurn || (turnLimit > 2 && turn === turnLimit - 1);
-        const turnGuidance = finalOutput
+        let finalOutput = finalTurn || (turnLimit > 2 && turn === turnLimit - 1);
+        let turnGuidance = finalOutput
           ? '지금 최종 구조화 결과를 반환하세요. 근거가 부족하면 needs_human을 반환하고 reasonDetailCode를 선택하세요.'
           : `이번 요청을 포함해 남은 API 요청 횟수는 ${turnLimit - turn + 1}회입니다. 근거가 충분해지면 최종 구조화 결과를 반환하세요.`;
         const build = (hint = '') => {
@@ -357,6 +367,32 @@ export function createModels({
           body = build();
           remaining = limits.inputBytes - Buffer.byteLength(serializeRequest(body));
         }
+        // Development keeps room for the final result and one correction. Review is left as is.
+        if (reserve && remaining < reserve) {
+          const freed = compactLookups(input, isCodex, reserve * 2 - remaining);
+          if (freed.results) {
+            input = freed.input;
+            meter.compact(freed);
+            compacted += freed.results;
+            body = build();
+            remaining = limits.inputBytes - Buffer.byteLength(serializeRequest(body));
+          }
+          // Stop exploring once lookups can no longer be traded for room.
+          if (remaining < reserve && !finalOutput && explored(input)) {
+            finalOutput = true;
+            turnGuidance =
+              '입력 여유가 최종 제출과 형식 교정에 필요한 공간보다 적습니다. 추가 조회 없이 지금 최종 구조화 결과를 반환하세요. 근거가 부족하면 needs_human을 반환하고 reasonDetailCode를 선택하세요.';
+            body = build();
+            remaining = limits.inputBytes - Buffer.byteLength(serializeRequest(body));
+            // The notice must never block a request that fit before it. The short form with
+            // tool_choice none is smaller than the ordinary turn guidance it replaces.
+            if (remaining < 0) {
+              turnGuidance = '지금 최종 구조화 결과를 반환하세요.';
+              body = build();
+              remaining = limits.inputBytes - Buffer.byteLength(serializeRequest(body));
+            }
+          }
+        }
         const hint = ' (안내 추가 전 입력 여유 ' + remaining + 'B)';
         if (remaining >= Buffer.byteLength(hint)) {
           const original = body;
@@ -382,6 +418,10 @@ export function createModels({
               elapsedMs: Math.round(performance.now() - started),
             }),
           );
+          if (error instanceof Halt && error.code === 'input_limit' && reserve)
+            error.message += compacted
+              ? ` 이전 조회 결과 ${compacted}건을 줄였지만 지침과 이슈, 최신 조회 결과, 모델 응답만으로 상한을 넘습니다.`
+              : ' 줄일 수 있는 이전 조회 결과가 없습니다.';
           throw error;
         });
         const usage = modelUsageFields(data.usage);
