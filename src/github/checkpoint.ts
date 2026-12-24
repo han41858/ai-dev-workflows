@@ -1,0 +1,293 @@
+import { limitFacts, limitMessage, type LimitInput } from './checkpoint-limit.ts';
+import { CommentStore, readSigned, signedComment } from './journal.ts';
+import {
+  hash,
+  isSha,
+  positive,
+  proof,
+  requireThat,
+  summaryStatus,
+  type Intent,
+  type Policy,
+  type State,
+} from '../policy.ts';
+import { publicModelText } from '../review-report.ts';
+import { holdMessage, reasonDetail } from '../model/hold.ts';
+
+type Interruption = Pick<
+  State,
+  'runId' | 'attempt' | 'status' | 'pullNumber' | 'base' | 'head' | 'reasonCode'
+> & { at: string };
+type Snapshot = {
+  request: Pick<State, 'repo' | 'issue' | 'scope' | 'plan' | 'parentOrder'>;
+  approval: Pick<State, 'developer' | 'policy' | 'confirmedStop' | 'confirmedOrder'> & {
+    event: number;
+  };
+  execution: Pick<
+    State,
+    | 'status'
+    | 'phase'
+    | 'reasonCode'
+    | 'reasonDetailCode'
+    | 'runId'
+    | 'attempt'
+    | 'updatedAt'
+    | 'pending'
+    | 'model'
+    | 'queueAt'
+    | 'manualDevelopment'
+  >;
+  evidence: Pick<State, 'base' | 'head' | 'pullNumber' | 'validated' | 'reviewed' | 'mergedSha'> & {
+    preview?: {
+      head: string;
+      identityHash?: string;
+      urlHash?: string;
+      published?: string;
+      confirmed?: number;
+    };
+  };
+  interruptions: Interruption[];
+  limit?: ReturnType<typeof limitFacts>;
+  usage: State['counts'];
+};
+export type Checkpoint = Snapshot & { version: 3 };
+type Legacy = Snapshot & { version: 1 };
+const interrupted = (status: State['status']) =>
+  ['failed', 'ci_failed', 'stopped', 'needs_human'].includes(status);
+function valid(ok: unknown): asserts ok {
+  requireThat(ok, 'checkpoint_invalid', '기록할 실행 상태와 증빙을 확인하세요.');
+}
+function compatible(ok: unknown): asserts ok {
+  requireThat(ok, 'checkpoint_conflict', '기존 승인·완료 기록과 누적 사용량을 확인하세요.');
+}
+function code(value: string, pattern: RegExp) {
+  valid(typeof value === 'string' && pattern.test(value) && publicModelText(value) === value);
+}
+function timestamp(value: string) {
+  valid(typeof value === 'string' && Number.isFinite(Date.parse(value)) && value.endsWith('Z'));
+  return value;
+}
+function pending(intent: Intent): Intent {
+  const { kind, sha } = intent;
+  valid(isSha(sha));
+  if (kind === 'push') {
+    valid(isSha(intent.base) && (intent.previous === null || isSha(intent.previous)));
+    return { kind, sha, base: intent.base, previous: intent.previous };
+  }
+  valid(['pr', 'ready', 'merge', 'close'].includes(kind));
+  return { kind, sha };
+}
+
+// Only project structured fields. Never serialize a caller's State or a provider report wholesale.
+function project(s: State): Snapshot {
+  const {
+    repo,
+    issue,
+    scope,
+    plan,
+    parentOrder,
+    policy,
+    approval,
+    developer,
+    confirmedStop,
+    confirmedOrder,
+    runId,
+    attempt,
+    updatedAt,
+    status,
+    phase,
+    base,
+    head,
+    pullNumber,
+    mergedSha,
+    validated,
+    reviewed,
+    preview,
+    manualDevelopment,
+  } = s;
+  valid(
+    positive(approval) &&
+      positive(runId) &&
+      positive(attempt) &&
+      ['codex', 'claude'].includes(developer),
+  );
+  valid(typeof s.status === 'string' && typeof summaryStatus(s) === 'string');
+  code(phase, /^[a-z_]+$/);
+  valid(isSha(scope) && isSha(policy));
+  for (const sha of [base, head, plan, parentOrder, confirmedOrder, mergedSha, preview?.head])
+    if (sha !== undefined) valid(isSha(sha));
+  for (const id of [pullNumber, confirmedStop, preview?.confirmed])
+    if (id !== undefined) valid(positive(id));
+  if (validated !== undefined) valid(base && head && validated === proof(base, head));
+  if (reviewed !== undefined) valid(validated && reviewed === validated);
+  if (manualDevelopment)
+    valid(
+      typeof manualDevelopment.source === 'string' &&
+        /^\d+\/\d+$/.test(manualDevelopment.source) &&
+        positive(manualDevelopment.runId),
+    );
+  valid(s.counts && typeof s.counts === 'object' && !Array.isArray(s.counts));
+  const usage = Object.fromEntries(
+    Object.entries(s.counts).map(([k, v]) => {
+      code(k, /^[a-z][a-z0-9_-]*$/);
+      valid(Number.isSafeInteger(v) && v >= 0);
+      return [k, v];
+    }),
+  );
+  const reasonCode = s.reasonCode ?? (interrupted(status) ? 'unknown' : undefined);
+  if (reasonCode !== undefined) code(reasonCode, /^[a-z][a-z0-9_-]*$/);
+  const reasonDetailCode =
+    reasonCode === 'developer_blocked' || reasonCode === 'review_blocked'
+      ? reasonDetail(s.reasonDetailCode)
+      : undefined;
+  if (s.model !== undefined) code(s.model, /^[\w.:-]{1,128}$/);
+  return {
+    request: { repo, issue, scope, plan, parentOrder },
+    approval: { event: approval, policy, developer, confirmedStop, confirmedOrder },
+    execution: {
+      runId,
+      attempt,
+      updatedAt: timestamp(updatedAt),
+      status,
+      phase,
+      reasonCode,
+      reasonDetailCode,
+      model: s.model,
+      queueAt: s.queueAt === undefined ? undefined : timestamp(s.queueAt),
+      manualDevelopment: manualDevelopment && {
+        source: manualDevelopment.source,
+        runId: manualDevelopment.runId,
+      },
+      pending: s.pending && pending(s.pending),
+    },
+    evidence: {
+      base,
+      head,
+      pullNumber,
+      mergedSha,
+      validated,
+      reviewed,
+      preview: preview && {
+        head: preview.head,
+        identityHash: preview.identity ? hash(preview.identity) : undefined,
+        urlHash: preview.url ? hash(preview.url) : undefined,
+        published: preview.published === undefined ? undefined : timestamp(preview.published),
+        confirmed: preview.confirmed,
+      },
+    },
+    interruptions: [],
+    usage,
+  };
+}
+
+function next(previous: Checkpoint | undefined, s: State): Checkpoint {
+  const result: Checkpoint = { version: 3, ...project(s) };
+  const { execution: e, request: r, approval: a, evidence: f } = result;
+  if (previous) {
+    const old = previous.execution;
+    compatible(
+      old.status !== 'completed' &&
+        previous.request.scope === r.scope &&
+        previous.request.plan === r.plan &&
+        previous.request.parentOrder === r.parentOrder &&
+        previous.approval.event === a.event &&
+        previous.approval.policy === a.policy &&
+        previous.approval.developer === a.developer,
+    );
+    compatible(e.runId > old.runId || (e.runId === old.runId && e.attempt >= old.attempt));
+    // Resolution needs a verified result. Ordinary progress saves cannot clear a reservation.
+    if (old.pending) compatible(JSON.stringify(e.pending) === JSON.stringify(old.pending));
+    if (old.manualDevelopment)
+      compatible(
+        old.manualDevelopment.source === e.manualDevelopment?.source &&
+          old.manualDevelopment.runId === e.manualDevelopment.runId,
+      );
+    for (const [k, v] of Object.entries(previous.usage)) compatible(result.usage[k] >= v);
+    if (previous.evidence.mergedSha) compatible(previous.evidence.mergedSha === f.mergedSha);
+    result.interruptions = previous.interruptions.slice();
+  }
+  // A failed wake-up is not a fresh interruption. A new active attempt must be
+  // journaled before another stop can become evidence for a subsequent handover.
+  if (interrupted(e.status) && (!previous || !interrupted(previous.execution.status))) {
+    result.interruptions.push({
+      runId: e.runId,
+      attempt: e.attempt,
+      status: e.status,
+      reasonCode: e.reasonCode,
+      at: e.updatedAt,
+      pullNumber: f.pullNumber,
+      base: f.base,
+      head: f.head,
+    });
+  }
+  if (e.status === 'completed')
+    compatible(f.mergedSha && f.head && f.pullNumber && f.reviewed && !e.pending);
+  return result;
+}
+
+function displayState(c: Checkpoint): State {
+  const { request, approval, execution, evidence, usage } = c;
+  const { reasonCode, reasonDetailCode } = execution;
+  const reason =
+    reasonCode === 'developer_blocked' || reasonCode === 'review_blocked'
+      ? holdMessage(reasonCode, reasonDetailCode)
+      : limitMessage(reasonCode, execution.phase, c.limit);
+  const { preview, ...candidate } = evidence;
+  return {
+    version: 1,
+    ...request,
+    ...execution,
+    ...candidate,
+    policy: approval.policy,
+    approval: approval.event,
+    developer: approval.developer,
+    counts: usage,
+    reason,
+  };
+}
+
+// This is an opt-in storage adapter only. A v2 reader rejects the signed v3
+// version, while common.version and the public badge contract stay at 1.
+export class CheckpointJournal extends CommentStore {
+  #prior?: Checkpoint | Legacy;
+  async load() {
+    const c = await this.find();
+    if (!c) {
+      compatible(!this.#prior);
+      return;
+    }
+    const prefix = '<!-- ' + this.api.repo.split('/')[1] + '-ai-state:';
+    requireThat(
+      c.body.split(prefix).length === 2,
+      'duplicate_state',
+      '중복 상태 표식을 확인하세요.',
+    );
+    const signed = readSigned(c.body, this.api.repo, this.issue, this.key);
+    valid(signed);
+    // Never reinterpret a v2 display update as a historical interruption.
+    this.#prior = signed.version === 1 ? { version: 1, ...project(signed) } : signed;
+    this.id = c.id;
+    this.last = c.body;
+    return structuredClone(this.#prior);
+  }
+  async save(state: State, limits?: Policy['limits'], input?: LimitInput) {
+    valid(state.repo === this.api.repo && positive(this.issue) && state.issue === this.issue);
+    requireThat(
+      this.#prior?.version !== 1,
+      'checkpoint_legacy',
+      '기존 기록은 원래 엔진에서 처리하세요.',
+    );
+    const record = next(this.#prior, { ...state, updatedAt: new Date().toISOString() });
+    record.limit = limitFacts(state, limits, input);
+    await this.publish(() => {
+      const body = signedComment(displayState(record), this.key, limits, record);
+      requireThat(
+        body.length <= 65536,
+        'checkpoint_size',
+        '증빙을 보존할 수 있는 댓글 크기를 초과했습니다.',
+      );
+      return body;
+    });
+    this.#prior = record;
+  }
+}
