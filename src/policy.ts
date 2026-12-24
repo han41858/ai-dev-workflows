@@ -512,9 +512,40 @@ export function charge(s: State, key: string, max: number) {
   s.counts[key] = n + 1;
 }
 // One repair needs its own model request and the independent review that must follow it.
-export const repairRequests = 2;
+const reviewRequests = 1;
+export const repairRequests = 1 + reviewRequests;
 export const requestsLeft = (s: State, limits: Policy['limits']) =>
   Math.max(0, limits.requests - used(s, 'requests'));
+// A development result still needs an independent review. The review can use the last call.
+export function modelTurnsLeft(s: State, limits: Policy['limits'], role: string) {
+  return Math.max(0, requestsLeft(s, limits) - (role === 'review' ? 0 : reviewRequests));
+}
+
+// Retry attempts reuse the original request body. If it permits tools, allow room for
+// a subsequent submission too, even when the previous attempt got an HTTP rejection.
+export function requireModelBudget(
+  s: State,
+  limits: Policy['limits'],
+  role: string,
+  tools: boolean,
+) {
+  const remaining = modelTurnsLeft(s, limits, role);
+  if (remaining >= (tools ? 2 : 1)) return;
+  throw exhausted(
+    s,
+    'requests',
+    limits.requests,
+    usage(s, 'requests', limits.requests) +
+      ' 사용(잔여 ' +
+      requestsLeft(s, limits) +
+      '회). ' +
+      (tools ? '도구 사용이 가능한 요청과 이후 ' : '') +
+      (role === 'development' ? '최종 제출 및 ' : '') +
+      '필수 독립 리뷰에 필요한 요청이 부족해 전송하지 않았습니다.' +
+      countsOnly,
+  );
+}
+
 // Check every counter before charging any, so a refused repair leaves all of them unchanged.
 export function chargeRepair(s: State, limits: Policy['limits'], stage?: string) {
   const items: [string, number][] = [

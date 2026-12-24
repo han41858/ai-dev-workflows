@@ -191,7 +191,8 @@ export function createModels({
   keys,
   modelNames,
   limits,
-  beforeCall = async (_role, _input) => {},
+  turnsLeft = (_role) => Infinity,
+  beforeCall = async (_role, _input, _tools) => {},
   afterCall = async (_row) => {},
   request = fetch,
   sleep = wait,
@@ -237,7 +238,7 @@ export function createModels({
       stage: `${mode === 'review' ? '리뷰' : '개발'} 요청 ${turn}회차`,
 
       limits,
-      beforeCall,
+      beforeCall: (role, input) => beforeCall(role, input, !body.tool_choice),
       afterCall,
       request,
       sleep,
@@ -287,10 +288,12 @@ export function createModels({
         const started = performance.now();
         const finalTurn = turn === turnLimit;
         // When possible, leave the last call available for one format correction.
-        let finalOutput = finalTurn || (turnLimit > 2 && turn === turnLimit - 1);
+        const available = turnsLeft(mode);
+        const room = Math.min(available, turnLimit - turn + 1);
+        let finalOutput = room <= 1 || (turnLimit > 2 && turn === turnLimit - 1);
         let turnGuidance = finalOutput
           ? '지금 최종 구조화 결과를 반환하세요. 근거가 부족하면 needs_human을 반환하고 reasonDetailCode를 선택하세요.'
-          : `이번 요청을 포함해 남은 API 요청 횟수는 ${turnLimit - turn + 1}회입니다. 근거가 충분해지면 최종 구조화 결과를 반환하세요.`;
+          : `이번 요청을 포함해 남은 API 요청 횟수는 ${room}회입니다. 근거가 충분해지면 최종 구조화 결과를 반환하세요.`;
         const build = (hint = '') => {
           const guidance = turnGuidance + hint;
           const messages = [...input];
@@ -404,8 +407,13 @@ export function createModels({
         input = isCodex ? body.input.slice(0, -1) : body.messages;
         nextMessage = undefined;
         const data = await call(agent, body, mode, turn, inputBudget).catch((error) => {
-          // An oversized request also discards the submissions. Report what they covered.
-          if (error instanceof Halt && error.code === 'input_limit' && mode === 'development')
+          // A refused request also discards the submissions. Report what they covered.
+          if (
+            error instanceof Halt &&
+            (error.code === 'input_limit' ||
+              (Number.isFinite(available) && error.code === 'budget_exhausted')) &&
+            mode === 'development'
+          )
             Object.assign(error, { progress: progress() });
           log(
             JSON.stringify({
