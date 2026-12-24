@@ -451,14 +451,105 @@ export function canExtendDevelopment(s: State, limits: Policy['limits']) {
     (s.counts.requests ?? 0) < limits.requests
   );
 }
+const budgetLabels: Record<string, string> = {
+  requests: '모델 요청',
+  development_runs: '기본 개발 실행',
+  repairs: '전체 보완',
+  base_refresh: '기준 갱신',
+  manual_ci: 'CI 보완 추가 승인',
+  manual_review: '독립 리뷰 재요청',
+  manual_development: '추가 개발 승인',
+  anchor: '편집 위치 보완',
+};
+// Stage names come from the project's configuration. Keep them out of markup.
+const stageName = (key: string) =>
+  key
+    .slice('check_'.length)
+    .replace(/[^\p{L}\p{N} ._-]/gu, '')
+    .slice(0, 40);
+export const budgetLabel = (key: string) =>
+  budgetLabels[key] ??
+  (key.startsWith('check_')
+    ? '단계별 보완(' + stageName(key) + ')'
+    : key.startsWith('write_')
+      ? '쓰기 재시도'
+      : '누적 횟수');
+// The run log gets a fixed category instead of a project-defined stage name.
+const budgetKind = (key: string) =>
+  key in budgetLabels && key !== 'anchor'
+    ? key
+    : key.startsWith('check_') || key === 'anchor'
+      ? 'stage_repairs'
+      : key.startsWith('write_')
+        ? 'writes'
+        : 'other';
+const used = (s: State, key: string) => s.counts[key] ?? 0;
+const within = (n: number, max: number) => Number.isSafeInteger(n) && n >= 0 && n < max;
+const usage = (s: State, key: string, max: number) =>
+  budgetLabel(key) + ' ' + used(s, key) + '/' + max + '회';
+const countsOnly = ' 횟수 한도이며 토큰·비용 한도가 아닙니다.';
+function exhausted(s: State, key: string, max: number, message: string) {
+  const n = used(s, key);
+  return Object.assign(new Halt('budget_exhausted', message), {
+    budget: budgetKind(key),
+    limit: max,
+    size: Number.isSafeInteger(n) && n >= 0 ? n : undefined,
+  });
+}
 export function charge(s: State, key: string, max: number) {
-  const n = s.counts[key] ?? 0;
-  requireThat(
-    Number.isSafeInteger(n) && n >= 0 && n < max,
-    'budget_exhausted',
-    '누적 한도에 도달했습니다.',
-  );
+  const n = used(s, key);
+  if (!within(n, max))
+    throw exhausted(
+      s,
+      key,
+      max,
+      usage(s, key, max) +
+        '를 모두 사용했습니다(잔여 0회)' +
+        (s.phase ? ' · 단계 ' + s.phase : '') +
+        '.' +
+        countsOnly,
+    );
   s.counts[key] = n + 1;
+}
+// One repair needs its own model request and the independent review that must follow it.
+export const repairRequests = 2;
+export const requestsLeft = (s: State, limits: Policy['limits']) =>
+  Math.max(0, limits.requests - used(s, 'requests'));
+// Check every counter before charging any, so a refused repair leaves all of them unchanged.
+export function chargeRepair(s: State, limits: Policy['limits'], stage?: string) {
+  const items: [string, number][] = [
+    ...(stage ? [[stage, limits.stageRepairs] as [string, number]] : []),
+    ['repairs', limits.repairs],
+  ];
+  const spent = items.filter(([key, max]) => !within(used(s, key), max));
+  const left = requestsLeft(s, limits);
+  if (spent.length || left < repairRequests) {
+    const [key, max] = spent[0] ?? ['requests', limits.requests];
+    throw exhausted(
+      s,
+      key,
+      max,
+      '보완을 시작하지 않았습니다' +
+        (s.phase ? ' · 단계 ' + s.phase : '') +
+        '. ' +
+        [
+          ...spent.map(([k, m]) => usage(s, k, m) + '를 모두 사용했습니다(잔여 0회).'),
+          ...(left < repairRequests
+            ? [
+                usage(s, 'requests', limits.requests) +
+                  ' 사용으로 ' +
+                  left +
+                  '회가 남아, 보완 요청과 이후 필수 독립 리뷰에 필요한 최소 ' +
+                  repairRequests +
+                  '회에 못 미칩니다.',
+              ]
+            : []),
+        ].join(' ') +
+        countsOnly +
+        ' 이슈를 나누어 새로 승인하거나 현재 후보를 직접 확인하세요. 승인된 이슈의 제목과 본문은 고치지 마세요.',
+    );
+  }
+  for (const [key, max] of items) charge(s, key, max);
 }
 
 export type Ci = 'pass' | 'waiting' | 'failed' | 'cancelled' | 'unknown';

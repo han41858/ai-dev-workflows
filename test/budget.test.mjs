@@ -1,0 +1,221 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { charge, chargeRepair, parsePolicy } from '../src/policy.ts';
+import { display } from '../src/github/journal.ts';
+import { run } from '../src/pipeline.ts';
+import { project, readConfig } from './fixtures.mjs';
+
+const limits = {
+  ...parsePolicy(readConfig('automatic')).limits,
+  requests: 10,
+  repairs: 3,
+  stageRepairs: 2,
+  attempts: 2,
+  refreshes: 2,
+};
+const halted = (action) => {
+  try {
+    action();
+  } catch (error) {
+    return error;
+  }
+  assert.fail('한도 소진으로 중단돼야 합니다.');
+};
+
+test('소진된 한도는 항목, 단계, 사용량과 상한, 잔여량을 알린다', () => {
+  const s = { phase: 'review', counts: { requests: 10 } };
+  const error = halted(() => charge(s, 'requests', limits.requests));
+  assert.equal(error.code, 'budget_exhausted');
+  assert.match(
+    error.message,
+    /^모델 요청 10\/10회를 모두 사용했습니다\(잔여 0회\) · 단계 review\./,
+  );
+  assert.match(error.message, /횟수 한도이며 토큰·비용 한도가 아닙니다/);
+  assert.deepEqual([error.budget, error.limit, error.size], ['requests', 10, 10]);
+  assert.equal(s.counts.requests, 10);
+  assert.match(
+    halted(() => charge({ counts: { development_runs: 2 } }, 'development_runs', 2)).message,
+    /^기본 개발 실행 2\/2회를 모두 사용했습니다\(잔여 0회\)\./,
+  );
+});
+
+test('단계별 한도만 소진하면 그 단계를 알리고 다른 횟수를 차감하지 않는다', () => {
+  const s = { phase: 'validation', counts: { requests: 3, repairs: 2, check_test: 2 } };
+  const error = halted(() => chargeRepair(s, limits, 'check_test'));
+  assert.match(error.message, /^보완을 시작하지 않았습니다 · 단계 validation\./);
+  assert.match(error.message, /단계별 보완\(test\) 2\/2회를 모두 사용했습니다\(잔여 0회\)/);
+  assert.doesNotMatch(error.message, /전체 보완|모델 요청/);
+  assert.deepEqual([error.budget, error.limit, error.size], ['stage_repairs', 2, 2]);
+  assert.deepEqual(s.counts, { requests: 3, repairs: 2, check_test: 2 });
+});
+
+test('전체 보완 한도 소진은 단계별 한도와 구분하고 단계 횟수를 올리지 않는다', () => {
+  const s = { phase: 'validation', counts: { requests: 3, repairs: 3, check_test: 1 } };
+  const error = halted(() => chargeRepair(s, limits, 'check_test'));
+  assert.match(error.message, /전체 보완 3\/3회를 모두 사용했습니다\(잔여 0회\)/);
+  assert.doesNotMatch(error.message, /단계별 보완/);
+  assert.deepEqual([error.budget, error.limit, error.size], ['repairs', 3, 3]);
+  assert.deepEqual(s.counts, { requests: 3, repairs: 3, check_test: 1 });
+  const review = { phase: 'review', counts: { requests: 3, repairs: 3 } };
+  assert.match(
+    halted(() => chargeRepair(review, limits)).message,
+    /^보완을 시작하지 않았습니다 · 단계 review\. 전체 보완 3\/3회/,
+  );
+});
+
+test('보완과 이후 필수 리뷰에 쓸 모델 요청이 모자라면 차감 없이 이유를 알린다', () => {
+  const s = { phase: 'validation', counts: { requests: 9, repairs: 1, check_test: 1 } };
+  const error = halted(() => chargeRepair(s, limits, 'check_test'));
+  assert.match(
+    error.message,
+    /모델 요청 9\/10회 사용으로 1회가 남아, 보완 요청과 이후 필수 독립 리뷰에 필요한 최소 2회에 못 미칩니다/,
+  );
+  assert.match(
+    error.message,
+    /이슈를 나누어 새로 승인하거나 현재 후보를 직접 확인하세요\. 승인된 이슈의 제목과 본문은 고치지 마세요\.$/,
+  );
+  assert.deepEqual([error.budget, error.limit, error.size], ['requests', 10, 9]);
+  assert.deepEqual(s.counts, { requests: 9, repairs: 1, check_test: 1 });
+});
+
+test('마지막 1회는 허용하고 표시된 잔여량과 실제 허용 여부가 일치한다', () => {
+  const s = {
+    repo: 'o/r',
+    issue: 7,
+    runId: 1,
+    attempt: 1,
+    status: 'developing',
+    phase: 'validation',
+    counts: { requests: 8, development_runs: 1, repairs: 2, check_test: 1 },
+  };
+  assert.match(
+    display(s, limits),
+    /요청 8\/10회 · 개발 실행 1\/2회 · 보완 2\/3회 · 단계별 보완 최대 1\/2회 · 기준 갱신 0\/2회 · 토큰 관측 0\/8건/,
+  );
+  chargeRepair(s, limits, 'check_test');
+  assert.deepEqual(s.counts, { requests: 8, development_runs: 1, repairs: 3, check_test: 2 });
+  assert.match(display(s, limits), /보완 3\/3회 · 단계별 보완 최대 2\/2회/);
+  // The state survives re-entry as JSON. Nothing resets and nothing is charged twice.
+  const resumed = JSON.parse(JSON.stringify(s));
+  const error = halted(() => chargeRepair(resumed, limits, 'check_test'));
+  assert.match(error.message, /단계별 보완\(test\) 2\/2회.*전체 보완 3\/3회/);
+  assert.deepEqual(resumed.counts, s.counts);
+  // Without limits the line keeps the plain counts.
+  assert.match(display(s), /요청 8회 · 보완 3회 · 기준 갱신 0회/);
+});
+
+test('설정의 단계 이름은 마크업 없이 표시하고 로그에는 고정 분류만 남긴다', () => {
+  const key = 'check_<b>@x [y](z)`';
+  const error = halted(() => chargeRepair({ counts: { [key]: 2 } }, limits, key));
+  assert.match(error.message, /단계별 보완\(bx yz\) 2\/2회/);
+  assert.equal(error.budget, 'stage_repairs');
+});
+
+test('검사 보완 한도 소진을 상태 댓글, 실행 요약, 로그에 남기고 재개해도 유지한다', async (t) => {
+  const { local, rt, hooks } = project(t, 'automatic');
+  rt.config.limits.stageRepairs = 1;
+  rt.config.limits.attempts = 2;
+  const log = t.mock.method(console, 'error', () => {});
+  const path = join(local.dir, '.git', 'budget-summary');
+  const old = process.env.GITHUB_STEP_SUMMARY;
+  process.env.GITHUB_STEP_SUMMARY = path;
+  t.after(() => {
+    if (old === undefined) delete process.env.GITHUB_STEP_SUMMARY;
+    else process.env.GITHUB_STEP_SUMMARY = old;
+  });
+  // The candidate fails the test stage and the baseline passes it.
+  let checks = 0;
+  hooks.runner = (_dir, _image, step) => ({
+    ok: step.name !== 'test' || ++checks % 2 === 0,
+    diagnosis: 'test exit 1',
+  });
+  let s = await run(rt, 'develop', hooks);
+  assert.equal(s.reasonCode, 'budget_exhausted');
+  assert.equal(s.phase, 'validation');
+  assert.match(s.reason, /단계별 보완\(test\) 1\/1회를 모두 사용했습니다\(잔여 0회\)/);
+  assert.deepEqual([s.counts.check_test, s.counts.repairs, s.counts.requests], [1, 1, 2]);
+  for (const text of [local.comment.body, readFileSync(path, 'utf8')]) {
+    assert.ok(text.includes(s.reason));
+    assert.match(text, /보완 1\/\d+회 · 단계별 보완 최대 1\/1회/);
+  }
+  const logs = log.mock.calls.map((c) => c.arguments.join(' ')).join('\n');
+  assert.match(logs, /"event":"automation_halt".*"budget":"stage_repairs","limit":1,"size":1/);
+  assert.equal(local.prCount, 0);
+
+  // Re-entry charges one more development run and nothing else before the next request.
+  rt.runId++;
+  rt.resume = true;
+  s = await run(rt, 'develop', hooks);
+  assert.equal(s.reasonCode, 'budget_exhausted');
+  assert.deepEqual(
+    [s.counts.development_runs, s.counts.check_test, s.counts.repairs, s.counts.requests],
+    [2, 1, 1, 3],
+  );
+  // The run limit itself is reported the same way, with every count unchanged.
+  rt.runId++;
+  s = await run(rt, 'develop', hooks);
+  assert.match(s.reason, /^기본 개발 실행 2\/2회를 모두 사용했습니다\(잔여 0회\)/);
+  assert.deepEqual(
+    [s.counts.development_runs, s.counts.check_test, s.counts.repairs, s.counts.requests],
+    [2, 1, 1, 3],
+  );
+  assert.equal(local.modelCalls, 3);
+  assert.match(local.comment.body, /개발 실행 2\/2회/);
+});
+
+test('모델 요청이 모자라면 보완 요청을 보내지 않고 누적값을 유지한다', async (t) => {
+  const { local, rt, hooks } = project(t, 'automatic');
+  rt.config.limits.requests = 2;
+  let checks = 0;
+  hooks.runner = (_dir, _image, step) => ({
+    ok: step.name !== 'test' || ++checks % 2 === 0,
+    diagnosis: 'test exit 1',
+  });
+  const s = await run(rt, 'develop', hooks);
+  assert.equal(s.reasonCode, 'budget_exhausted');
+  assert.match(s.reason, /^보완을 시작하지 않았습니다 · 단계 validation\./);
+  assert.match(s.reason, /모델 요청 1\/2회 사용으로 1회가 남아/);
+  assert.equal(local.modelCalls, 1);
+  assert.deepEqual(
+    [s.counts.requests, s.counts.repairs, s.counts.check_test],
+    [1, undefined, undefined],
+  );
+  assert.equal(s.lastRepair, undefined);
+  assert.equal(local.prCount, 0);
+});
+
+test('리뷰 단계에서 모델 요청을 소진하면 게시된 후보와 함께 요청 한도를 알린다', async (t) => {
+  const { local, rt, hooks } = project(t, 'automatic');
+  rt.config.limits.requests = 1;
+  const s = await run(rt, 'develop', hooks);
+  assert.equal(s.reasonCode, 'budget_exhausted');
+  assert.equal(s.phase, 'review');
+  assert.match(s.reason, /^모델 요청 1\/1회를 모두 사용했습니다\(잔여 0회\) · 단계 review\./);
+  assert.equal(local.modelCalls, 1);
+  assert.equal(local.prCount, 1);
+  assert.match(local.comment.body, /요청 1\/1회/);
+});
+
+test('CI 보완은 보완 요청과 이후 리뷰에 쓸 요청이 남아 있을 때만 안내하고 시작한다', async (t) => {
+  const { local, rt, hooks } = project(t, 'automatic');
+  rt.config.limits.requests = 3;
+  await run(rt, 'develop', hooks);
+  local.ci = 'failed';
+  const s = await run(rt, 'complete', hooks);
+  assert.equal(s.status, 'ci_failed');
+  assert.equal(s.counts.requests, 2);
+  assert.doesNotMatch(local.comment.body, /manual_ci_attempt/);
+  const before = local.comment.body;
+  await assert.rejects(
+    run(
+      { ...rt, resume: true, runId: 125, ciAttempt: '42/1', note: '실패 요약' },
+      'develop',
+      hooks,
+    ),
+    { code: 'ci_candidate', message: /남은 모델 요청 1회로는 .* 최소 2회를 채울 수 없습니다/ },
+  );
+  assert.equal(local.comment.body, before);
+  assert.equal(local.modelCalls, 2);
+});

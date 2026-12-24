@@ -2,6 +2,8 @@ import { ModelHold } from './model/hold.ts';
 import { failureKind, GithubUnavailable, reportError, reportHalt } from './diagnostic.ts';
 import {
   canRetryReview,
+  repairRequests,
+  requestsLeft,
   charge,
   decide,
   Halt,
@@ -209,10 +211,15 @@ async function advance(ctx: Session, stage: 'develop' | 'complete', hooks: Hooks
   // A confirmed comment write probes issue permissions before the first paid request.
   let failure;
   if (rt.ciAttempt) {
+    requireThat(s.status === 'ci_failed', 'ci_candidate', 'CI 실패 상태를 확인하세요.');
     requireThat(
-      s.status === 'ci_failed' && (s.counts.requests ?? 0) < c.limits.requests,
+      requestsLeft(s, c.limits) >= repairRequests,
       'ci_candidate',
-      'CI 실패 상태를 확인하세요.',
+      '남은 모델 요청 ' +
+        requestsLeft(s, c.limits) +
+        '회로는 CI 보완과 이후 필수 독립 리뷰에 필요한 최소 ' +
+        repairRequests +
+        '회를 채울 수 없습니다.',
     );
     const failed = await ctx.failedCI();
     const jobs = await ctx.repo.list(
@@ -304,6 +311,7 @@ export async function run(
         issue: ctx.s.issue,
         status: state,
         code,
+        budget: error.budget,
         limit: error.limit,
         size: error.size,
       });

@@ -6,6 +6,7 @@ import {
   requireEditable,
   existingOnly,
   charge,
+  chargeRepair,
   hash,
   Halt,
   isSha,
@@ -233,8 +234,7 @@ export class Development {
           );
         }
         previous = signature;
-        charge(s, error.code, c.limits.stageRepairs);
-        charge(s, 'repairs', c.limits.repairs);
+        chargeRepair(s, c.limits, error.code);
         s.lastRepair = { phase: 'validation', reason: error.code, result: 'pending' };
         failed = { edits, diagnosis: error.message };
         continue;
@@ -311,7 +311,7 @@ export class Development {
       const mark = hash(JSON.stringify(blockers.map((v: Json) => [v.path, v.defect]).sort()));
       requireThat(mark !== s.lastFinding, 'repeated_review', '같은 차단 지적이 반복됐습니다.');
       s.lastFinding = mark;
-      charge(s, 'repairs', c.limits.repairs);
+      chargeRepair(s, c.limits);
       s.lastRepair = { phase: 'review', reason: 'changes_requested', result: 'pending' };
       await ctx.save('developing', 'revision');
       await this.develop('revision', blockers);
