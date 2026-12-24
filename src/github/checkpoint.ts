@@ -1,6 +1,16 @@
+import {
+  confirmed,
+  identify,
+  reconcileWrite,
+  singleWriter,
+  type Context,
+  type Operation,
+  type Reservation,
+} from './operation.ts';
 import { limitFacts, limitMessage, type LimitInput } from './checkpoint-limit.ts';
 import { CommentStore, readSigned, signedComment } from './journal.ts';
 import {
+  charge,
   hash,
   isSha,
   positive,
@@ -36,7 +46,7 @@ type Snapshot = {
     | 'model'
     | 'queueAt'
     | 'manualDevelopment'
-  >;
+  > & { reservation?: Reservation; receipts?: string[] };
   evidence: Pick<State, 'base' | 'head' | 'pullNumber' | 'validated' | 'reviewed' | 'mergedSha'> & {
     preview?: {
       head: string;
@@ -196,6 +206,8 @@ function next(previous: Checkpoint | undefined, s: State): Checkpoint {
     );
     compatible(e.runId > old.runId || (e.runId === old.runId && e.attempt >= old.attempt));
     // Resolution needs a verified result. Ordinary progress saves cannot clear a reservation.
+    compatible(!old.reservation);
+    e.receipts = old.receipts;
     if (old.pending) compatible(JSON.stringify(e.pending) === JSON.stringify(old.pending));
     if (old.manualDevelopment)
       compatible(
@@ -251,6 +263,9 @@ function displayState(c: Checkpoint): State {
 export class CheckpointJournal extends CommentStore {
   #prior?: Checkpoint | Legacy;
   async load() {
+    return singleWriter(this.api.repo, this.issue, () => this.#read());
+  }
+  async #read() {
     const c = await this.find();
     if (!c) {
       compatible(!this.#prior);
@@ -271,14 +286,95 @@ export class CheckpointJournal extends CommentStore {
     return structuredClone(this.#prior);
   }
   async save(state: State, limits?: Policy['limits'], input?: LimitInput) {
-    valid(state.repo === this.api.repo && positive(this.issue) && state.issue === this.issue);
-    requireThat(
-      this.#prior?.version !== 1,
-      'checkpoint_legacy',
-      '기존 기록은 원래 엔진에서 처리하세요.',
+    return singleWriter(this.api.repo, this.issue, async () => {
+      valid(state.repo === this.api.repo && positive(this.issue) && state.issue === this.issue);
+      requireThat(
+        this.#prior?.version !== 1,
+        'checkpoint_legacy',
+        '기존 기록은 원래 엔진에서 처리하세요.',
+      );
+      const record = next(this.#prior, { ...state, updatedAt: new Date().toISOString() });
+      record.limit = limitFacts(state, limits, input);
+      await this.#persist(record, limits);
+    });
+  }
+
+  #current(rt: Context) {
+    const c = this.#prior;
+    compatible(
+      c?.version === 3 &&
+        c.execution.status !== 'completed' &&
+        rt.config.repository === c.request.repo &&
+        rt.policySHA === c.approval.policy,
     );
-    const record = next(this.#prior, { ...state, updatedAt: new Date().toISOString() });
-    record.limit = limitFacts(state, limits, input);
+    return structuredClone(c);
+  }
+
+  async perform<T>(rt: Context, op: Operation, run: () => Promise<T>) {
+    return singleWriter(this.api.repo, this.issue, async () => {
+      const c = this.#current(rt);
+      const e = c.execution,
+        f = c.evidence;
+      const reservation = identify(c, op);
+      const { limits } = rt.config;
+      confirmed(!e.pending && !e.reservation);
+      if (e.receipts?.includes(reservation.id)) return { status: 'duplicate' } as const;
+      compatible(!interrupted(e.status) && !['queued', 'waiting_dependency'].includes(e.status));
+      const model = op.kind === 'develop' || op.kind === 'review';
+      valid(op.kind === 'push' ? op.previous === (f.head ?? null) : op.sha === (f.head ?? f.base));
+      if (op.kind === 'pr') valid(f.head && !f.pullNumber);
+      if (op.kind === 'merge' || op.kind === 'ready')
+        valid(f.reviewed && f.reviewed === f.validated && !e.reasonCode);
+      if (op.kind === 'ready' || op.kind === 'merge' || op.kind === 'close')
+        valid(f.pullNumber && f.head);
+      if (op.kind === 'close') valid(f.mergedSha);
+      else valid(!f.mergedSha);
+      if (!model) e.pending = pending(op);
+      charge(
+        displayState(c),
+        model ? 'requests' : 'write_' + op.kind,
+        model ? limits.requests : limits.attempts,
+      );
+      e.reservation = reservation;
+      await this.#persist(c, limits);
+      let value: T | undefined;
+      if (model) {
+        try {
+          value = await run();
+        } catch {
+          confirmed(false);
+        }
+      } else {
+        try {
+          await run();
+        } catch {
+          /* GitHub may have applied the write. */
+        }
+      }
+      await this.#finish(rt);
+      return { status: 'confirmed', value } as const;
+    });
+  }
+
+  async recover(rt: Context) {
+    return singleWriter(this.api.repo, this.issue, async () => {
+      confirmed(this.#current(rt).execution.pending);
+      await this.#finish(rt);
+    });
+  }
+
+  async #finish(rt: Context) {
+    const c = this.#current(rt);
+    const e = c.execution;
+    if (e.pending) await reconcileWrite(this.api, rt.config, c);
+    if (e.reservation) (e.receipts ??= []).push(e.reservation.id);
+    delete e.pending;
+    delete e.reservation;
+    await this.#persist(c, rt.config.limits);
+  }
+
+  async #persist(record: Checkpoint, limits?: Policy['limits']) {
+    record.execution.updatedAt = new Date().toISOString();
     await this.publish(() => {
       const body = signedComment(displayState(record), this.key, limits, record);
       requireThat(
