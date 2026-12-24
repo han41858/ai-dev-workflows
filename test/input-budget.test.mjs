@@ -395,7 +395,7 @@ test('필수 자료만으로 상한을 넘으면 추가 호출 없이 초과량�
   );
   assert.match(
     error.message,
-    /이슈 범위나 프로젝트 지침 크기를 줄인 뒤 재개하세요\. 줄일 수 있는 이전 조회 결과가 없습니다\.$/,
+    /이슈를 독립적으로 검증 가능한 단위로 나누어 새로 승인하거나 프로젝트 지침 크기를 줄인 뒤 재개하세요\. 승인된 이슈의 제목과 본문은 고치지 마세요\. 줄일 수 있는 이전 조회 결과가 없습니다\.$/,
   );
   assert.doesNotMatch(error.message, /한한/);
   assert.equal(run.logs.at(-1).event, 'model_input_blocked');
@@ -472,3 +472,33 @@ test('열 번 조회한 뒤의 형식 교정 요청도 상한 안에서 전송�
   assert.ok(run.logs.every((row) => row.event === 'model_usage_attempt'));
   assert.ok(run.logs.at(-1).inputBudget.compactedResults >= 3);
 });
+
+for (const agent of ['codex', 'claude']) {
+  test(agent + ' 최종 제출 안내는 그 전에 전송할 수 있던 요청을 막지 않는다', async () => {
+    const roomy = scenario(agent, 'development', 400000, [readB, finish], big());
+    await roomy.go();
+    // Exactly the size that was sent before any reserve handling applied.
+    const limit = Buffer.byteLength(roomy.bodies[1]);
+    assert.equal(JSON.parse(roomy.bodies[1]).tool_choice, undefined);
+    const run = scenario(agent, 'development', limit, [readB, finish], big());
+    assert.equal((await run.go()).status, 'needs_human');
+    assert.equal(run.bodies.length, 2);
+    assert.ok(Buffer.byteLength(run.bodies[1]) <= limit);
+    assert.deepEqual(
+      JSON.parse(run.bodies[1]).tool_choice,
+      agent === 'codex' ? 'none' : { type: 'none' },
+    );
+    assert.match(run.bodies[1], /지금 최종 구조화 결과를 반환하세요\./);
+    assert.doesNotMatch(run.bodies[1], /입력 여유가 최종 제출과 형식 교정에/);
+    assert.ok(run.bodies[1].includes('b'.repeat(23000)));
+    assert.ok(run.logs.every((row) => row.event === 'model_usage_attempt'));
+    // Dropping the optional room hints saves a few dozen bytes at most. Below that the
+    // instructions, the issue context and the latest lookup alone exceed the limit.
+    const smallest = Buffer.byteLength(
+      run.bodies[1].replaceAll(/ \(안내 추가 전 입력 여유 [0-9]+B\)/g, ''),
+    );
+    const tight = scenario(agent, 'development', smallest - 1, [readB, finish], big());
+    await assert.rejects(tight.go(), { code: 'input_limit' });
+    assert.equal(tight.bodies.length, 1);
+  });
+}

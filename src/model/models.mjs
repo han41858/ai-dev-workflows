@@ -376,6 +376,13 @@ export function createModels({
               '입력 여유가 최종 제출과 형식 교정에 필요한 공간보다 적습니다. 추가 조회 없이 지금 최종 구조화 결과를 반환하세요. 근거가 부족하면 needs_human을 반환하고 reasonDetailCode를 선택하세요.';
             body = build();
             remaining = limits.inputBytes - Buffer.byteLength(serializeRequest(body));
+            // The notice must never block a request that fit before it. The short form with
+            // tool_choice none is smaller than the ordinary turn guidance it replaces.
+            if (remaining < 0) {
+              turnGuidance = '지금 최종 구조화 결과를 반환하세요.';
+              body = build();
+              remaining = limits.inputBytes - Buffer.byteLength(serializeRequest(body));
+            }
           }
         }
         const hint = ' (안내 추가 전 입력 여유 ' + remaining + 'B)';
