@@ -185,6 +185,10 @@ test('v3 호출부만 명시적으로 선택하며 머지 차례에는 공급자
     'ai-merge-${{ github.event.repository.default_branch }}',
   );
   assert.equal(template.jobs.followup.needs, 'complete');
+  assert.equal(
+    template.jobs.followup.if,
+    "!cancelled() && (needs.complete.result == 'success' || needs.complete.result == 'failure')",
+  );
   assert.equal(template.jobs.followup.concurrency, undefined);
   assert.deepEqual(
     Object.values(template.jobs).map((j) => j.steps[0].with.stage),
@@ -311,4 +315,26 @@ test('머지 대기 중 중단은 승인자의 명시적 재개 뒤에만 기존
   assert.equal((await f.read()).approval.confirmedStop, 2);
   await f.run('merge', { runId: 124 });
   assert.equal(f.local.mergeCount, 1);
+});
+
+test('입력 한도와 검증된 중간 제출 범위를 상태에 남긴다', async (t) => {
+  const f = fixture(t);
+  f.rt.config.limits.inputBytes = 10000;
+  f.local.respond = (dev) =>
+    dev
+      ? {
+          status: 'in_progress',
+          title: '',
+          summary: '작성 중',
+          edits: [
+            { path: 'src/sum.mjs', before: 'a + b;', after: 'a + b; // ' + 'x'.repeat(20000) },
+          ],
+        }
+      : undefined;
+  assert.equal((await f.run()).reason, 'input_limit');
+  const c = await f.read();
+  assert.equal(c.limit.limit, 10000);
+  assert.ok(c.limit.size > 10000);
+  assert.deepEqual(c.limit.progress, { submissions: 1, edits: 1, paths: ['src/sum.mjs'] });
+  assert.match(f.local.comment.body, /바이트 초과/);
 });

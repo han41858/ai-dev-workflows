@@ -101,6 +101,7 @@ jobs:
   followup:
     name: 머지 결과 대조 및 기준 갱신
     needs: complete
+    if: "!cancelled() && (needs.complete.result == 'success' || needs.complete.result == 'failure')"
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     environment: ai-development

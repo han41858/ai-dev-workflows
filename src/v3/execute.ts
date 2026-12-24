@@ -1,7 +1,7 @@
 import { CheckpointJournal, type Checkpoint } from '../github/checkpoint.ts';
 import { scope } from '../dependencies.ts';
 import { Session } from '../session.ts';
-import { Development, type Hooks } from '../development.ts';
+import { Development, verifiedProgress, type Hooks } from '../development.ts';
 import { charge, Halt, proof, requireThat, positive, type State, type Intent } from '../policy.ts';
 import { current, type Execution } from './live.ts';
 import { publishReview } from '../review-report.ts';
@@ -296,7 +296,18 @@ export async function execute(rt: Execution, stage: Stage, hooks: Hooks = {}) {
       s.reasonDetailCode = error instanceof ModelHold ? error.reasonDetailCode : undefined;
       s.status = error instanceof Halt && error.code === 'stopped' ? 'stopped' : 'needs_human';
       s.reasonCode = error instanceof Halt ? error.code : 'execution_error';
-      await ctx.save();
+      await book.save(
+        s,
+        rt.config.limits,
+        error instanceof Halt
+          ? {
+              budget: error.budget,
+              size: error.size,
+              limit: error.limit,
+              progress: verifiedProgress.get(error),
+            }
+          : undefined,
+      );
       return { ...d, action: 'human' as const, reason: s.reasonCode, recheck: 'operator' as const };
     }
     task = {

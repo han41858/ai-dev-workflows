@@ -1,3 +1,4 @@
+import type { LimitInput } from './github/checkpoint-limit.ts';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createModels, maxReviewFindings, maxDevelopmentSummary } from './model/models.mjs';
@@ -71,6 +72,7 @@ function checkedPaths(work: Snapshot, config: Policy, base: string, tree: string
   return paths;
 }
 
+export const verifiedProgress = new WeakMap<Error, LimitInput['progress']>();
 export class Development {
   ctx: Session;
   work: Snapshot;
@@ -203,6 +205,7 @@ export class Development {
         }
       })
       .slice(0, 5);
+    verifiedProgress.set(error, { ...progress, policy: this.ctx.config, tracked: new Set(shown) });
     const rest = progress.paths.length - shown.length;
     const scope = progress.submissions
       ? '중간 제출 ' +
