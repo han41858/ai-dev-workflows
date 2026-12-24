@@ -213,3 +213,9 @@ test('GitHub 종료 근거가 열려 있거나 머지 SHA가 잘못되면 승인
   Object.assign(f.direct, { state: 'closed', merge_commit_sha: 'bad' });
   assert.equal((await f.check()).allowed, false);
 });
+test('진행 중인 선행은 중단 이력 오류 대신 완료 대기를 표시한다', async (t) => {
+  const f = setup(t);
+  f.prev.status = 'developing';
+  await f.save();
+  assert.match((await f.check()).reason, /엔진 완료를 기다리고/);
+});

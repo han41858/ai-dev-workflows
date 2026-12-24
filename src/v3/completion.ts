@@ -51,7 +51,10 @@ export async function completion(
     };
     // For v2 the latest save remains a conservative cutoff. Never infer
     // an earlier stop or substitute display timestamps for v3 history.
-    if (snapshot.version === 3 && execution.status !== 'completed') {
+    if (
+      snapshot.version === 3 &&
+      ['needs_human', 'failed', 'ci_failed'].includes(execution.status)
+    ) {
       const stop = snapshot.interruptions.at(-1);
       if (
         !stop ||
