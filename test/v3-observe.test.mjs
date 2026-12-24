@@ -242,3 +242,37 @@ test('관측 · 이미 완료된 선행도 전체 관계 수에 포함한다', a
   summary.total_blocked_by = 3;
   assert.equal((await read()).kind, 'partial');
 });
+test('관측 · 선행 대상의 종류·저장소·404를 루트 조회 장애와 구분한다', async () => {
+  for (const field of [
+    { pull_request: {} },
+    { repository_url: 'https://api.github.com/repos/other/project' },
+  ]) {
+    const { data, read } = fixture();
+    Object.assign(data['/issues/7/dependencies/blocked_by'][0], field);
+    assert.deepEqual(await read(), { kind: 'invalid', code: 'dependency' });
+  }
+  for (const path of ['/issues/2', '/pulls/6']) {
+    const { data, read } = fixture();
+    data[path] = null;
+    assert.deepEqual(await read(), { kind: 'invalid', code: 'dependency_not_found' });
+  }
+  const { data, read } = fixture();
+  data['/issues/7'] = null;
+  assert.equal((await read()).kind, 'unavailable');
+});
+test('관측 · 무관한 라벨의 삭제된 작업자는 무시하고 보류 라벨은 확인한다', async () => {
+  const { data, read } = fixture();
+  const label = { name: 'bug' };
+  data['/issues/7/events'].push({ id: 77, event: 'unlabeled', label, actor: null });
+  assert.equal((await read()).kind, 'observed');
+  for (const name of [
+    'ai:develop:claude',
+    'ai:sequential',
+    'preview',
+    'ai:manual-merge',
+    'ai:stop',
+  ]) {
+    label.name = name;
+    assert.equal((await read()).kind, 'partial');
+  }
+});

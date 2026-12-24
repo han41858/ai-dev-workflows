@@ -66,13 +66,18 @@ type Reader = ReturnType<typeof reader>;
 const sorted = (numbers: Set<number>) => [...numbers].sort((a, b) => a - b);
 
 function issueRecord(repo: string, item: Json | null, n?: number): asserts item is Json {
+  requireThat(
+    !item?.pull_request &&
+      (!item?.repository_url || item.repository_url === 'https://api.github.com/repos/' + repo),
+    'dependency',
+    '같은 저장소의 이슈만 참조하세요.',
+  );
   complete(
     item &&
       positive(item.number) &&
       (n === undefined || item.number === n) &&
       typeof item.repository_url === 'string' &&
       item.repository_url === 'https://api.github.com/repos/' + repo &&
-      !item.pull_request &&
       Array.isArray(item.labels) &&
       item.labels.every((l: Json) => l?.name) &&
       ['open', 'closed'].includes(item.state) &&
@@ -101,6 +106,23 @@ async function pull(r: Reader, n: number) {
   );
   return value;
 }
+async function dependency<T>(read: Promise<T>) {
+  try {
+    return await read;
+  } catch (error) {
+    if (error instanceof Halt && error.code === 'github_404')
+      throw new Halt('dependency_not_found', '선행 대상의 번호와 접근 권한을 확인하세요.');
+    throw error;
+  }
+}
+const guardedLabels = new Set([
+  'ai:develop',
+  'ai:develop:claude',
+  'ai:sequential',
+  'ai:stop',
+  'preview',
+  'ai:manual-merge',
+]);
 async function events(r: Reader, n: number) {
   const rows = await r.list('/issues/' + n + '/events');
   complete(
@@ -109,7 +131,9 @@ async function events(r: Reader, n: number) {
         positive(v.id) &&
         v.event &&
         (!['labeled', 'unlabeled'].includes(v.event) ||
-          (v.label?.name && typeof v.actor?.login === 'string' && v.actor.login.length > 0)),
+          (v.label?.name &&
+            (!guardedLabels.has(v.label.name) ||
+              (typeof v.actor?.login === 'string' && v.actor.login.length > 0)))),
     ),
   );
   return rows;
@@ -174,7 +198,7 @@ async function graph(r: Reader, root: Json, body: boolean) {
         'dependency_order',
         '후속 작업에 의존합니다.',
       );
-      await visit(await issue(r, child));
+      await visit(await dependency(issue(r, child)));
     }
     visiting.delete(n);
     nodes.set(n, { issue: item, issues, pulls: sorted(refs.pulls) });
@@ -182,7 +206,7 @@ async function graph(r: Reader, root: Json, body: boolean) {
   await visit(root);
   const { issues, pulls } = nodes.get(root.number)!;
   const priorPulls = [];
-  for (const n of pulls) priorPulls.push(await pull(r, n));
+  for (const n of pulls) priorPulls.push(await dependency(pull(r, n)));
   return {
     parent,
     parentEvents: parent ? await events(r, parent.number) : [],
