@@ -11,6 +11,7 @@ import {
   Halt,
   isSha,
   other,
+  positive,
   proof,
   requireThat,
   type Agent,
@@ -164,9 +165,13 @@ export class Development {
   }
   // Say what a limit halt left behind. Only counts and verified repository paths are shown.
   handover(mode: 'development' | 'review', error: unknown) {
-    if (!(error instanceof Halt) || !['output_limit', 'budget_exhausted'].includes(error.code))
+    if (
+      !(error instanceof Halt) ||
+      !['output_limit', 'input_limit', 'budget_exhausted'].includes(error.code)
+    )
       return error;
     const cut = error.code === 'output_limit';
+    const over = error.code === 'input_limit';
     if (mode === 'review') {
       if (cut)
         error.message +=
@@ -199,19 +204,37 @@ export class Development {
         (shown.length ? '(' + shown.map((p) => '`' + p + '`').join(', ') + ')' : '') +
         (rest ? ', 새 파일 또는 표시할 수 없는 경로 ' + rest + '개' : '')
       : '없음(온전한 중간 제출이 없었습니다)';
+    const excess =
+      positive(error.size) && positive(error.limit) && error.size > error.limit
+        ? ' 입력 ' +
+          error.size +
+          '바이트가 상한 ' +
+          error.limit +
+          '바이트를 ' +
+          (error.size - error.limit) +
+          '바이트 초과했습니다.'
+        : '';
+    const discarded = progress.submissions ? ' 중간 제출은 적용하거나 게시하지 않았습니다.' : '';
     error.message +=
       (cut
         ? ' 출력 한도 중단입니다(입력 초과가 아닙니다). 잘린 응답' +
           (progress.submissions ? '과 그 전의 중간 제출' : '') +
           '은 적용하거나 게시하지 않았습니다.'
-        : progress.submissions
-          ? ' 중간 제출은 적용하거나 게시하지 않았습니다.'
-          : '') +
+        : over
+          ? // The transport may already have stated the sizes and what to do next.
+            (/바이트/.test(error.message)
+              ? ''
+              : ' 입력 한도 중단입니다(출력 잘림이 아닙니다).' + excess) + discarded
+          : discarded) +
       ' 확인된 진행 범위 — ' +
       scope +
       '. 남은 작업은 ' +
       (cut ? '잘린 응답에서 ' : '') +
-      '확인할 수 없습니다. 이슈를 독립적으로 검증 가능한 단위로 나누어 각각 다시 승인하세요. 새 이슈는 자동으로 만들지 않으며 승인 범위와 누적 한도는 바뀌지 않습니다.';
+      '확인할 수 없습니다.' +
+      (/나누어/.test(error.message)
+        ? ''
+        : ' 이슈를 독립적으로 검증 가능한 단위로 나누어 각각 다시 승인하세요.') +
+      ' 새 이슈는 자동으로 만들지 않으며 승인 범위와 누적 한도는 바뀌지 않습니다.';
     return error;
   }
   async publish(tree: string, parents: string[], base: string, message: string) {

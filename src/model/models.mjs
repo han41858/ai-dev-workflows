@@ -368,6 +368,9 @@ export function createModels({
         input = isCodex ? body.input.slice(0, -1) : body.messages;
         nextMessage = undefined;
         const data = await call(agent, body, mode, turn, inputBudget).catch((error) => {
+          // An oversized request also discards the submissions. Report what they covered.
+          if (error instanceof Halt && error.code === 'input_limit' && mode === 'development')
+            Object.assign(error, { progress: progress() });
           log(
             JSON.stringify({
               agent,

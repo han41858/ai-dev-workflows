@@ -176,3 +176,41 @@ test('리뷰 응답이 잘리면 판정으로 기록하지 않고 후보와 PR�
   assert.equal(s.reviewed, undefined);
   assert.equal(local.reports.length, 0);
 });
+
+for (const name of ['manual', 'automatic']) {
+  test(
+    name + ' · 중간 제출 뒤 입력 상한을 넘으면 초과량과 진행 범위를 알리고 게시하지 않는다',
+    async (t) => {
+      // Measure the first request, then leave too little room for the submission to join it.
+      const probe = project(t, name);
+      let size;
+      probe.local.respond = (dev, _result, body) => {
+        if (dev) size ??= Buffer.byteLength(body);
+      };
+      await run(probe.rt, 'develop', probe.hooks);
+
+      const { local, rt, hooks } = project(t, name);
+      const summary = summaryFile(t, local);
+      rt.config.limits.inputBytes = size + 4000;
+      local.respond = (dev) =>
+        dev ? partial([{ ...first, after: first.after + '\n// ' + 'x'.repeat(20000) }]) : undefined;
+      const s = await run(rt, 'develop', hooks);
+      assert.equal(s.status, 'needs_human');
+      assert.equal(s.reasonCode, 'input_limit');
+      assert.equal(local.modelCalls, 1);
+      const [, over, limit, excess] = s.reason.match(
+        /입력 (\d+)바이트가 상한 (\d+)바이트를 (\d+)바이트 초과/,
+      );
+      assert.equal(Number(limit), size + 4000);
+      assert.equal(Number(over) - Number(limit), Number(excess));
+      assert.match(s.reason, /출력 잘림이 아닙니다/);
+      assert.match(s.reason, /중간 제출은 적용하거나 게시하지 않았습니다/);
+      assert.match(s.reason, /확인된 진행 범위 — 중간 제출 1회, 편집 1개\(`src\/sum\.mjs`\)\./);
+      assert.match(s.reason, /나누어 .*승인/);
+      assert.doesNotMatch(s.reason, /xxxx/);
+      for (const text of [local.comment.body, summary()]) assert.ok(text.includes(s.reason));
+      assert.equal(local.prCount, 0);
+      assert.equal(await rt.repo.head('ai/issue-7'), null);
+    },
+  );
+}
