@@ -92,7 +92,7 @@ export async function mergedOnBase(repo: GitHub, c: Policy, n: number, interrupt
     return false;
   return reachable(repo, c, pr.merge_commit_sha);
 }
-async function reachable(repo: GitHub, c: Policy, sha: string) {
+export async function reachable(repo: GitHub, c: Policy, sha: string) {
   const tip = await repo.head(c.base);
   if (!isSha(tip)) return false;
 
