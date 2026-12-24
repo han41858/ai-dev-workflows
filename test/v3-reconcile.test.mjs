@@ -1,0 +1,307 @@
+import { readFileSync } from 'node:fs';
+import { parse } from 'yaml';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { fixture } from './v3-fixture.mjs';
+import { reconcileV3, summarize, reconcileSignal } from '../src/reconcile.ts';
+import { handoverFixture, key, comment } from './reconciliation-fixtures.mjs';
+import { hash } from '../src/policy.ts';
+
+function graph(t, n, prior = [], name = 'automatic') {
+  const f = fixture(t, name, n);
+  const { repo, config, key, policySHA } = f.rt;
+  config.dependencies = { githubCompletion: true };
+  const { call, list } = repo;
+  const sources = prior.map((number) => ({
+    ...f.local.issue,
+    number,
+    node_id: String(number),
+    labels: [],
+  }));
+  const sent = [],
+    messages = [],
+    history = [];
+  let marker;
+  repo.closingPulls = async (id) => [100 + Number(id)];
+  repo.list = async (p, k) => {
+    if (p.includes('/runs?created=')) return history;
+    if (p.startsWith('/issues?'))
+      return p.includes('open') && !p.includes('sequential') ? [f.local.issue] : [];
+    if (p === '/issues/' + n + '/comments')
+      return [...(await list(p)), ...(marker ? [marker] : [])];
+    if (sources.some((i) => p === '/issues/' + i.number + '/comments')) return [];
+    return list(p, k);
+  };
+  repo.call = async (p, m, b, ...rest) => {
+    const path = p.split('?')[0];
+    if (path === '/issues/' + n + '/dependencies/blocked_by') return sources;
+    for (const i of sources) {
+      if (path === '/issues/' + i.number) return i;
+      if (path === '/issues/' + i.number + '/dependencies/blocked_by') return [];
+      if (path === '/pulls/' + (100 + i.number))
+        return {
+          number: 100 + i.number,
+          state: 'closed',
+          merged: true,
+          merge_commit_sha: await repo.head(config.base),
+          base: { ref: config.base, repo: { full_name: repo.repo } },
+        };
+    }
+    if (p.endsWith('/dispatches')) {
+      sent.push(b.inputs);
+      if (f.drop) throw Error('lost');
+      return;
+    }
+    if (b?.body?.startsWith('<!-- ai-v3-dispatch:'))
+      return (marker = { id: 54, user: { login: 'github-actions[bot]' }, body: b.body });
+    return call(p, m, b, ...rest);
+  };
+  return {
+    ...f,
+    sources,
+    sent,
+    messages,
+    history,
+    lose: () => (f.drop = true),
+    scan: () => reconcileV3(repo, config, key, policySHA, (x) => messages.push(x)),
+  };
+}
+function finish(i) {
+  Object.assign(i, { state: 'closed', state_reason: 'completed' });
+}
+test('A 완료 뒤 B·C는 한 번씩 시작하고 D는 두 선행을 모두 기다린다', async (t) => {
+  const b = graph(t, 7, [1]),
+    c = graph(t, 17, [1]),
+    d = graph(t, 27, [7, 17]);
+  for (const f of [b, c, d]) {
+    assert.equal((await f.run()).reason, 'waiting_dependency');
+    await f.scan();
+    assert.equal(f.sent.length, 0);
+    assert.deepEqual((await f.read()).usage, {});
+    finish(f.sources[0]);
+    await f.scan();
+    await f.scan();
+  }
+  assert.equal(d.sent.length, 0);
+  for (const f of [b, c]) {
+    assert.equal(f.sent.length, 1);
+    assert.equal(f.sent[0].resume, 'false');
+    const opts = { checkpoint: f.sent[0].checkpoint, triggerLabel: undefined };
+    assert.equal((await f.run('issue', opts)).action, 'queue_merge');
+    assert.equal((await f.run('issue', opts)).reason, 'stale_state');
+    assert.equal(f.local.modelCalls, 2);
+  }
+  finish(d.sources[1]);
+  await d.scan();
+  assert.equal(d.sent.length, 1);
+});
+test('CI 재실행과 중복 신호, 접수 유실을 대조하며 새 호출을 만들지 않는다', async (t) => {
+  const f = graph(t, 7);
+  f.local.ci = 'fail';
+  await f.run();
+  await f.scan();
+  assert.equal(f.sent.length, 0);
+  f.local.ci = 'pass';
+  f.history.push({
+    head_branch: f.rt.config.base,
+    display_title: 'AI 자동 개발 · 이슈 #7',
+    status: 'queued',
+  });
+  await f.scan();
+  assert.equal(f.sent.length, 0);
+  f.history.pop();
+  f.lose();
+  await assert.rejects(f.scan());
+  await f.scan();
+  assert.equal(f.sent.length, 1);
+  assert.match(f.messages.join(' '), /수동/);
+  assert.equal(f.local.modelCalls, 2);
+});
+test('수동 머지 보류와 중단은 대조로 해제할 수 없다', async (t) => {
+  const f = graph(t, 7, [], 'manual');
+  await f.run();
+  await f.scan();
+  assert.equal(f.sent.length, 0);
+  f.local.issue.labels = [{ name: 'ai:develop:claude' }, { name: 'ai:stop' }];
+  await f.scan();
+  assert.equal(f.sent.length, 0);
+});
+
+test('누락된 프리뷰 신호는 다음 대조에서 복구하고 승인 전에는 머지하지 않는다', async (t) => {
+  const f = graph(t, 7);
+  f.local.issue.labels.push({ name: 'preview' });
+  f.events.push({ ...f.events[0], id: 2, label: { name: 'preview' } });
+  assert.equal((await f.run()).reason, 'building_preview');
+  await f.scan();
+  assert.equal(f.sent.length, 0);
+  f.local.artifact = 99;
+  await f.scan();
+  assert.equal(f.sent.length, 1);
+  assert.equal(
+    (await f.run('issue', { checkpoint: f.sent[0].checkpoint })).action,
+    'publish_preview',
+  );
+  await f.scan();
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.local.mergeCount, 0);
+});
+
+test('순차 진행표는 수동 인계를 구분하며 상위 종료 권한을 부여하지 않는다', async () => {
+  const f = handoverFixture();
+  const parent = {
+    number: 33,
+    state: 'open',
+    repository_url: f.child.repository_url,
+    labels: [{ name: 'ai:sequential' }],
+  };
+  const policy = hash('config');
+  Object.assign(f.prev, { policy, parentOrder: hash(JSON.stringify([33, [17]])) });
+  const { list, call } = f.api;
+  const writes = [];
+  f.api.list = async (p) =>
+    p === '/issues/33/events'
+      ? [{ id: 9, event: 'labeled', label: parent.labels[0], actor: { login: 'maintainer' } }]
+      : p === '/issues/33/sub_issues'
+        ? [f.child]
+        : p === '/issues/17/comments'
+          ? [comment(f.prev)]
+          : list(p);
+  f.api.call = async (p, m, b) => {
+    if (m === 'POST' || m === 'PATCH') {
+      writes.push({ p, b });
+      return;
+    }
+    return p === '/issues/33' ? parent : call(p, m, b);
+  };
+  f.policy.closeParent = true;
+  await summarize(f.api, f.policy, key, policy, 33, true);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].p, '/issues/33/comments');
+  assert.match(writes[0].b.body, /1\/1.*\n- #17 · 완료\(수동 인계\)/);
+  f.jobs[0].conclusion = 'failure';
+  await summarize(f.api, f.policy, key, policy, 33, true);
+  assert.match(writes[1].b.body, /0\/1/);
+});
+
+test('순차 상위의 모든 앞선 하위와 개별 승인이 필요하며 순서 변경을 승계하지 않는다', async (t) => {
+  const f = graph(t, 7, [1, 2]);
+  const repo = f.rt.repo,
+    call = repo.call;
+  const parent = { ...f.local.issue, number: 33, labels: [{ name: 'ai:sequential' }] };
+  const siblings = [...f.sources, f.local.issue];
+  for (const s of siblings) s.sub_issues_summary = { total: 0 };
+  repo.call = async (p, ...args) => {
+    const path = p.split('?')[0];
+    if (path === '/issues/7/parent') return parent;
+    if (path === '/issues/7/dependencies/blocked_by') return [];
+    if (path === '/issues/33/sub_issues') return siblings;
+    if (path === '/issues/33/events') return [{ ...f.events[0], id: 22, label: parent.labels[0] }];
+    return call(p, ...args);
+  };
+  assert.equal((await f.run()).reason, 'waiting_dependency');
+  finish(f.sources[1]);
+  await f.scan();
+  assert.equal(f.sent.length, 0);
+  finish(f.sources[0]);
+  siblings.reverse();
+  await f.scan();
+  assert.equal(f.sent.length, 0);
+  siblings.reverse();
+  const labels = f.local.issue.labels;
+  f.local.issue.labels = [];
+  await f.scan();
+  assert.equal(f.sent.length, 0);
+  f.local.issue.labels = labels;
+  await f.scan();
+  assert.equal(f.sent.length, 1);
+});
+test('중단과 해제가 요청 사이에 들어오면 늦은 승인은 무효이며 대조는 시도를 소비하지 않는다', async (t) => {
+  const f = graph(t, 7, [1]);
+  await f.run();
+  finish(f.sources[0]);
+  await f.scan();
+  const stop = { ...f.events[0], id: 2, label: { name: 'ai:stop' } };
+  f.events.push(stop, { ...stop, id: 3, event: 'unlabeled' });
+  const d = await f.run('issue', { checkpoint: f.sent[0].checkpoint });
+  assert.equal(d.reason, 'stale_state');
+  await f.scan();
+  assert.equal(f.sent.length, 1);
+  assert.deepEqual((await f.read()).usage, {});
+});
+test('CI 재실행 성공의 최신 판정만 머지 차례를 얻고 종료 뒤 중복 신호를 무시한다', async (t) => {
+  const f = graph(t, 7);
+  f.local.ci = 'fail';
+  await f.run();
+  f.local.ci = 'pass';
+  await f.scan();
+  assert.equal(f.sent.length, 1);
+  assert.equal((await f.run('issue', { checkpoint: f.sent[0].checkpoint })).action, 'queue_merge');
+  await f.run('merge');
+  await f.scan();
+  assert.equal(f.sent.length, 2);
+  await f.run('issue', { checkpoint: f.sent[1].checkpoint });
+  await f.scan();
+  assert.equal(f.sent.length, 2);
+  assert.equal(f.local.modelCalls, 2);
+  assert.equal(f.local.closeCount, 1);
+});
+test('v3 대조 호출부는 예약 없이 기본 브랜치와 후속 신호만 받고 실패한 개발도 대조한다', () => {
+  const w = parse(readFileSync('templates/v3/ai-reconcile.yml', 'utf8'));
+  const dev = parse(readFileSync('templates/v3/ai-development.yml', 'utf8'));
+  assert.equal(w.on.schedule, undefined);
+  assert.equal(w.concurrency.group, 'ai-reconcile');
+  assert.equal(w.jobs.reconcile.steps[0].with.stage, 'v3-reconcile');
+  assert.match(w.jobs.reconcile.if, /AI_V3_ENABLED/);
+  assert.equal(dev.on.workflow_dispatch.inputs.checkpoint.type, 'string');
+  const c = { base: 'main', repository: 'o/r', ci: { workflow: 'ci.yml' } };
+  const event = {
+    action: 'completed',
+    workflow_run: {
+      event: 'workflow_dispatch',
+      head_repository: { full_name: 'o/r' },
+      path: '.github/workflows/ai-development.yml',
+      head_branch: 'main',
+      conclusion: 'failure',
+    },
+  };
+  assert.equal(reconcileSignal('workflow_run', event, c, true), true);
+  assert.equal(reconcileSignal('workflow_run', event, c), false);
+  event.workflow_run.head_repository.full_name = 'fork/r';
+  assert.equal(reconcileSignal('workflow_run', event, c, true), false);
+});
+
+test('서명 손상은 요청하지 않고 기존 사용량을 다시 쓰지 않는다', async (t) => {
+  const f = graph(t, 7, [1]);
+  await f.run();
+  finish(f.sources[0]);
+  const { repo } = f.rt;
+  const list = repo.list;
+  repo.list = async (path, k) =>
+    path === '/issues/7/comments'
+      ? [
+          {
+            ...f.local.comment,
+            body: f.local.comment.body.replace('-ai-state:', '-ai-state:invalid'),
+          },
+        ]
+      : list(path, k);
+  const before = f.local.comment.body;
+  await assert.rejects(f.scan());
+  assert.equal(f.sent.length, 0);
+  assert.equal(f.local.comment.body, before);
+});
+test('요청 뒤 기준이 전진하면 기존 요청을 버리고 최신 대상으로 한 번만 인계한다', async (t) => {
+  const f = graph(t, 7, [1]);
+  await f.run();
+  finish(f.sources[0]);
+  await f.scan();
+  const { repo, config } = f.rt;
+  const head = repo.head;
+  repo.head = async (name) => (name === config.base ? 'f'.repeat(40) : head(name));
+  assert.equal((await f.run('issue', { checkpoint: f.sent[0].checkpoint })).reason, 'stale_state');
+  await f.scan();
+  await f.scan();
+  assert.equal(f.sent.length, 2);
+  assert.notEqual(f.sent[0].checkpoint, f.sent[1].checkpoint);
+  assert.equal(f.local.modelCalls, 0);
+});

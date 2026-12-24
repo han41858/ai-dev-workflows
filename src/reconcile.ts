@@ -1,3 +1,6 @@
+import { CheckpointJournal } from './github/checkpoint.ts';
+import { current, dispatchKey } from './v3/live.ts';
+import { completion } from './v3/completion.ts';
 import {
   developmentLabel,
   GitHub,
@@ -36,7 +39,7 @@ export function resumeReason(state: State | undefined, runs: Json[], pr?: Json) 
 
 // Only routing information is consumed. Payload issue numbers, URLs and conclusions
 // never replace the signed journal, live CI or the publisher's evidence.
-export function reconcileSignal(name: string, event: Json, c: Policy) {
+export function reconcileSignal(name: string, event: Json, c: Policy, v3 = false) {
   if (name === 'workflow_dispatch') return true;
   if (name === 'issues')
     return (
@@ -63,7 +66,12 @@ export function reconcileSignal(name: string, event: Json, c: Policy) {
     return false;
   if (run.path === '.github/workflows/' + c.ci.workflow)
     return run.event === 'pull_request' && /^ai\/issue-[1-9]\d*$/.test(run.head_branch);
-  if (run.head_branch !== c.base || run.conclusion !== 'success') return false;
+  if (run.head_branch !== c.base) return false;
+  if (
+    run.conclusion !== 'success' &&
+    !(v3 && run.conclusion === 'failure' && run.path === '.github/workflows/ai-development.yml')
+  )
+    return false;
   if (run.path === '.github/workflows/ai-development.yml')
     return ['issues', 'workflow_dispatch'].includes(run.event);
   const publisher = c.preview && 'vercel' in c.preview && c.preview.vercel.publisher;
@@ -280,7 +288,14 @@ export async function reconcile(
 }
 
 // One serialized reconciler per repository. A parent never grants development permission.
-export async function summarize(repo: GitHub, c: Policy, key: string, policy: string, id: number) {
+export async function summarize(
+  repo: GitHub,
+  c: Policy,
+  key: string,
+  policy: string,
+  id: number,
+  v3 = false,
+) {
   const path = '/issues/' + id;
   async function read() {
     const parent = await repo.call(path);
@@ -297,6 +312,9 @@ export async function summarize(repo: GitHub, c: Policy, key: string, policy: st
     const children = await repo.list(path + '/sub_issues');
     if (
       !children.length ||
+      (v3 &&
+        (new Set(children.map((x) => x.number)).size !== children.length ||
+          (parent.sub_issues_summary && parent.sub_issues_summary.total !== children.length))) ||
       children.some(
         (v) =>
           v.repository_url !== parent.repository_url ||
@@ -322,20 +340,41 @@ export async function summarize(repo: GitHub, c: Policy, key: string, policy: st
   let confirmedPrefix = false;
   for (const child of [...plan.children].reverse()) {
     const compatibility = child.state === 'closed' && c.dependencies?.githubCompletion === true;
-    const evidence = await childEvidence(
-      repo,
-      c,
-      key,
-      policy,
-      child.number,
-      confirmedPrefix ? undefined : plan.order,
-      compatibility,
-    );
-    const { record, source } = evidence;
-    if (source === 'engine') {
-      signed++;
-      if (record.parentOrder === plan.order && record.confirmedOrder === plan.order)
-        confirmedPrefix = true;
+    let source, record;
+    if (v3) {
+      const result = await completion(
+        repo,
+        c,
+        key,
+        policy,
+        child.number,
+        'close_parent',
+        plan.order,
+      );
+      source = result.source;
+      if (result.allowed) signed++;
+      if (!source)
+        record = (await new CheckpointJournal(repo, child.number, key).load())?.execution;
+    } else {
+      const evidence = await childEvidence(
+        repo,
+        c,
+        key,
+        policy,
+        child.number,
+        confirmedPrefix ? undefined : plan.order,
+        compatibility,
+      );
+      source = evidence.source;
+      record = evidence.record;
+      if (evidence.source === 'engine') {
+        signed++;
+        if (
+          evidence.record.parentOrder === plan.order &&
+          evidence.record.confirmedOrder === plan.order
+        )
+          confirmedPrefix = true;
+      }
     }
     if (source) done++;
     let status: string;
@@ -381,4 +420,153 @@ export async function summarize(repo: GitHub, c: Policy, key: string, policy: st
   );
   if (hash(Buffer.from(latest.content, 'base64').toString()) !== policy) return;
   await repo.call(path, 'PATCH', { state: 'closed', state_reason: 'completed' });
+}
+
+// The serialized reconciler owns only this receipt. It never edits an issue checkpoint.
+// On lost dispatch responses, keep the reservation until an operator checks Actions.
+async function reserveDispatch(repo: GitHub, id: number, token: string) {
+  const path = '/issues/' + id + '/comments';
+  const prefix = '<!-- ai-v3-dispatch:' + id + ':';
+  const rows = (await repo.list(path)).filter(
+    (x) => x.user?.login === 'github-actions[bot]' && x.body?.startsWith(prefix),
+  );
+  requireThat(rows.length <= 1, 'duplicate_dispatch', '후속 요청 기록을 확인하세요.');
+  const prev = rows[0];
+  const body =
+    prefix +
+    token +
+    ' -->\n후속 실행 요청 기록입니다. 실행이 보이지 않으면 Actions에서 접수 여부를 확인하세요.';
+  if (prev?.body?.startsWith(prefix + token + ' -->')) return false;
+  const saved = await repo.call(
+    prev ? '/issues/comments/' + prev.id : path,
+    prev ? 'PATCH' : 'POST',
+    { body },
+  );
+  requireThat(saved?.body === body, 'dispatch_record', '후속 요청 기록을 확인하세요.');
+  return true;
+}
+
+export async function reconcileV3(
+  repo: GitHub,
+  c: Policy,
+  key: string,
+  policy: string,
+  summary: (line: string) => void,
+  now = Date.now(),
+) {
+  const workflow = '/actions/workflows/ai-development.yml';
+  const since = encodeURIComponent(new Date(now - 86400000).toISOString());
+  const runs = await repo.list(
+    workflow + '/runs?created=' + encodeURIComponent('>=') + since,
+    'workflow_runs',
+  );
+  const issues = new Map<number, Json>();
+  for (const label of ['ai:develop', 'ai:develop:claude']) {
+    for (const filter of ['open', 'closed&since=' + since]) {
+      for (const item of await repo.list(
+        '/issues?state=' + filter + '&labels=' + encodeURIComponent(label),
+      )) {
+        if (
+          positive(item.number) &&
+          !item.pull_request &&
+          developmentLabel(item) &&
+          !has(item, 'ai:sequential')
+        )
+          issues.set(item.number, item);
+      }
+    }
+  }
+  const sent: number[] = [];
+  let errors = 0;
+  summary(
+    '마지막 신호가 누락되면 AI 후속 작업 대조를 수동 실행하세요. 이미 요청한 경우 Actions에서 실행 여부를 먼저 확인하세요.',
+  );
+  for (const [id, item] of issues) {
+    const note = (reason: string) => summary('- 이슈 #' + id + ' · ' + reason);
+    try {
+      if (has(item, 'ai:stop')) {
+        note('중단 유지');
+        continue;
+      }
+      if (
+        runs.some(
+          (r) =>
+            r.head_branch === c.base &&
+            r.display_title?.match(/이슈 #(\d+)\b/)?.[1] === String(id) &&
+            r.status !== 'completed',
+        )
+      ) {
+        note('이미 실행 중');
+        continue;
+      }
+      const state = await new CheckpointJournal(repo, id, key).load();
+      if (!state || state.version !== 3) {
+        note('v3 승인 기록 확인 필요');
+        continue;
+      }
+      const e = state.execution;
+      if (e.status === 'completed') continue;
+      const { decision: d } = await current(
+        {
+          repo,
+          issue: id,
+          key,
+          config: c,
+          policySHA: policy,
+          attempt: e.attempt,
+          resume: false,
+        },
+        state,
+        false,
+      );
+      const failed = d.reason === 'ci_failed' && e.status !== 'ci_failed';
+      if (
+        !failed &&
+        ![
+          'develop',
+          'review',
+          'validate',
+          'ready',
+          'refresh',
+          'queue_merge',
+          'publish_preview',
+          'record_merge',
+          'close',
+          'complete',
+          'reconcile',
+        ].includes(d.action)
+      ) {
+        note(d.reason + ' · ' + d.recheck);
+        continue;
+      }
+      const checkpoint = dispatchKey(state, d);
+      if (!(await reserveDispatch(repo, id, checkpoint))) {
+        note(
+          '같은 요청 기록 있음 · 실행 누락 확인 후 AI 자동 개발에서 해당 이슈를 수동 대조하세요.',
+        );
+        continue;
+      }
+      await repo.call(workflow + '/dispatches', 'POST', {
+        ref: c.base,
+        inputs: { issue: String(id), resume: 'false', checkpoint },
+      });
+      sent.push(id);
+      note(d.reason + ' · 재확인 요청');
+    } catch (error) {
+      errors++;
+      note(failureCode(error) + ' · 실행 및 예약 확인 필요');
+    }
+  }
+  if (c.sequential)
+    for (const parent of await repo.list('/issues?state=open&labels=ai%3Asequential')) {
+      if (!positive(parent.number) || parent.pull_request) continue;
+      try {
+        await summarize(repo, c, key, policy, parent.number, true);
+      } catch (error) {
+        errors++;
+        summary('- 상위 #' + parent.number + ' · ' + failureCode(error));
+      }
+    }
+  requireThat(!errors, 'dispatch_incomplete', '일부 후속 요청 또는 상위 진행표를 확인하세요.');
+  return sent;
 }

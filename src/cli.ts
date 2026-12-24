@@ -4,7 +4,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { parsePolicy, requireThat, hash, Halt, positive } from './policy.ts';
 import { GitHub } from './github/client.ts';
 import { run, runV3 } from './pipeline.ts';
-import { reconcile, reconcileSignal } from './reconcile.ts';
+import { reconcile, reconcileSignal, reconcileV3 } from './reconcile.ts';
 
 const env = process.env;
 const req = (name: string) => {
@@ -43,6 +43,13 @@ async function main() {
     '대상 저장소가 다릅니다.',
   );
   await repo.access(config.base);
+  if (stage === 'v3-reconcile') {
+    requireThat(env.AI_V3_ENABLED === 'true', 'mode', 'v3 실행 설정을 확인하세요.');
+    if (!reconcileSignal(req('GITHUB_EVENT_NAME'), event, config, true)) return;
+    const ids = await reconcileV3(repo, config, key, hash(raw), summary);
+    summary('후속 대조 완료 · 실행 요청 ' + ids.length + '건');
+    return;
+  }
   if (stage === 'reconcile') {
     if (!reconcileSignal(req('GITHUB_EVENT_NAME'), event, config)) return;
     const tasks = await reconcile(
@@ -133,7 +140,6 @@ async function main() {
     const abandon = manual.abandon_reservation?.trim() || undefined;
     requireThat(
       !sequence &&
-        !checkpoint &&
         (!abandon ||
           (resume &&
             /^[a-f0-9]{64}$/.test(abandon) &&

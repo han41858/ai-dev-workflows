@@ -10,7 +10,11 @@ import type { Checkpoint } from '../github/checkpoint.ts';
 
 export type Execution = Runtime & { actor?: string; abandon?: string };
 
-export async function current(rt: Execution, record: Checkpoint | null, turn: boolean) {
+export async function current(
+  rt: Omit<Execution, 'pub' | 'runId'>,
+  record: Checkpoint | null,
+  turn: boolean,
+) {
   const { repo, config: c, issue: n } = rt;
   const o = await observe(repo, c, n, record?.evidence.pullNumber);
   requireThat(o.kind === 'observed', 'observation', 'GitHub 관측을 다시 확인하세요.');
@@ -144,4 +148,9 @@ export async function current(rt: Execution, record: Checkpoint | null, turn: bo
       };
   }
   return { decision: decide(input), issue, item, input };
+}
+
+// This key is a stale-request guard, never an authorization token.
+export function dispatchKey(record: Checkpoint, d: ReturnType<typeof decide>) {
+  return hash(JSON.stringify([record, d.action, d.target, d.reason]));
 }
