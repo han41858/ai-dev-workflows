@@ -2,7 +2,7 @@ name: AI 개발 워크플로
 description: 승인된 이슈의 개발·교차 리뷰·완료 또는 후속 처리 대조
 inputs:
   stage:
-    description: check, develop, complete 또는 reconcile
+    description: check, develop, complete, reconcile 또는 실험용 v3-issue, v3-merge, v3-followup
     required: true
   private-ghcr:
     description: 작업의 GITHUB_TOKEN으로 비공개 GHCR 검사 이미지 가져오기
