@@ -8,6 +8,8 @@ import {
   existingOnly,
   charge,
   chargeRepair,
+  modelTurnsLeft,
+  requireModelBudget,
   hash,
   Halt,
   isSha,
@@ -44,6 +46,7 @@ export function safeText(value: string) {
 }
 
 export interface Hooks {
+  requestBudget?: 'v3';
   pause?: (ms: number) => Promise<unknown>;
   request?: typeof fetch;
   runner?: Runner;
@@ -86,8 +89,11 @@ export class Development {
       request: hooks.request ?? fetch,
       usageTracker: this.usage,
       log: () => {},
-      beforeCall: async (role: string, _input: string) => {
+      turnsLeft: (role: string) =>
+        hooks.requestBudget === 'v3' ? modelTurnsLeft(s, limits, role) : Infinity,
+      beforeCall: async (role: string, _input: string, tools: boolean) => {
         await ctx.guard();
+        if (hooks.requestBudget === 'v3') requireModelBudget(s, limits, role, tools);
         charge(s, 'requests', limits.requests);
         if (role === 'development' && ctx.rt.note)
           s.lastNote = { runId: s.runId, digest: hash(ctx.rt.note) };
