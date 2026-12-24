@@ -27,6 +27,7 @@
 ## 시작하기
 
 - [도입과 권한 설정](docs/adoption.md) · [설정 참고](docs/configuration.md) · [운영](docs/operations.md) · [장애 대응](docs/troubleshooting.md) · [버전 갱신과 복귀](docs/updates.md) · [공통 동기화](docs/sync.md)
+- 엔진 기여자용 [검토 지침](docs/engine-review.md) · [v3 설계 제안](docs/v3-design.md) (미구현)
 - [수동 머지 예제](examples/manual/ai-development.json)는 `ai:manual-merge`와 `ai:develop:claude`를 함께 사용하는 시나리오입니다. [자동 머지 예제](examples/automatic/ai-development.json)는 `ai:develop`을 사용합니다. 두 예제 모두 실제 역할과 보류 여부는 이슈 라벨로 결정합니다.
 - 자동화 코드는 이 저장소에서 관리합니다. 소비 저장소에는 프로젝트 정책과 CI, [호출부](templates)만 둡니다.
 
