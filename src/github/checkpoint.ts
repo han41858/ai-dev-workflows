@@ -336,6 +336,7 @@ export class CheckpointJournal extends CommentStore {
         model ? limits.requests : limits.attempts,
       );
       e.reservation = reservation;
+      e.updatedAt = new Date().toISOString();
       await this.#persist(c, limits);
       let value: T | undefined;
       if (model) {
@@ -370,11 +371,11 @@ export class CheckpointJournal extends CommentStore {
     if (e.reservation) (e.receipts ??= []).push(e.reservation.id);
     delete e.pending;
     delete e.reservation;
+    e.updatedAt = new Date().toISOString();
     await this.#persist(c, rt.config.limits);
   }
 
   async #persist(record: Checkpoint, limits?: Policy['limits']) {
-    record.execution.updatedAt = new Date().toISOString();
     await this.publish(() => {
       const body = signedComment(displayState(record), this.key, limits, record);
       requireThat(
