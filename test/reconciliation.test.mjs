@@ -622,53 +622,62 @@ test('서명된 중단 상태와 별도 머지 증빙이 모두 필요하며 엔
   await assert.rejects(f.check(), { code: 'duplicate_state' });
 });
 
-test('순차 선행 직접 완료는 다음 작업과 진행표에만 반영하고 재확정·부모 종료를 허용하지 않는다', async () => {
-  const { summarize } = await import('../src/reconcile.ts');
-  const { hash } = await import('../src/policy.ts');
-  const { api, policy, child, prev, next } = directFixture();
-  const parent = { ...issue, number: 11, labels: [{ name: 'ai:sequential' }] };
-  const children = [child, next];
-  const list = api.list,
-    call = api.call;
-  let body;
-  api.writer = async () => true;
-  api.list = async (p) =>
-    p === '/issues/11/events'
-      ? [{ ...grant, label: parent.labels[0] }]
-      : p === '/issues/11/sub_issues'
-        ? children
-        : list(p);
-  api.call = async (p, m, b) => {
-    if (p === '/issues/11/comments') {
-      body = b.body;
-      return;
-    }
-    if (p === '/issues/11') {
-      assert.notEqual(m, 'PATCH');
-      return parent;
-    }
-    if (p.endsWith('/parent')) return parent;
-    return call(p);
-  };
-  prev.parentOrder = hash(JSON.stringify([11, [17, 19]]));
-  const waiting = { issue: 19, policy: state.policy, status: 'waiting_dependency' };
-  assert.ok((await planFor(api, policy, key, { ...waiting }, next)).ready);
-  await assert.rejects(planFor(api, policy, key, { ...waiting }, next, '11/17,19'), {
-    code: 'sequence_changed',
-  });
-  children.pop();
-  prev.parentOrder = hash(JSON.stringify([11, [17]]));
-  await summarize(api, policy, key, state.policy, 11);
-  assert.match(body, /1\/1.*#17 · 완료\(직접 머지\)/s);
-  const signedList = api.list;
-  api.list = async (p) => (p === '/issues/17/comments' ? [] : signedList(p));
-  await summarize(api, policy, key, state.policy, 11);
-  assert.match(body, /1\/1.*완료\(GitHub\)/s);
-  api.list = signedList;
-  delete api.closingPulls;
-  await summarize(api, policy, key, state.policy, 11);
-  assert.match(body, /0\/1.*완료 근거 확인 필요/s);
-});
+for (const handover of [false, true])
+  test(
+    (handover ? '수동 인계' : '별도 PR') +
+      ' · 순차 선행 직접 완료는 다음 작업과 진행표에만 반영하고 재확정·부모 종료를 허용하지 않는다',
+    async () => {
+      const { summarize } = await import('../src/reconcile.ts');
+      const { hash } = await import('../src/policy.ts');
+      const { api, policy, child, prev, next } = handover ? handoverFixture() : directFixture();
+      const parent = { ...issue, number: 11, labels: [{ name: 'ai:sequential' }] };
+      const children = [child, next];
+      const list = api.list,
+        call = api.call;
+      let body;
+      api.writer = async () => true;
+      api.list = async (p) =>
+        p === '/issues/11/events'
+          ? [{ ...grant, label: parent.labels[0] }]
+          : p === '/issues/11/sub_issues'
+            ? children
+            : list(p);
+      api.call = async (p, m, b) => {
+        if (p === '/issues/11/comments') {
+          body = b.body;
+          return;
+        }
+        if (p === '/issues/11') {
+          assert.notEqual(m, 'PATCH');
+          return parent;
+        }
+        if (p.endsWith('/parent')) return parent;
+        return call(p);
+      };
+      prev.parentOrder = hash(JSON.stringify([11, [17, 19]]));
+      const waiting = { issue: 19, policy: state.policy, status: 'waiting_dependency' };
+      assert.ok((await planFor(api, policy, key, { ...waiting }, next)).ready);
+      await assert.rejects(planFor(api, policy, key, { ...waiting }, next, '11/17,19'), {
+        code: 'sequence_changed',
+      });
+      children.pop();
+      prev.parentOrder = hash(JSON.stringify([11, [17]]));
+      await summarize(api, policy, key, state.policy, 11);
+      if (handover) {
+        assert.match(body, /1\/1.*#17 · 완료\(수동 인계\)/s);
+        return;
+      }
+      assert.match(body, /1\/1.*#17 · 완료\(직접 머지\)/s);
+      const signedList = api.list;
+      api.list = async (p) => (p === '/issues/17/comments' ? [] : signedList(p));
+      await summarize(api, policy, key, state.policy, 11);
+      assert.match(body, /1\/1.*완료\(GitHub\)/s);
+      api.list = signedList;
+      delete api.closingPulls;
+      await summarize(api, policy, key, state.policy, 11);
+      assert.match(body, /0\/1.*완료 근거 확인 필요/s);
+    },
+  );
 
 test('모든 중단 상태는 사유가 없을 때도 서명된 상태와 표시용 헤더에 코드를 남긴다', async () => {
   for (const status of ['failed', 'needs_human', 'stopped', 'ci_failed']) {
@@ -1145,4 +1154,184 @@ test('보호된 기본 브랜치의 갱신만 대조 신호로 사용한다', ()
     { after: '0'.repeat(40) },
   ])
     assert.equal(reconcileSignal('push', { ...event, ...patch }, config), false);
+});
+
+function handoverFixture() {
+  const f = directFixture();
+  const final = 'd'.repeat(40);
+  const actor = { login: 'maintainer', type: 'User' };
+  const at = (ms) => new Date(now - ms).toISOString();
+  const stop = { event: 'labeled', label: { name: 'ai:stop' }, actor, created_at: at(400000) };
+  const events = [grant, stop, { ...stop, event: 'unlabeled', created_at: at(0) }];
+  Object.assign(f.prev, { status: 'ci_failed', pullNumber: 18 });
+  Object.assign(f.engine, completed, {
+    head: { ...ready.head, sha: final },
+    merged_by: actor,
+    merged_at: at(100000),
+  });
+  const ci = {
+    id: 41,
+    head_commit: { id: final, timestamp: at(350000) },
+    head_sha: final,
+    head_branch: ready.head.ref,
+    created_at: at(300000),
+    actor,
+    status: 'completed',
+    conclusion: 'success',
+    run_attempt: 2,
+  };
+  const jobs = config.ci.jobs.map((name) => ({
+    name,
+    head_sha: final,
+    run_attempt: 2,
+    conclusion: 'success',
+  }));
+  const { call, list } = f.api;
+  const comparison = { status: 'ahead', merge_base_commit: { sha: head } };
+  Object.assign(f.api, {
+    writer: async (name) => name === actor.login,
+    closingPulls: async () => [18],
+    ciRun: async (c, h, n) => {
+      assert.equal(h, final);
+      assert.equal(n, 18);
+      return ci;
+    },
+    ciJobs: GitHub.prototype.ciJobs,
+    call: async (p) =>
+      p === '/compare/' + head + '...' + final + '?per_page=1' ? comparison : call(p),
+    list: async (p) =>
+      p === '/issues/17/events'
+        ? events
+        : p === '/actions/runs/41/attempts/2/jobs'
+          ? jobs
+          : list(p),
+  });
+  return { ...f, events, ci, jobs, comparison };
+}
+test('수동 인계한 동일 PR은 최종 HEAD의 필수 CI로만 후속 작업을 허용한다', async () => {
+  for (const status of ['ci_failed', 'needs_human', 'failed']) {
+    const f = handoverFixture();
+    f.prev.status = status;
+    const original = structuredClone(f.prev);
+    assert.equal((await f.check()).ready, true);
+    assert.deepEqual(f.prev, original);
+  }
+  for (const mutate of [
+    (f) => (f.child.state_reason = 'not_planned'),
+    (f) => (f.child.labels = [{ name: 'ai:stop' }]),
+    (f) => (f.prev.pending = { kind: 'push', sha: head }),
+    (f) => (f.prev.mergedSha = merged),
+    (f) => (f.prev.status = 'completed'),
+    (f) => (f.prev.status = 'waiting_ci'),
+    (f) => (f.child.title = 'changed'),
+    (f) => (f.policy.dependencies.githubCompletion = false),
+    (f) => (f.engine.merged = false),
+    (f) => (f.engine.body = ''),
+    (f) => (f.engine.head.sha = head),
+    (f) => (f.engine.head.repo = { full_name: 'other/repo' }),
+    (f) => (f.engine.base = { ...ready.base, ref: 'other' }),
+    (f) => (f.engine.merged_by = { login: 'outsider', type: 'User' }),
+    (f) => f.events.splice(1),
+    (f) => (f.events[1].created_at = old),
+    (f) => (f.events[1].actor = { login: 'bot', type: 'Bot' }),
+    (f) => (f.ci.actor = { type: 'User', login: 'outsider' }),
+    (f) => (f.ci.head_commit.timestamp = old),
+    (f) => (f.ci.head_commit.id = head),
+    (f) => (f.ci.created_at = old),
+    (f) => (f.ci.conclusion = 'failure'),
+    (f) => (f.jobs[0].run_attempt = 1),
+    (f) => (f.jobs[0].head_sha = head),
+    (f) => (f.api.ciRun = async () => undefined),
+    (f) => (f.comparison.merge_base_commit.sha = base),
+    (f) => {
+      f.api.head = async () => base;
+      const { call } = f.api;
+      f.api.call = (p) => (p.startsWith('/compare/' + merged) ? { status: 'diverged' } : call(p));
+    },
+    (f) => (f.api.head = async () => null),
+    (f) => (f.api.closingPulls = async () => [18, 21]),
+  ]) {
+    const f = handoverFixture();
+    mutate(f);
+    assert.equal((await f.check()).ready, false, String(mutate));
+  }
+});
+
+test('중단 라벨 해제만 대조하고 모든 선행 증빙이 확인된 뒤 한 번 인계한다', async () => {
+  const signal = (name) =>
+    reconcileSignal('issues', { action: 'unlabeled', label: { name } }, config);
+  assert.equal(signal('ai:stop'), true);
+  assert.equal(signal('ai:develop'), false);
+  const f = handoverFixture();
+  const next = { ...state, issue: 19, status: 'waiting_dependency', head: undefined };
+  const { list, call } = f.api;
+  const posted = [],
+    history = [];
+  f.api.list = async (p) => {
+    if (p.startsWith('/actions/workflows/')) return history;
+    if (p.startsWith('/issues?'))
+      return p === '/issues?state=open&labels=ai%3Adevelop' ? [f.next] : [];
+    if (p === '/issues/19/comments') return [comment(next)];
+    if (p === '/issues/19/events') return [{ ...grant, actor: f.ci.actor }];
+    return list(p);
+  };
+  f.api.call = async (p, m, b) => {
+    if (p.endsWith('/dispatches')) {
+      posted.push(b);
+      history.push({
+        display_title: 'AI 자동 개발 · 이슈 #19',
+        head_branch: config.base,
+        status: 'queued',
+      });
+      return;
+    }
+    return call(p, m, b);
+  };
+  const scan = () => reconcile(f.api, f.policy, key, now, state.policy, undefined, true);
+  f.child.labels = [{ name: 'ai:stop' }];
+  await scan();
+  assert.equal(posted.length, 0);
+  f.child.labels = [];
+  f.engine.merged = false;
+  await scan();
+  assert.equal(posted.length, 0);
+  f.engine.merged = true;
+  f.child.state = 'open';
+  await scan();
+  assert.equal(posted.length, 0);
+  f.child.state = 'closed';
+  const links = f.api.closingPulls;
+  f.api.closingPulls = async () => new Set();
+  await scan();
+  assert.equal(posted.length, 0);
+  f.api.closingPulls = links;
+  await scan();
+  await scan();
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].inputs.issue, '19');
+  assert.equal(posted[0].inputs.checkpoint, hash(JSON.stringify(next)));
+});
+
+test('머지 후 중단 라벨을 다시 붙였다 떼어도 기존 인계 근거만 인정한다', async () => {
+  const f = handoverFixture();
+  const added = { ...f.events[1], created_at: new Date(now + 1000).toISOString() };
+  f.events.push(added);
+  f.child.labels = [{ name: 'ai:stop' }];
+  assert.equal((await f.check()).ready, false);
+  f.child.labels = [];
+  assert.equal((await f.check()).ready, false);
+  f.events.push({ ...added, event: 'unlabeled', created_at: new Date(now + 2000).toISOString() });
+  assert.equal((await f.check()).ready, true);
+  f.events[1].actor = { type: 'User', login: 'outsider' };
+  assert.equal((await f.check()).ready, false);
+  f.events.splice(1, 2);
+  assert.match((await f.check()).reason, /ai:stop.*새 커밋/);
+});
+test('stopped 상태와 기존 HEAD 그대로의 머지는 수동 인계가 아니다', async () => {
+  const f = handoverFixture();
+  f.prev.status = 'stopped';
+  assert.match((await f.check()).reason, /stopped/);
+  f.prev.status = 'ci_failed';
+  f.engine.head.sha = head;
+  assert.match((await f.check()).reason, /새 커밋/);
 });

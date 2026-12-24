@@ -131,6 +131,14 @@ function migrateCaller(name: string, text: string, [standard, authenticated]: st
     if (previous === 'private-ghcr' && authenticated) return authenticated;
   }
   if (name === 'ai-reconcile.yml') {
+    // Accept the exact previous push caller, preserving the configured base and publishers.
+    const beforeHandover = standard
+      .replace('closed, reopened, edited, unlabeled]', 'closed, reopened, edited]')
+      .replace(
+        "      (github.event_name != 'issues' || github.event.action != 'unlabeled' || github.event.label.name == 'ai:stop') &&\n",
+        '',
+      );
+    if (text === beforeHandover) return standard;
     // Only migrate the published target caller with the configured CI/publisher list.
     const workflows = standard.split('\n').find((line) => line.startsWith('    workflows: '))!;
     if (

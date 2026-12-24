@@ -38,7 +38,11 @@ export function resumeReason(state: State | undefined, runs: Json[], pr?: Json) 
 // never replace the signed journal, live CI or the publisher's evidence.
 export function reconcileSignal(name: string, event: Json, c: Policy) {
   if (name === 'workflow_dispatch') return true;
-  if (name === 'issues') return ['closed', 'reopened', 'edited'].includes(event.action);
+  if (name === 'issues')
+    return (
+      ['closed', 'reopened', 'edited'].includes(event.action) ||
+      (event.action === 'unlabeled' && event.label?.name === 'ai:stop')
+    );
   if (name === 'repository_dispatch')
     return ['ai-preview-ready-v1', 'ai-dependencies-changed-v1'].includes(event.action);
   if (name === 'push')
@@ -336,6 +340,7 @@ export async function summarize(repo: GitHub, c: Policy, key: string, policy: st
     if (source) done++;
     let status: string;
     if (source === 'engine') status = '완료';
+    else if (source === 'handover') status = '완료(수동 인계)';
     else if (source === 'direct') status = '완료(직접 머지)';
     else if (source === 'github') status = '완료(GitHub)';
     else if (has(child, 'ai:stop')) status = '중단';

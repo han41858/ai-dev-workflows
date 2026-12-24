@@ -228,6 +228,10 @@ export class GitHub {
   }
   async ci(policy: Policy, head: string, pr: number): Promise<Ci> {
     const run = await this.ciRun(policy, head, pr);
+    return this.ciJobs(policy, head, run);
+  }
+  // Check the same run whose actor and creation time were inspected.
+  async ciJobs(policy: Policy, head: string, run?: Json): Promise<Ci> {
     if (!run) return 'unknown';
     if (run.status !== 'completed') return 'waiting';
     if (run.conclusion === 'cancelled') return 'cancelled';
