@@ -241,11 +241,15 @@ export async function execute(rt: Execution, stage: Stage, hooks: Hooks = {}) {
       await book.recover(rt);
       continue;
     }
+    const resumed = live.input.manual?.kind === 'resume';
+    const confirmed = resumed && d.target.stop && d.target.stop !== c?.approval.confirmedStop;
+    // The merge job has no manual inputs. Persist a successful resumption, then
+    // let that job independently recheck the candidate and current protections.
     if (
       d.action === 'queue_merge' &&
-      c?.execution.status === 'stopped' &&
-      task.resume &&
-      d.target.stop
+      c &&
+      resumed &&
+      (['needs_human', 'failed', 'stopped'].includes(c.execution.status) || confirmed)
     ) {
       const ctx = new IssueSession(task, book, state(task, c, live));
       await ctx.save('waiting_merge', 'merge');
@@ -255,13 +259,33 @@ export async function execute(rt: Execution, stage: Stage, hooks: Hooks = {}) {
     const ctx = new IssueSession(task, book, state(task, c, live));
     const s = ctx.s;
     if (d.action === 'hold' || d.action === 'wait' || d.action === 'human') {
-      if (c && d.reason === 'manual_merge' && s.reasonCode !== 'manual_merge')
+      if (c && d.reason === 'manual_merge' && (confirmed || s.reasonCode !== 'manual_merge'))
         await ctx.save('waiting_merge', 'merge', 'manual_merge');
-      if (c && d.reason === 'ci_pending' && s.status !== 'waiting_ci')
+      if (c && d.reason === 'ci_pending' && (confirmed || s.status !== 'waiting_ci'))
         await ctx.save('waiting_ci', 'ci', 'ci_running');
-      if (!c && d.reason === 'waiting_dependency')
+      if (
+        d.reason === 'waiting_dependency' &&
+        (!c || (c.execution.status === 'waiting_dependency' && confirmed))
+      )
         await ctx.save('waiting_dependency', 'preflight', 'predecessor');
-      if (c && d.reason === 'ci_failed' && s.status !== 'ci_failed')
+      if (
+        d.reason === 'budget_exhausted' &&
+        s.base &&
+        s.base !== d.target.base &&
+        !(s.phase === 'base_refresh' && s.reasonCode === 'budget_exhausted')
+      ) {
+        const limits = rt.config.limits;
+        const refresh = (s.counts.base_refresh ?? 0) >= limits.refreshes;
+        await book.save(
+          { ...s, status: 'needs_human', phase: 'base_refresh', reasonCode: d.reason },
+          limits,
+          {
+            budget: refresh ? 'base_refresh' : 'requests',
+            limit: refresh ? limits.refreshes : limits.requests,
+          },
+        );
+      }
+      if (c && d.reason === 'ci_failed' && (confirmed || s.status !== 'ci_failed'))
         await ctx.save('ci_failed', 'ci', 'required_ci_failed');
       return d;
     }

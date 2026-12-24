@@ -193,10 +193,12 @@ test('실패한 최신 CI 시도만 보완하며 기준 변경 시 차례를 반
     o = x.observation;
   x.checkpoint.execution.status = 'ci_failed';
   o.candidate.run.conclusion = 'failure';
+  o.events.push(event(2, 'ai:stop'), event(3, 'ai:stop', 'unlabeled'));
   x.manual = { kind: 'ci', actor: 'writer', source: '42/1', head, failureVerified: true };
   action(x, 'human');
   x.manual.source = '42/2';
   action(x, 'repair');
+  x.checkpoint.approval.confirmedStop = 2;
   o.base.commit.sha = merged;
   action(x, 'hold');
   delete x.manual;
@@ -540,4 +542,16 @@ test('전환 비교 · v2 선행 계획의 반환 순서만 달라진 경우를 
     [1, 2],
   ])
     assert.equal(compare({ ...v2, snapshot, previous: { issues, pulls: [] } }).blocked, true);
+});
+test('사람 확인과 실패 뒤 새 중단은 검증을 마친 후보의 명시적 재개만 허용한다', () => {
+  for (const status of ['needs_human', 'failed']) {
+    const x = fixture(true);
+    Object.assign(x.checkpoint.execution, { status, reasonCode: 'execution_error' });
+    x.observation.events.push(event(2, 'ai:stop'), event(3, 'ai:stop', 'unlabeled'));
+    assert.equal(decide(x).reason, 'stop_confirmation');
+    x.manual = { kind: 'resume', actor: 'writer' };
+    action(x, 'queue_merge');
+    delete x.checkpoint.evidence.reviewed;
+    assert.equal(decide(x).reason, 'resume_required');
+  }
 });
