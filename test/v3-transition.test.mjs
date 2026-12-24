@@ -158,3 +158,77 @@ test('기존 v2 후속은 v3 인계 증빙만 읽고 실패한 최종 검사는 
   assert.equal((await check()).ready, false);
   assert.equal(row.body, before);
 });
+
+test('v2 복귀 후 최근 종료된 v3만 건너뛰며 미결·손상 기록과 별개로 v2를 대조한다', async (t) => {
+  const { reconcile } = await import('../src/reconcile.ts');
+  const { comment, state } = await import('./reconciliation-fixtures.mjs');
+  const f = fixture(t);
+  const { repo, key, config, policySHA } = f.rt;
+  await f.run();
+  const incomplete = structuredClone(f.local.comment);
+  await f.run('merge');
+  await f.run('followup');
+  assert.equal((await f.read()).execution.status, 'completed');
+  const saved = structuredClone(f.local.comment);
+  const legacy = {
+    ...state,
+    issue: 19,
+    policy: policySHA,
+    status: 'waiting_dependency',
+    base: undefined,
+    head: undefined,
+  };
+  const { call, list } = repo;
+  const messages = [],
+    sent = [];
+  let row = saved;
+  repo.list = async (path, k) => {
+    if (path.includes('/runs?created='))
+      return sent.map((id) => ({
+        display_title: 'AI 자동 개발 · 이슈 #' + id,
+        head_branch: config.base,
+        status: 'queued',
+      }));
+    if (path.startsWith('/issues?')) {
+      if (!path.endsWith('labels=ai%3Adevelop')) return [];
+      return path.includes('closed&since=')
+        ? [f.local.issue]
+        : [{ ...f.local.issue, number: 19, state: 'open', title: undefined, body: undefined }];
+    }
+    if (path === '/issues/7/comments') return [row];
+    if (path === '/issues/19/comments') return [comment(legacy, key)];
+    if (path === '/issues/19/events') return f.events;
+    if (path.startsWith('/issues/19/')) return [];
+    return list(path, k);
+  };
+  repo.call = async (path, method, body, ...args) => {
+    if (path === '/issues/19/parent') return null;
+    if (path.endsWith('/dispatches')) return sent.push(body.inputs.issue);
+    assert.equal(method ?? 'GET', 'GET');
+    return call(path, method, body, ...args);
+  };
+  const scan = () =>
+    reconcile(repo, config, key, Date.now(), policySHA, (line) => messages.push(line), true);
+  assert.deepEqual(
+    (await scan()).map((t) => t.id),
+    [19],
+  );
+  assert.deepEqual(sent, ['19']);
+  for (const invalid of [
+    incomplete,
+    { ...saved, body: saved.body.replace('-ai-state:', '-ai-state:x') },
+  ]) {
+    row = invalid;
+    messages.length = 0;
+    await assert.rejects(scan(), { code: 'dispatch_incomplete' });
+    assert.match(messages.join(' '), /#7 .*대조 불가/);
+  }
+  row = saved;
+  f.local.ci = 'failed';
+  await assert.rejects(scan(), { code: 'dispatch_incomplete' });
+  assert.deepEqual(sent, ['19']);
+  assert.deepEqual(f.local.comment, saved);
+  assert.equal(f.local.modelCalls, 2);
+  assert.equal(f.local.mergeCount, 1);
+  assert.equal(f.local.closeCount, 1);
+});
