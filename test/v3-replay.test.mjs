@@ -50,7 +50,8 @@ for (const same of [true, false]) {
       f.engine.state = 'closed';
       f.api.writer = async (name) => name === 'writer';
     }
-    let current = comment(f.prev);
+    const original = comment(f.prev);
+    let current = original;
     const waiting = { ...state, issue: 19, status: 'waiting_dependency', head: undefined };
     const { list, call } = f.api;
     const history = [];
@@ -91,7 +92,7 @@ for (const same of [true, false]) {
     history.length = 0;
     writes.dispatch = 0;
     let models = 0;
-    await run(
+    const result = await run(
       {
         config: f.policy,
         repo: f.api,
@@ -115,29 +116,88 @@ for (const same of [true, false]) {
       },
     );
     const saved = decode(current.body, state.repo, 17, key);
-    const ready = (await f.check()).ready;
+    assert.equal(result, undefined);
+    assert.equal(current.body, original.body);
+    assert.deepEqual(saved.counts, f.prev.counts);
+    assert.equal(saved.updatedAt, f.prev.updatedAt);
+    // Keeping an interruption is not proof. Re-read CI or the closing PR on every scan.
+    if (same) f.ci.conclusion = 'failure';
+    else f.direct.merged = false;
+    assert.equal((await f.check()).ready, false);
+    await scan();
+    assert.equal(writes.dispatch, 0);
+    if (same) f.ci.conclusion = 'success';
+    else f.direct.merged = true;
+    assert.equal((await f.check()).ready, true);
     await scan();
     await scan();
     assert.equal(models, 0);
-    assert.equal(saved.pending, undefined);
-    assert.equal(writes.other, 0);
-    assert.ok(writes.status <= 1);
-    assert.equal(writes.dispatch, Number(ready));
-    assert.deepEqual(saved.counts, f.prev.counts);
-    t.diagnostic(JSON.stringify({ models, writes, reason: saved.reasonCode }));
-    if (!ready) {
-      assert.equal(saved.reasonCode, same ? 'pr_changed' : 'pr_closed');
-      assert.equal(saved.status, 'needs_human');
-      assert.equal(writes.status, 1);
-      assert.ok(Date.parse(saved.updatedAt) > Date.parse(f.prev.updatedAt));
-    }
-    compare(
-      t,
-      { ready, dispatch: writes.dispatch },
-      { ready: false, dispatch: 0 },
-      { ready: true, dispatch: 1 },
-    );
+    assert.deepEqual(writes, { status: 0, other: 0, dispatch: 1 });
+    t.diagnostic(JSON.stringify({ models, writes, ready: true }));
   });
+}
+
+test('기존 엔진 PR 없이 별도 PR로 완료한 기록도 재개로 덮지 않는다', async () => {
+  const f = directFixture();
+  const writes = observe(f.api);
+  assert.equal((await f.check()).ready, true);
+  const result = await run(
+    {
+      config: f.policy,
+      repo: f.api,
+      pub: f.api,
+      key,
+      issue: 17,
+      runId: 145,
+      attempt: 1,
+      resume: true,
+      policySHA: state.policy,
+    },
+    'develop',
+  );
+  assert.equal(result, undefined);
+  assert.deepEqual(writes, { status: 0, other: 0, dispatch: 0 });
+});
+
+for (const pending of [false, true]) {
+  test(
+    '같은 HEAD로 머지된 엔진 PR은 ' +
+      (pending ? '미확정 머지 대조 뒤 ' : '') +
+      '필수 CI를 확인하고 완료한다',
+    async (t) => {
+      const { local, rt, hooks } = project(t, 'automatic');
+      rt.config.dependencies = { githubCompletion: true };
+      hooks.runner = () => ({ ok: true });
+      const s = await run(rt, 'develop', hooks);
+      await rt.repo.call('/pulls/8/merge', 'PUT', { sha: s.head });
+      Object.assign(local.issue, { state: 'closed', state_reason: 'completed' });
+      local.comment.body = comment(
+        {
+          ...s,
+          status: 'needs_human',
+          pending: pending ? { kind: 'merge', sha: s.head } : undefined,
+        },
+        rt.key,
+      ).body;
+      let checks = 0;
+      rt.repo.ci = async (_config, sha, n) => {
+        assert.equal(sha, s.head);
+        assert.equal(n, 8);
+        checks++;
+        return 'pass';
+      };
+      const result = await run(
+        { ...rt, resume: true, runId: 124, triggerLabel: undefined },
+        'develop',
+        hooks,
+      );
+      assert.equal(checks, 1);
+      assert.equal(result.status, 'completed');
+      assert.equal(result.pending, undefined);
+      assert.deepEqual(result.counts, s.counts);
+      assert.deepEqual([local.modelCalls, local.mergeCount, local.closeCount], [2, 1, 0]);
+    },
+  );
 }
 
 test('선행 관계 · 같은 집합의 반환 순서만 변경', async (t) => {
