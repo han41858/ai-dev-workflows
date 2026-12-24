@@ -12,7 +12,7 @@ import {
 } from './github/client.ts';
 import { result } from './preview.ts';
 import { planFor, childEvidence, scope } from './session.ts';
-import { Journal } from './github/journal.ts';
+import { Journal, SignedV3Record } from './github/journal.ts';
 import { Halt, hash, isSha, positive, requireThat, type Policy, type State } from './policy.ts';
 import { errorCode, GithubUnavailable } from './diagnostic.ts';
 
@@ -161,9 +161,25 @@ export async function reconcile(
       );
       if (history.some((r) => r.status !== 'completed')) continue;
       if (!automatic && history.some((r) => Date.parse(r.created_at) > now - 180000)) continue;
-      const state = await new Journal(repo, id, key).predecessor(
-        issue.state === 'closed' && c.dependencies?.githubCompletion === true,
-      );
+      let state;
+      try {
+        state = await new Journal(repo, id, key).predecessor(
+          issue.state === 'closed' && c.dependencies?.githubCompletion === true,
+        );
+      } catch (error) {
+        // A rollback can leave completed v3 issues in the recent-closure scan.
+        // Verify the signed engine completion without ever resuming the record.
+        if (
+          error instanceof SignedV3Record &&
+          issue.state === 'closed' &&
+          issue.state_reason === 'completed' &&
+          policy &&
+          (await completion(repo, c, key, policy, id, 'dependency', undefined, true)).source ===
+            'engine'
+        )
+          continue;
+        throw error;
+      }
       if (issue.state === 'closed' && (!state?.pullNumber || state.status === 'completed'))
         continue;
       if (!developmentLabel(issue)) continue;
@@ -264,7 +280,9 @@ export async function reconcile(
       });
     } catch {
       errors++;
-      console.log('이슈 #' + issue.number + ' · 상태 대조 불가');
+      const message = '이슈 #' + issue.number + ' · 상태 대조 불가';
+      console.log(message);
+      summary?.('- ' + message);
     }
   }
   for (const task of work.sort((a, b) => a.order.localeCompare(b.order))) {
