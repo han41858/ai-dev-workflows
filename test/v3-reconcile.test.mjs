@@ -323,3 +323,130 @@ test('같은 요청이 진행 없이 남으면 재전송하지 않고 대조 실
   assert.equal(f.local.modelCalls, 0);
   assert.match(f.messages.join(' '), /dispatch_stalled/);
 });
+
+test('혼합 대조에서 기록이 없는 이슈에 실행기를 단정하지 않는다', async (t) => {
+  const f = graph(t, 7);
+  await f.scan();
+  assert.equal(f.sent.length, 0);
+  assert.match(f.messages.join(' '), /서명된 상태가 없습니다/);
+  assert.doesNotMatch(f.messages.join(' '), /v3 승인/);
+});
+
+// Share signed checkpoints and PR facts across isolated Git fixtures. The
+// comparison endpoint models commits merged into the common base.
+function connect(child, parents, manual) {
+  const repo = child.rt.repo,
+    { call, list } = repo;
+  const prior = parents.map((p) => p.local);
+  repo.list = async (p, ...args) => {
+    for (const a of prior)
+      if (p === '/issues/' + a.issue.number + '/comments') return a.comment ? [a.comment] : [];
+    if (
+      manual &&
+      (p === '/issues/17/events' ||
+        p.startsWith('/actions/runs/41/') ||
+        (p.startsWith('/pulls?state=open&head=') && p.endsWith('issue-17')))
+    )
+      return manual.api.list(p);
+    return list(p, ...args);
+  };
+  repo.call = async (p, ...args) => {
+    for (const a of prior) {
+      if (p === '/issues/' + a.issue.number) return structuredClone(a.issue);
+      if (a.pr && p === '/pulls/' + a.pr.number) return structuredClone(a.pr);
+      if (a.pr?.merged && p.startsWith('/compare/' + a.pr.merge_commit_sha + '...'))
+        return { status: 'ahead', merge_base_commit: { sha: a.pr.merge_commit_sha } };
+    }
+    if (manual && p.startsWith('/compare/') && p.includes('...' + manual.engine.head.sha))
+      return manual.comparison;
+    return call(p, ...args);
+  };
+  if (manual)
+    Object.assign(repo, {
+      ciRun: manual.api.ciRun,
+      ciJobs: manual.api.ciJobs,
+      closingPulls: manual.api.closingPulls,
+    });
+}
+for (const human of [false, true])
+  test(
+    '통합 · A ' + (human ? '수동 인계' : '엔진 완료') + ' 후 늦은 재개와 B·C 병렬 시작, D 합류',
+    async (t) => {
+      const a = graph(t, 17),
+        b = graph(t, 7, [17]),
+        c = graph(t, 27, [17]),
+        d = graph(t, 37, [7, 27]);
+      const manual = human ? handoverFixture() : undefined;
+      connect(b, [a], manual);
+      connect(c, [a], manual);
+      connect(d, [b, c]);
+      for (const f of [b, c, d]) assert.equal((await f.run()).reason, 'waiting_dependency');
+      if (human) a.local.ci = 'fail';
+      await a.run();
+      if (manual) {
+        const stop = Date.parse((await a.read()).interruptions.at(-1).at);
+        const at = (n) => new Date(stop + n * 1000).toISOString();
+        manual.events[1].created_at = at(1);
+        manual.events[2].created_at = at(5);
+        manual.ci.head_commit.timestamp = at(2);
+        manual.ci.created_at = at(3);
+        manual.engine.merged_at = at(4);
+        manual.comparison.merge_base_commit.sha = a.local.pr.head.sha;
+        Object.assign(a.local.pr, manual.engine);
+        finish(a.local.issue);
+        const { call } = a.rt.repo;
+        a.rt.repo.call = async (p, ...args) =>
+          p === '/pulls/18'
+            ? structuredClone(a.local.pr)
+            : p.startsWith('/compare/' + a.local.pr.merge_commit_sha + '...')
+              ? { status: 'ahead', merge_base_commit: { sha: a.local.pr.merge_commit_sha } }
+              : call(p, ...args);
+        a.events.push(...manual.events.slice(1).map((e, i) => ({ ...e, id: i + 2 })));
+        manual.jobs[0].conclusion = 'failure';
+        await b.scan();
+        assert.equal(b.sent.length, 0);
+        manual.jobs[0].conclusion = 'success';
+      } else {
+        await a.run('merge');
+        await a.run('followup');
+      }
+      const before = a.local.comment.body;
+      await a.run('issue', {
+        resume: true,
+        actor: 'maintainer',
+        runId: 125,
+        triggerLabel: undefined,
+      });
+      assert.equal(a.local.comment.body, before);
+      assert.equal(a.local.modelCalls, 2);
+      async function start(f) {
+        await f.scan();
+        await f.scan();
+        assert.equal(f.sent.length, 1);
+        const extra = { checkpoint: f.sent[0].checkpoint, triggerLabel: undefined };
+        assert.equal((await f.run('issue', extra)).action, 'queue_merge');
+        assert.equal((await f.run('issue', extra)).reason, 'stale_state');
+        assert.equal(f.local.modelCalls, 2);
+      }
+      // The reconciler is serialized. Start C inside B's first model call, while B is still developing.
+      const request = b.hooks.request;
+      let started = false;
+      b.hooks.request = async (...args) => {
+        if (started) return request(...args);
+        started = true;
+        await start(c);
+        return request(...args);
+      };
+      await start(b);
+      assert.equal(c.local.modelCalls, 2);
+      for (const f of [b, c]) {
+        await d.scan();
+        assert.equal(d.sent.length, 0);
+        await f.run('merge');
+        await f.run('followup');
+        assert.equal(f.local.mergeCount, 1);
+        assert.equal(f.local.closeCount, 1);
+      }
+      await start(d);
+    },
+  );

@@ -9,6 +9,7 @@ export function fixture(t, name = 'automatic', n = 7) {
   rt.issue = local.issue.number = n;
   const map = (p) =>
     p
+      .replace('/issues/' + (n + 1) + '/comments', '/issues/8/comments')
       .replace('/issues/' + n + '/', '/issues/7/')
       .replace('/pulls/' + (n + 1), '/pulls/8')
       .replace(new RegExp('^/issues/' + n + '$'), '/issues/7');

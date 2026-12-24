@@ -517,7 +517,11 @@ export async function reconcileV3(
       }
       const state = await new CheckpointJournal(repo, id, key).load();
       if (!state || state.version !== 3) {
-        note('v3 승인 기록 확인 필요');
+        note(
+          state
+            ? '기존 실행기에서 승인 기록을 확인하세요.'
+            : '서명된 상태가 없습니다. 기존 작업과 사용량을 확인한 뒤 필요한 경우 개발 라벨을 다시 부여하세요.',
+        );
         continue;
       }
       const e = state.execution;
