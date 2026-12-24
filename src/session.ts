@@ -108,6 +108,37 @@ export async function start(rt: Runtime, mode: 'develop' | 'complete') {
     ['needs_human', 'failed', 'stopped', 'ci_failed'].includes(prior.status)
   )
     return;
+  // v2 uses the signed interruption's updatedAt as its time evidence. Keep a late
+  // resume out of the saving/error path, even when GitHub evidence is still settling.
+  // Only the original merged candidate can need engine completion here. Pending writes
+  // always go through reconcile. Dependency verification stays in assessCompletion.
+  if (
+    prior &&
+    c.dependencies?.githubCompletion &&
+    issue.state === 'closed' &&
+    issue.state_reason === 'completed' &&
+    ['needs_human', 'failed', 'ci_failed'].includes(prior.status) &&
+    !prior.pending &&
+    !prior.mergedSha
+  ) {
+    const pr =
+      prior.pullNumber && prior.head ? await repo.call('/pulls/' + prior.pullNumber) : undefined;
+    if (
+      !pr ||
+      pr.number !== prior.pullNumber ||
+      pr.merged !== true ||
+      pr.head?.sha !== prior.head
+    ) {
+      if (process.env.GITHUB_STEP_SUMMARY)
+        appendFileSync(
+          process.env.GITHUB_STEP_SUMMARY,
+          '이슈 #' +
+            n +
+            ' · 완료로 닫힌 이슈의 중단 기록과 사용량을 보존했습니다. 선행 조건 충족 여부는 후속 작업 대조에서 확인하세요.\n',
+        );
+      return;
+    }
+  }
   const label = developmentLabel(issue);
   const grant = label && (await approval(repo, issue, label));
   requireThat(prior || grant, 'unapproved', '개발 승인자를 확인할 수 없습니다.');
