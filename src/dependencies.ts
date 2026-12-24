@@ -1,5 +1,5 @@
 import { isSha, positive, requireThat, type Policy, type State } from './policy.ts';
-import type { GitHub, Json } from './github/client.ts';
+import { matchesPull, type GitHub, type Json } from './github/client.ts';
 
 // Markdown list, quote, task and heading markers and emphasis do not change what a line declares.
 const marker = /^(?:>\s*|[-*+]\s+|\d{1,9}[.)]\s+|\[[ xX]\]\s+|#{1,6}\s+)/;
@@ -90,9 +90,12 @@ export async function mergedOnBase(repo: GitHub, c: Policy, n: number, interrupt
     !isSha(pr.merge_commit_sha)
   )
     return false;
+  return reachable(repo, c, pr.merge_commit_sha);
+}
+async function reachable(repo: GitHub, c: Policy, sha: string) {
   const tip = await repo.head(c.base);
   if (!isSha(tip)) return false;
-  const sha = pr.merge_commit_sha;
+
   if (tip === sha) return true;
   const compare = await repo.call(
     '/compare/' + sha + '...' + tip + '?per_page=1',
@@ -116,4 +119,64 @@ export async function completedOnGitHub(repo: GitHub, c: Policy, issue: Json, in
       return true;
   }
   return false;
+}
+
+// Only called after verifying the journal, interruption, issue scope, order and policy.
+// No state is changed. In particular the old review cannot authorize the new HEAD.
+export async function manualHandover(repo: GitHub, c: Policy, issue: Json, s: State, pr: Json) {
+  const head = pr.head?.sha;
+  const branch = 'ai/issue-' + issue.number;
+  if (
+    !issue.node_id ||
+    pr.number !== s.pullNumber ||
+    pr.merged !== true ||
+    pr.state !== 'closed' ||
+    !isSha(s.head) ||
+    !isSha(head) ||
+    head === s.head ||
+    !isSha(pr.merge_commit_sha) ||
+    !matchesPull(pr, c.repository, branch, c.base, head) ||
+    !pr.body?.includes('<!-- ai-dev-workflows ' + c.repository + ' issue ' + issue.number + ' -->')
+  )
+    return false;
+  const links = [...(await repo.closingPulls(issue.node_id))];
+  if (links.length !== 1 || links[0] !== pr.number) return false;
+  const events = await repo.list('/issues/' + issue.number + '/events');
+  const changes = events.filter(
+    (e) => e.label?.name === 'ai:stop' && ['labeled', 'unlabeled'].includes(e.event),
+  );
+  const stop = changes.at(-2);
+  if (stop?.event !== 'labeled' || changes.at(-1)?.event !== 'unlabeled') return false;
+  const time = Date.parse(stop.created_at);
+  const run = await repo.ciRun(c, head, pr.number);
+  // Use the original PR event actor, never the rerun requester or Git author strings.
+  if (
+    !run ||
+    run.head_sha !== head ||
+    run.head_commit?.id !== head ||
+    run.head_branch !== branch ||
+    !(
+      Date.parse(s.updatedAt) < time &&
+      time < Date.parse(run.head_commit.timestamp) &&
+      Date.parse(run.head_commit.timestamp) <= Date.parse(run.created_at) &&
+      Date.parse(run.created_at) <= Date.parse(pr.merged_at)
+    )
+  )
+    return false;
+  const actors = [stop.actor, run.actor, pr.merged_by];
+  if (actors.some((a) => a?.type !== 'User' || !a.login)) return false;
+  for (const login of new Set<string>(actors.map((a) => a.login)))
+    if (!(await repo.writer(login))) return false;
+  const diff = await repo.call(
+    '/compare/' + s.head + '...' + head + '?per_page=1',
+    'GET',
+    undefined,
+    true,
+  );
+  return (
+    diff?.status === 'ahead' &&
+    diff.merge_base_commit?.sha === s.head &&
+    (await reachable(repo, c, pr.merge_commit_sha)) &&
+    (await repo.ciJobs(c, head, run)) === 'pass'
+  );
 }

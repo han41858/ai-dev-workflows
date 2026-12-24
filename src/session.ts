@@ -1,4 +1,4 @@
-import { blockers, mergedOnBase, completedOnGitHub } from './dependencies.ts';
+import { manualHandover, blockers, mergedOnBase, completedOnGitHub } from './dependencies.ts';
 import {
   charge,
   canExtendDevelopment,
@@ -561,7 +561,7 @@ export async function planFor(
 
 type ChildEvidence =
   | { source: 'engine'; record: State }
-  | { source: 'direct' | 'github'; record?: State }
+  | { source: 'handover' | 'direct' | 'github'; record?: State }
   | { source: undefined; record?: State; reason: string };
 
 export async function verifiedChild(...args: Parameters<typeof childEvidence>) {
@@ -607,21 +607,34 @@ export async function childEvidence(
   }
 
   if (predecessor?.status !== 'completed') {
-    // Only a separate PR can replace abandoned work. Never downgrade engine completion checks.
+    // Read-only dependency evidence. Never downgrade signed engine completion checks.
     if (predecessor?.mergedSha) return wait('엔진 머지 기록을 확인하세요.');
+    if (predecessor) {
+      const ref = config.repository.split('/')[0] + ':' + branch(n);
+      if ((await repo.list('/pulls?state=open&head=' + encodeURIComponent(ref))).length)
+        return wait('엔진 작업 브랜치의 열린 PR을 확인하세요.');
+    }
     if (predecessor?.pullNumber) {
       const prior = await repo.call('/pulls/' + predecessor.pullNumber);
+      if (prior.merged === true) {
+        if (!(await manualHandover(repo, config, prevIssue, predecessor, prior)))
+          return wait(
+            '엔진 PR #' +
+              predecessor.pullNumber +
+              '의 수동 인계 기록과 최종 HEAD 필수 CI, 기준 브랜치 머지를 확인하세요.',
+          );
+        return { source: 'handover', record: predecessor };
+      }
       if (
         prior.number !== predecessor.pullNumber ||
         prior.state !== 'closed' ||
         prior.merged !== false
       )
-        return wait('엔진 PR #' + predecessor.pullNumber + '이 미머지 상태로 닫혔는지 확인하세요.');
-    }
-    if (predecessor) {
-      const ref = config.repository.split('/')[0] + ':' + branch(n);
-      if ((await repo.list('/pulls?state=open&head=' + encodeURIComponent(ref))).length)
-        return wait('엔진 작업 브랜치의 열린 PR을 확인하세요.');
+        return wait(
+          '엔진 PR #' +
+            predecessor.pullNumber +
+            '의 인계 머지 또는 별도 PR을 위한 미머지 종료를 확인하세요.',
+        );
     }
     if (!(await completedOnGitHub(repo, config, prevIssue, predecessor)))
       return wait(

@@ -34,6 +34,17 @@ for (const name of ['automatic', 'manual']) {
     assert.deepEqual(doc.on.push.branches, [JSON.parse(readConfig(name)).base]);
     assert.match(doc.jobs.reconcile.if, /github.ref_protected/);
     assert.match(doc.jobs.reconcile.if, /github.event.deleted == false/);
+    assert.deepEqual(doc.on.issues.types, ['closed', 'reopened', 'edited', 'unlabeled']);
+    assert.match(doc.jobs.reconcile.if, /github.event.label.name == 'ai:stop'/);
+    const oldPush = expected
+      .replace('edited, unlabeled]', 'edited]')
+      .split('\n')
+      .filter((line) => !line.includes('github.event.label.name'))
+      .join('\n');
+    writeFileSync(path, oldPush);
+    assert.throws(() => check(root), { code: 'caller' });
+    assert.equal(install(root, previous, true), 1);
+    assert.equal(readFileSync(path, 'utf8'), expected);
     const legacy = readFileSync('test/fixtures/reconcile-target.yml', 'utf8')
       .replace('ENGINE_SHA', previous)
       .replace('CI_WORKFLOW_NAME', () => "'" + doc.on.workflow_run.workflows[0] + "'");
@@ -100,7 +111,7 @@ test('대조 호출부는 필수 CI 완료에서도 시작하고 CI 표시 이�
     'ai-preview-ready-v1',
     'ai-dependencies-changed-v1',
   ]);
-  assert.deepEqual(doc.on.issues.types, ['closed', 'reopened', 'edited']);
+  assert.deepEqual(doc.on.issues.types, ['closed', 'reopened', 'edited', 'unlabeled']);
   assert.deepEqual(doc.concurrency, { group: 'ai-reconcile', queue: 'max' });
   assert.equal(doc.jobs.reconcile.steps.length, 1);
   assert.equal(doc.jobs.reconcile.steps[0].with.stage, 'reconcile');
