@@ -1,4 +1,11 @@
-import { manualHandover, blockers, mergedOnBase, completedOnGitHub } from './dependencies.ts';
+import {
+  assessCompletion,
+  blockers,
+  mergedOnBase,
+  scope,
+  branch,
+  type ChildEvidence,
+} from './dependencies.ts';
 import {
   charge,
   canExtendDevelopment,
@@ -23,10 +30,7 @@ import {
 import { Journal, display } from './github/journal.ts';
 import { appendFileSync } from 'node:fs';
 
-export function scope(issue: Json) {
-  return hash(JSON.stringify([issue.title, issue.body ?? '']));
-}
-export const branch = (n: number) => 'ai/issue-' + n;
+export { scope, branch };
 export interface Runtime {
   config: Policy;
   repo: GitHub;
@@ -559,11 +563,6 @@ export async function planFor(
   return { plan, ready: true };
 }
 
-type ChildEvidence =
-  | { source: 'engine'; record: State }
-  | { source: 'handover' | 'direct' | 'github'; record?: State }
-  | { source: undefined; record?: State; reason: string };
-
 export async function verifiedChild(...args: Parameters<typeof childEvidence>) {
   return !!(await childEvidence(...args)).source;
 }
@@ -576,95 +575,7 @@ export async function childEvidence(
   n: number,
   order?: string,
   githubCompletion = false,
-): Promise<ChildEvidence> {
+): Promise<ChildEvidence<State>> {
   const predecessor = await new Journal(repo, n, key).predecessor(githubCompletion);
-  const wait = (detail: string): ChildEvidence => ({
-    source: undefined,
-    record: predecessor,
-    reason: '선행 이슈 #' + n + ' · ' + detail,
-  });
-  if (predecessor?.pending) return wait('미확정 작업이 남아 있습니다.');
-  if (githubCompletion && predecessor?.status === 'stopped')
-    return wait('stopped 상태는 수동 인계 대상에 포함되지 않습니다.');
-  if (
-    predecessor?.status !== 'completed' &&
-    (!githubCompletion ||
-      // Read-only parent verifiers may expose only the signed completion APIs.
-      typeof repo.closingPulls !== 'function' ||
-      typeof repo.head !== 'function' ||
-      (predecessor && !['needs_human', 'failed', 'ci_failed'].includes(predecessor.status)))
-  )
-    return wait('엔진 완료를 기다리고 있습니다.');
-  const prevIssue = await repo.call('/issues/' + n);
-  if (prevIssue.number !== n || prevIssue.pull_request || has(prevIssue, 'ai:stop'))
-    return wait('이슈 또는 중단 라벨을 확인하세요.');
-  if (prevIssue.state !== 'closed') return wait('완료를 기다리고 있습니다.');
-  if (prevIssue.state_reason !== 'completed') return wait('완료로 종료되지 않았습니다.');
-  if (predecessor) {
-    if (order && predecessor.parentOrder !== order) return wait('기존 하위 이슈 순서와 다릅니다.');
-    if (predecessor.policy !== policy)
-      return wait('기록 당시의 .github/ai-development.json 설정과 다릅니다.');
-    if (predecessor.scope !== scope(prevIssue))
-      return wait('기록 당시의 이슈 제목 또는 본문과 다릅니다.');
-  }
-
-  if (predecessor?.status !== 'completed') {
-    // Read-only dependency evidence. Never downgrade signed engine completion checks.
-    if (predecessor?.mergedSha) return wait('엔진 머지 기록을 확인하세요.');
-    if (predecessor) {
-      const ref = config.repository.split('/')[0] + ':' + branch(n);
-      if ((await repo.list('/pulls?state=open&head=' + encodeURIComponent(ref))).length)
-        return wait('엔진 작업 브랜치의 열린 PR을 확인하세요.');
-    }
-    if (predecessor?.pullNumber) {
-      const prior = await repo.call('/pulls/' + predecessor.pullNumber);
-      if (prior.merged === true) {
-        if (!(await manualHandover(repo, config, prevIssue, predecessor, prior)))
-          return wait(
-            '엔진 PR #' +
-              predecessor.pullNumber +
-              '의 수동 인계 순서(ai:stop 추가 → 새 커밋 → 필수 CI 통과 → 기준 브랜치 머지)와 종료 연결을 확인하세요.',
-          );
-        return { source: 'handover', record: predecessor };
-      }
-      if (
-        prior.number !== predecessor.pullNumber ||
-        prior.state !== 'closed' ||
-        prior.merged !== false
-      )
-        return wait(
-          '엔진 PR #' +
-            predecessor.pullNumber +
-            '의 인계 머지 또는 별도 PR을 위한 미머지 종료를 확인하세요.',
-        );
-    }
-    if (!(await completedOnGitHub(repo, config, prevIssue, predecessor)))
-      return wait(
-        predecessor
-          ? '중단 후 이슈를 종료한 별도 PR의 기준 브랜치 머지를 확인할 수 없습니다.'
-          : '이슈를 종료한 PR의 기준 브랜치 머지를 확인할 수 없습니다.',
-      );
-    return { source: predecessor ? 'direct' : 'github', record: predecessor };
-  }
-  if (
-    !predecessor.pullNumber ||
-    !predecessor.base ||
-    !predecessor.head ||
-    !predecessor.mergedSha ||
-    predecessor.reviewed !== proof(predecessor.base, predecessor.head) ||
-    predecessor.reviewed !== predecessor.validated
-  )
-    return wait('엔진 완료 근거를 확인할 수 없습니다.');
-  const pr = await repo.call('/pulls/' + predecessor.pullNumber);
-  if (
-    pr.number !== predecessor.pullNumber ||
-    !pr.merged ||
-    !pr.body?.includes('<!-- ai-dev-workflows ' + config.repository + ' issue ' + n + ' -->') ||
-    pr.merge_commit_sha !== predecessor.mergedSha ||
-    !matchesPull(pr, config.repository, branch(n), config.base, predecessor.head) ||
-    (await repo.ci(config, predecessor.head, pr.number)) !== 'pass'
-  )
-    return wait('엔진 완료 근거를 확인할 수 없습니다.');
-
-  return { source: 'engine', record: predecessor };
+  return assessCompletion(repo, config, policy, n, order, githubCompletion, predecessor, 'v2');
 }

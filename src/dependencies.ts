@@ -1,5 +1,5 @@
-import { isSha, positive, requireThat, type Policy, type State } from './policy.ts';
-import { matchesPull, type GitHub, type Json } from './github/client.ts';
+import { hash, proof, isSha, positive, requireThat, type Policy, type State } from './policy.ts';
+import { has, matchesPull, type GitHub, type Json } from './github/client.ts';
 
 // Markdown list, quote, task and heading markers and emphasis do not change what a line declares.
 const marker = /^(?:>\s*|[-*+]\s+|\d{1,9}[.)]\s+|\[[ xX]\]\s+|#{1,6}\s+)/;
@@ -71,11 +71,18 @@ export async function blockers(repo: GitHub, issue: Json, body: boolean) {
   return { issues, pulls: [...refs.pulls] };
 }
 
-export async function mergedOnBase(repo: GitHub, c: Policy, n: number, interrupted?: State) {
+export async function mergedOnBase(
+  repo: GitHub,
+  c: Policy,
+  n: number,
+  interrupted?: CompletionRecord,
+  version: 'v2' | 'v3' = 'v2',
+) {
   const pr = await repo.call('/pulls/' + n, 'GET', undefined, true);
   if (
     !pr ||
     pr.number !== n ||
+    (version === 'v3' && pr.state !== 'closed') ||
     (interrupted !== undefined &&
       // Reopened issues can have older closing references. Require positive time evidence.
       (!(Date.parse(pr.merged_at) > Date.parse(interrupted.updatedAt)) ||
@@ -106,7 +113,13 @@ export async function reachable(repo: GitHub, c: Policy, sha: string) {
   return compare?.status === 'ahead' && compare.merge_base_commit?.sha === sha;
 }
 
-export async function completedOnGitHub(repo: GitHub, c: Policy, issue: Json, interrupted?: State) {
+export async function completedOnGitHub(
+  repo: GitHub,
+  c: Policy,
+  issue: Json,
+  interrupted?: CompletionRecord,
+  version: 'v2' | 'v3' = 'v2',
+) {
   if (
     !issue.node_id ||
     issue.pull_request ||
@@ -115,7 +128,10 @@ export async function completedOnGitHub(repo: GitHub, c: Policy, issue: Json, in
   )
     return false;
   for (const number of await repo.closingPulls(issue.node_id)) {
-    if (number !== interrupted?.pullNumber && (await mergedOnBase(repo, c, number, interrupted)))
+    if (
+      number !== interrupted?.pullNumber &&
+      (await mergedOnBase(repo, c, number, interrupted, version))
+    )
       return true;
   }
   return false;
@@ -123,7 +139,13 @@ export async function completedOnGitHub(repo: GitHub, c: Policy, issue: Json, in
 
 // Only called after verifying the journal, interruption, issue scope, order and policy.
 // No state is changed. In particular the old review cannot authorize the new HEAD.
-export async function manualHandover(repo: GitHub, c: Policy, issue: Json, s: State, pr: Json) {
+export async function manualHandover(
+  repo: GitHub,
+  c: Policy,
+  issue: Json,
+  s: CompletionRecord,
+  pr: Json,
+) {
   const head = pr.head?.sha;
   const branch = 'ai/issue-' + issue.number;
   if (
@@ -184,4 +206,140 @@ export async function manualHandover(repo: GitHub, c: Policy, issue: Json, s: St
     (await reachable(repo, c, pr.merge_commit_sha)) &&
     (await repo.ciJobs(c, head, run)) === 'pass'
   );
+}
+
+export function scope(issue: Json) {
+  return hash(JSON.stringify([issue.title, issue.body ?? '']));
+}
+export const branch = (n: number) => 'ai/issue-' + n;
+
+export type CompletionRecord = Pick<
+  State,
+  | 'issue'
+  | 'status'
+  | 'updatedAt'
+  | 'pending'
+  | 'policy'
+  | 'scope'
+  | 'parentOrder'
+  | 'base'
+  | 'head'
+  | 'pullNumber'
+  | 'validated'
+  | 'reviewed'
+  | 'mergedSha'
+>;
+
+export type ChildEvidence<T extends CompletionRecord> =
+  | { source: 'engine'; record: T }
+  | { source: 'handover' | 'direct' | 'github'; record?: T }
+  | { source: undefined; record?: T; reason: string };
+
+// The caller authenticates the journal. This read-only check never grants an action.
+export async function assessCompletion<T extends CompletionRecord>(
+  repo: GitHub,
+  config: Policy,
+  policy: string,
+  n: number,
+  order: string | undefined,
+  githubCompletion: boolean,
+  predecessor: T | undefined,
+  version: 'v2' | 'v3',
+): Promise<ChildEvidence<T>> {
+  const wait = (detail: string): ChildEvidence<T> => ({
+    source: undefined,
+    record: predecessor,
+    reason: '선행 이슈 #' + n + ' · ' + detail,
+  });
+  if (predecessor?.pending) return wait('미확정 작업이 남아 있습니다.');
+  if (githubCompletion && predecessor?.status === 'stopped')
+    return wait('stopped 상태는 수동 인계 대상에 포함되지 않습니다.');
+  if (
+    predecessor?.status !== 'completed' &&
+    (!githubCompletion ||
+      // Read-only parent verifiers may expose only the signed completion APIs.
+      typeof repo.closingPulls !== 'function' ||
+      typeof repo.head !== 'function' ||
+      (predecessor && !['needs_human', 'failed', 'ci_failed'].includes(predecessor.status)))
+  )
+    return wait('엔진 완료를 기다리고 있습니다.');
+  const prevIssue = await repo.call('/issues/' + n);
+  if (prevIssue.number !== n || prevIssue.pull_request || has(prevIssue, 'ai:stop'))
+    return wait('이슈 또는 중단 라벨을 확인하세요.');
+  if (prevIssue.state !== 'closed') return wait('완료를 기다리고 있습니다.');
+  if (prevIssue.state_reason !== 'completed') return wait('완료로 종료되지 않았습니다.');
+  if (predecessor) {
+    if (order && predecessor.parentOrder !== order) return wait('기존 하위 이슈 순서와 다릅니다.');
+    if (predecessor.policy !== policy)
+      return wait('기록 당시의 .github/ai-development.json 설정과 다릅니다.');
+    if (predecessor.scope !== scope(prevIssue))
+      return wait('기록 당시의 이슈 제목 또는 본문과 다릅니다.');
+  }
+
+  if (predecessor?.status !== 'completed') {
+    // Read-only dependency evidence. Never downgrade signed engine completion checks.
+    if (predecessor?.mergedSha) return wait('엔진 머지 기록을 확인하세요.');
+    if (predecessor) {
+      const ref = config.repository.split('/')[0] + ':' + branch(n);
+      if ((await repo.list('/pulls?state=open&head=' + encodeURIComponent(ref))).length)
+        return wait('엔진 작업 브랜치의 열린 PR을 확인하세요.');
+    }
+    if (predecessor?.pullNumber) {
+      const prior = await repo.call('/pulls/' + predecessor.pullNumber);
+      if (prior.merged === true) {
+        if (!(await manualHandover(repo, config, prevIssue, predecessor, prior)))
+          return wait(
+            '엔진 PR #' +
+              predecessor.pullNumber +
+              '의 수동 인계 순서(ai:stop 추가 → 새 커밋 → 필수 CI 통과 → 기준 브랜치 머지)와 종료 연결을 확인하세요.',
+          );
+        return { source: 'handover', record: predecessor };
+      }
+      if (
+        prior.number !== predecessor.pullNumber ||
+        prior.state !== 'closed' ||
+        prior.merged !== false
+      )
+        return wait(
+          '엔진 PR #' +
+            predecessor.pullNumber +
+            '의 인계 머지 또는 별도 PR을 위한 미머지 종료를 확인하세요.',
+        );
+    }
+    if (!(await completedOnGitHub(repo, config, prevIssue, predecessor, version)))
+      return wait(
+        predecessor
+          ? '중단 후 이슈를 종료한 별도 PR의 기준 브랜치 머지를 확인할 수 없습니다.'
+          : '이슈를 종료한 PR의 기준 브랜치 머지를 확인할 수 없습니다.',
+      );
+    return { source: predecessor ? 'direct' : 'github', record: predecessor };
+  }
+  if (
+    !predecessor.pullNumber ||
+    !predecessor.base ||
+    !predecessor.head ||
+    !predecessor.mergedSha ||
+    predecessor.reviewed !== proof(predecessor.base, predecessor.head) ||
+    predecessor.reviewed !== predecessor.validated
+  )
+    return wait('엔진 완료 근거를 확인할 수 없습니다.');
+  const pr = await repo.call('/pulls/' + predecessor.pullNumber);
+  if (
+    pr.number !== predecessor.pullNumber ||
+    !pr.merged ||
+    !pr.body?.includes('<!-- ai-dev-workflows ' + config.repository + ' issue ' + n + ' -->') ||
+    pr.merge_commit_sha !== predecessor.mergedSha ||
+    !matchesPull(pr, config.repository, branch(n), config.base, predecessor.head) ||
+    (version === 'v3' &&
+      (pr.merged !== true ||
+        pr.state !== 'closed' ||
+        !isSha(predecessor.base) ||
+        !isSha(predecessor.head) ||
+        !isSha(predecessor.mergedSha) ||
+        !(await reachable(repo, config, predecessor.mergedSha)))) ||
+    (await repo.ci(config, predecessor.head, pr.number)) !== 'pass'
+  )
+    return wait('엔진 완료 근거를 확인할 수 없습니다.');
+
+  return { source: 'engine', record: predecessor };
 }
