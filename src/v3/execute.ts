@@ -56,13 +56,15 @@ class IssueSession extends Session {
       id = await book.beginModel(rt, kind, s.head ?? s.base!, sequence);
       s.counts.requests = sequence;
     };
-    this.afterModel = async (known) => book.endModel(rt, id, known);
+    this.afterModel = async (known) => book.endModel(rt, id, known, s);
   }
   override async plan() {
     const last = this.book.last;
     const c = await load(this.book);
     requireThat(last === this.book.last, 'stale_state', '승인 기록이 변경됐습니다.');
     requireThat(c, 'checkpoint_conflict', '승인 기록을 확인하세요.');
+    // Check the live consumer’s dependencies without clearing its durable reservation.
+    if (this.book.received(c)) delete c.execution.reservation;
     const { decision } = await current({ ...this.rt, resume: false }, c, false);
     return {
       plan: this.s.plan!,
@@ -303,7 +305,8 @@ export async function execute(rt: Execution, stage: Stage, hooks: Hooks = {}) {
       const last = book.last;
       const latest = await load(book);
       requireThat(last === book.last, 'stale_state', '기록이 변경됐습니다.');
-      if (latest?.execution.reservation) return (await current(task, latest, false)).decision;
+      if (latest?.execution.reservation && !book.received(latest))
+        return (await current(task, latest, false)).decision;
       if (!latest || latest.execution.status === 'completed') throw error;
       s.reasonDetailCode = error instanceof ModelHold ? error.reasonDetailCode : undefined;
       s.status = error instanceof Halt && error.code === 'stopped' ? 'stopped' : 'needs_human';
