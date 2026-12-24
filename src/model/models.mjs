@@ -261,6 +261,14 @@ export function createModels({
       let requiredStatus;
       let originalFindings = [];
       let nextMessage = context;
+      // Edits from well-formed in_progress responses, in order. Nothing is applied until completed.
+      const submitted = [];
+      let submissions = 0;
+      const progress = () => ({
+        submissions,
+        edits: submitted.length,
+        paths: [...new Set(submitted.map(({ path }) => path))],
+      });
       const isCodex = agent === 'codex';
       requireModelNames([agent]);
       const model = names[agent];
@@ -388,9 +396,10 @@ export function createModels({
           data.incomplete_details?.reason === 'max_output_tokens' ||
           data.stop_reason === 'max_tokens'
         )
+          // A truncated response is never parsed, applied or counted as a submission.
           throw Object.assign(
             new Halt('output_limit', `${agents[agent].name} 응답이 출력 토큰 한도에 도달했습니다.`),
-            { outputLimitReached: true, limit: limits.outputTokens },
+            { outputLimitReached: true, limit: limits.outputTokens, progress: progress() },
           );
         let text;
         let remember;
@@ -470,6 +479,15 @@ export function createModels({
             )
           )
             throw new Error('형식 교정에서 기존 중단 결정과 리뷰 지적을 보존해야 합니다.');
+          if (mode === 'development' && result.status !== 'needs_human') {
+            const total = submitted.length + result.edits.length;
+            if (total > limits.edits)
+              throw new Error(
+                `누적 edits ${total}개 제출(이전 중간 제출 ${submitted.length}개 포함), 최대 ${limits.edits}개입니다. 이번 응답의 편집만 다시 제출하세요.`,
+              );
+          }
+          if (result.status === 'completed' && submitted.length)
+            return { ...result, edits: [...submitted, ...result.edits] };
           if (result.status !== 'in_progress') return result;
         } catch (error) {
           if (
@@ -508,13 +526,21 @@ export function createModels({
         }
         // Only in_progress reaches here. A model's explicit needs_human stays distinct.
         if (finalTurn)
-          throw new Halt(
-            'budget_exhausted',
-            '개발 에이전트가 호출 한도 안에 수정안을 완성하지 못했습니다.',
+          throw Object.assign(
+            new Halt(
+              'budget_exhausted',
+              '개발 에이전트가 호출 한도 안에 수정안을 완성하지 못했습니다.',
+            ),
+            { progress: progress() },
           );
+        if (value.edits.length) {
+          submitted.push(...value.edits);
+          submissions++;
+        }
         remember();
-        nextMessage =
-          '같은 작업을 이어가세요. 계획이 완성되면 원래 스냅샷을 기준으로 전체 편집 계획을 반환하세요. 작성 중인 편집은 아직 적용되지 않았습니다.';
+        nextMessage = submitted.length
+          ? `같은 작업을 이어가세요. 지금까지 in_progress로 제출한 편집 ${submitted.length}개는 순서대로 누적됐습니다. 다시 보내지 말고 그 결과를 기준으로 남은 편집만 제출하세요. 누적 편집은 합쳐서 최대 ${limits.edits}개이며 completed를 제출할 때 한 번에 적용·검증됩니다.`
+          : '같은 작업을 이어가세요. 아직 제출된 편집이 없습니다. 완성된 단위의 편집은 in_progress로 먼저 제출할 수 있고, 모두 끝나면 completed로 남은 편집을 제출하세요.';
       }
       throw new Error(
         'AI의 저장소 탐색 최대 횟수에 도달했습니다. Issue 범위를 좁힌 뒤 수동 재개하세요.',
