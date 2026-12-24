@@ -139,6 +139,8 @@ Agentopia 또는 Actions에서 이슈 댓글·최신 실행·Job Summary를 대�
 
 **수동 완료 후에는 [후속 작업 대조](#후속-작업-대조)로 선행 판정을 확인하세요.** `githubCompletion`이 켜진 v2에서 기존 PR을 인계하거나 별도 PR로 이슈를 완료한 뒤 원래 이슈에 `resume=true`가 도착해도 서명된 중단 기록(`ci_failed`, `failed`, `needs_human`)과 사용량을 유지합니다. 후속 작업은 [인계 또는 별도 PR의 완료 조건](configuration.md#선행-작업)을 다시 확인합니다. 미확정 쓰기와 엔진이 검증한 동일 HEAD의 머지 결과는 기존 절차대로 대조합니다.
 
+수동 머지 후 이슈가 아직 열려 있을 때 재개하면 중단 시각이 갱신될 수 있습니다. 이슈가 완료로 닫힌 것을 확인한 뒤 후속 작업을 대조하세요.
+
 이전 버전에서 이미 중단 시각이 덮였다면 대조나 라벨 재부여로 원래 기록을 복원할 수 없습니다. 서명 상태를 직접 수정하지 말고 담당자가 중단 실행과 PR 이력을 확인하세요.
 
 모델이 사람 확인을 요청하면 기존 `developer_blocked` 또는 `review_blocked`와 현재 단계를 유지합니다. [공통 상태 규격](https://github.com/han41858/ai-native/blob/main/docs/ai-automation-state.md#사람-확인-세부-사유)의 `reasonDetailCode`에 따라 엔진이 고정한 `reason`을 표시합니다. 분류가 없거나 알 수 없으면 추가 호출 없이 `human_decision`으로 표시합니다. 세부 사유는 승인·재개·머지 판단에 사용하지 않습니다.

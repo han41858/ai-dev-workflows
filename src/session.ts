@@ -121,9 +121,23 @@ export async function start(rt: Runtime, mode: 'develop' | 'complete') {
     !prior.pending &&
     !prior.mergedSha
   ) {
-    if (!prior.pullNumber || !prior.head) return;
-    const pr = await repo.call('/pulls/' + prior.pullNumber);
-    if (pr.number !== prior.pullNumber || pr.merged !== true || pr.head?.sha !== prior.head) return;
+    const pr =
+      prior.pullNumber && prior.head ? await repo.call('/pulls/' + prior.pullNumber) : undefined;
+    if (
+      !pr ||
+      pr.number !== prior.pullNumber ||
+      pr.merged !== true ||
+      pr.head?.sha !== prior.head
+    ) {
+      if (process.env.GITHUB_STEP_SUMMARY)
+        appendFileSync(
+          process.env.GITHUB_STEP_SUMMARY,
+          '이슈 #' +
+            n +
+            ' · 완료로 닫힌 이슈의 중단 기록과 사용량을 보존했습니다. 선행 조건 충족 여부는 후속 작업 대조에서 확인하세요.\n',
+        );
+      return;
+    }
   }
   const label = developmentLabel(issue);
   const grant = label && (await approval(repo, issue, label));
