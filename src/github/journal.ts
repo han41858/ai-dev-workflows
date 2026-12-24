@@ -7,6 +7,8 @@ import {
   canRetryReview,
   proof,
   canExtendDevelopment,
+  repairRequests,
+  requestsLeft,
   type Policy,
   type State,
 } from '../policy.ts';
@@ -64,7 +66,7 @@ function recovery(s: State, limits?: Limits) {
           resumable: true,
           text:
             '현재 HEAD의 필수 CI를 다시 실행하고 결과를 대조하세요.' +
-            (requests && !s.counts.manual_ci
+            (requestsLeft(s, limits) >= repairRequests && !s.counts.manual_ci
               ? ' 추가 수정은 resume과 manual_ci_attempt에 최신 실패 실행 ID/시도를 지정하세요.'
               : ''),
         };
@@ -132,14 +134,25 @@ export function display(s: State, limits?: Limits) {
           : s.reasonCode === 'manual_merge'
             ? '\n\n현재 HEAD의 검사와 리뷰를 확인하고 수동으로 머지하세요.'
             : '';
+  // Counts are limits. Token figures are observations and never stop a run.
+  const of = (key: string, max?: number) =>
+    (s.counts[key] ?? 0) + (max === undefined ? '' : '/' + max) + '회';
+  const stage = Math.max(
+    0,
+    ...Object.entries(s.counts)
+      .filter(([key]) => key.startsWith('check_') || key === 'anchor')
+      .map(([, n]) => n),
+  );
   const counts =
     '요청 ' +
-    (s.counts.requests ?? 0) +
-    '회 · 보완 ' +
-    (s.counts.repairs ?? 0) +
-    '회 · 기준 갱신 ' +
-    (s.counts.base_refresh ?? 0) +
-    '회 · 토큰 관측 ' +
+    of('requests', limits?.requests) +
+    (limits ? ' · 개발 실행 ' + of('development_runs', limits.attempts) : '') +
+    ' · 보완 ' +
+    of('repairs', limits?.repairs) +
+    (limits && stage ? ' · 단계별 보완 최대 ' + stage + '/' + limits.stageRepairs + '회' : '') +
+    ' · 기준 갱신 ' +
+    of('base_refresh', limits?.refreshes) +
+    ' · 토큰 관측 ' +
     (s.counts.measured ?? 0) +
     '/' +
     (s.counts.requests ?? 0) +

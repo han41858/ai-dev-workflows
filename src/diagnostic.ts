@@ -31,6 +31,7 @@ export function reportHalt(detail: {
   issue: number;
   status: string;
   code: string;
+  budget?: unknown;
   limit?: unknown;
   size?: unknown;
 }) {
@@ -44,6 +45,10 @@ export function reportHalt(detail: {
       issue: detail.issue,
       status: detail.status,
       code: detail.code,
+      budget:
+        typeof detail.budget === 'string' && /^[a-z_]{1,32}$/.test(detail.budget)
+          ? detail.budget
+          : undefined,
       limit: count(detail.limit),
       size: count(detail.size),
     }),
