@@ -539,9 +539,9 @@ export function requireModelBudget(
       ' 사용(잔여 ' +
       requestsLeft(s, limits) +
       '회). ' +
-      (tools ? '도구 사용이 가능한 요청과 이후 ' : '') +
-      (role === 'development' ? '최종 제출 및 ' : '') +
-      '필수 독립 리뷰에 필요한 요청이 부족해 전송하지 않았습니다.' +
+      (tools ? '도구 사용 요청과 그 뒤의 ' : '') +
+      (role === 'review' ? '최종 리뷰 판정' : '최종 제출 및 필수 독립 리뷰') +
+      '에 필요한 요청이 부족해 전송하지 않았습니다.' +
       countsOnly,
   );
 }

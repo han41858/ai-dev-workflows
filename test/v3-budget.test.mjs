@@ -180,3 +180,10 @@ test('중간 제출과 교정을 이어도 실제 요청과 관측 토큰을 모
   assert.equal(counts.codex_observed_tokens, 45);
   assert.equal(counts.claude_observed_tokens, 15);
 });
+test('리뷰 도구 재시도 거부는 최종 판정 비용을 설명한다', async () => {
+  const { requireModelBudget } = await import('../src/policy.ts');
+  assert.throws(
+    () => requireModelBudget({ counts: { requests: 2 } }, { requests: 3 }, 'review', true),
+    /최종 리뷰 판정/,
+  );
+});
