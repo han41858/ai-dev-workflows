@@ -104,7 +104,6 @@ export class Development {
         await ctx.beforeModel?.(role === 'review' ? 'review' : 'develop');
       },
       afterCall: async (row: Json) => {
-        await ctx.afterModel?.(row.complete || row.httpStatus >= 400);
         const tokens = normalizeUsage(row.agent, row.usage ?? {});
         if (row.complete && tokens.total !== undefined && !tokens.cacheMismatch) {
           const field = row.agent + '_observed_tokens';
@@ -112,7 +111,8 @@ export class Development {
           s.counts.measured = (s.counts.measured ?? 0) + 1;
         }
         if (row.responseModel) s.model = row.responseModel;
-        await ctx.save();
+        if (ctx.afterModel) await ctx.afterModel(row.complete || row.httpStatus >= 400);
+        else await ctx.save();
       },
     });
     this.model.verify();

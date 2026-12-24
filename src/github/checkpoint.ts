@@ -246,7 +246,9 @@ function displayState(c: Checkpoint): State {
   const { reasonCode, reasonDetailCode } = execution;
   const reason =
     execution.reservation && reasonCode === 'operation_uncertain'
-      ? '동작 결과를 확인하지 못했습니다. 예약과 사용량을 보존합니다.'
+      ? '동작 결과를 확인하지 못했습니다. 예약과 사용량을 보존합니다. 예약 ID `' +
+        execution.reservation.id +
+        '`'
       : reasonCode === 'operation_abandoned'
         ? '담당자가 예약을 포기했습니다. 새 시도 전 권한과 사용량을 확인하세요.'
         : reasonCode === 'developer_blocked' || reasonCode === 'review_blocked'
@@ -270,6 +272,14 @@ function displayState(c: Checkpoint): State {
 // version, while common.version and the public badge contract stay at 1.
 export class CheckpointJournal extends CommentStore {
   #prior?: Checkpoint | Legacy;
+  #received?: string;
+
+  // Only the live consumer can settle its response with the next decision.
+  // Reloading the signed comment in another process cannot recreate this fact.
+  received(c: Checkpoint) {
+    return !!this.#received && this.#received === c.execution.reservation?.id;
+  }
+
   async load() {
     return singleWriter(this.api.repo, this.issue, () => this.#read());
   }
@@ -301,9 +311,16 @@ export class CheckpointJournal extends CommentStore {
         'checkpoint_legacy',
         '기존 기록은 원래 엔진에서 처리하세요.',
       );
-      const record = next(this.#prior, { ...state, updatedAt: new Date().toISOString() });
+      const prior = structuredClone(this.#prior);
+      if (prior && this.received(prior)) {
+        const e = prior.execution;
+        (e.receipts ??= []).push(e.reservation!.id);
+        delete e.reservation;
+      }
+      const record = next(prior, { ...state, updatedAt: new Date().toISOString() });
       record.limit = limitFacts(state, limits, input);
       await this.#persist(record, limits);
+      this.#received = undefined;
     });
   }
 
@@ -319,7 +336,7 @@ export class CheckpointJournal extends CommentStore {
   }
 
   // The transport consumes streamed bodies after fetch resolves. Keep the
-  // reservation until its afterCall hook reports a complete response.
+  // reservation through transport completion and account for usage before parsing.
   async beginModel(rt: Context, kind: 'develop' | 'review', sha: string, sequence: number) {
     return singleWriter(this.api.repo, this.issue, async () => {
       const started = await this.#begin(rt, { kind, sha, sequence });
@@ -327,15 +344,22 @@ export class CheckpointJournal extends CommentStore {
       return started.id;
     });
   }
-  async endModel(rt: Context, id: string, known: boolean) {
+  async endModel(rt: Context, id: string, known: boolean, state: State) {
     return singleWriter(this.api.repo, this.issue, async () => {
-      const e = this.#current(rt).execution;
+      const c = this.#current(rt);
+      const e = c.execution;
       confirmed(!e.pending && e.reservation?.id === id);
       if (!known) {
         await this.#hold(rt);
         confirmed(false);
       }
-      await this.#finish(rt);
+      const snapshot = project({ ...state, updatedAt: e.updatedAt });
+      for (const [k, v] of Object.entries(c.usage)) compatible(snapshot.usage[k] >= v);
+      c.usage = snapshot.usage;
+      e.model = snapshot.execution.model;
+      e.updatedAt = new Date().toISOString();
+      await this.#persist(c, rt.config.limits);
+      this.#received = id;
     });
   }
   async #begin(rt: Context, op: Operation) {

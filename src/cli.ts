@@ -188,6 +188,8 @@ async function main() {
     if (env.GITHUB_OUTPUT)
       appendFileSync(env.GITHUB_OUTPUT, 'ready=' + (d.action === 'queue_merge') + '\n');
     summary('이슈 #' + issue + ' · ' + d.action + ' · ' + d.reason);
+    if (d.reason === 'operation_uncertain' && /^[a-f0-9]{64}$/.test(d.target.reservation ?? ''))
+      summary('미확정 예약 ID `' + d.target.reservation + '` · 외부 처리 결과를 먼저 확인하세요.');
     if (d.action === 'human') process.exitCode = 1;
     return;
   }

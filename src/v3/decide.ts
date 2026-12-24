@@ -1,4 +1,5 @@
 import type { observe } from './observe.ts';
+import { identify } from '../github/operation.ts';
 import type { Checkpoint } from '../github/checkpoint.ts';
 import { developmentLabel, has, matchesPull, type Json } from '../github/client.ts';
 import { branch, scope } from '../dependencies.ts';
@@ -353,6 +354,20 @@ export function decide(x: Input) {
       ? result('repair', 'manual_ci', 'result')
       : human('budget_exhausted');
   }
+  // A retired response is never a verdict. Only its verified candidate may be reviewed again.
+  const retryReview =
+    e.reasonCode === 'review_blocked' ||
+    (e.reasonCode === 'operation_abandoned' &&
+      e.phase === 'review' &&
+      record &&
+      checked &&
+      positive(usage.requests) &&
+      e.abandoned?.at(-1) ===
+        identify(record, {
+          kind: 'review',
+          sha: f.head!,
+          sequence: usage.requests,
+        }).id);
   if (manual?.kind === 'review') {
     if (
       manual.head !== head ||
@@ -362,7 +377,7 @@ export function decide(x: Input) {
       e.status !== 'needs_human' ||
       runs !== c.limits.attempts ||
       !(
-        e.reasonCode === 'review_blocked' ||
+        retryReview ||
         (e.reasonCode === 'budget_exhausted' &&
           !['development', 'ci_repair', 'revision', 'validation'].includes(e.phase))
       )
@@ -374,10 +389,7 @@ export function decide(x: Input) {
     !(
       manual?.kind === 'resume' &&
       (reviewed ||
-        (e.status === 'needs_human' &&
-          e.reasonCode === 'review_blocked' &&
-          checked &&
-          runs < c.limits.attempts))
+        (e.status === 'needs_human' && retryReview && checked && runs < c.limits.attempts))
     )
   )
     return human('resume_required');
