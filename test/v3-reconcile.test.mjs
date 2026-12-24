@@ -53,7 +53,12 @@ function graph(t, n, prior = [], name = 'automatic') {
       return;
     }
     if (b?.body?.startsWith('<!-- ai-v3-dispatch:'))
-      return (marker = { id: 54, user: { login: 'github-actions[bot]' }, body: b.body });
+      return (marker = {
+        id: 54,
+        updated_at: new Date().toISOString(),
+        user: { login: 'github-actions[bot]' },
+        body: b.body,
+      });
     return call(p, m, b, ...rest);
   };
   return {
@@ -63,7 +68,7 @@ function graph(t, n, prior = [], name = 'automatic') {
     messages,
     history,
     lose: () => (f.drop = true),
-    scan: () => reconcileV3(repo, config, key, policySHA, (x) => messages.push(x)),
+    scan: (now) => reconcileV3(repo, config, key, policySHA, (x) => messages.push(x), now),
   };
 }
 function finish(i) {
@@ -304,4 +309,16 @@ test('요청 뒤 기준이 전진하면 기존 요청을 버리고 최신 대상
   assert.equal(f.sent.length, 2);
   assert.notEqual(f.sent[0].checkpoint, f.sent[1].checkpoint);
   assert.equal(f.local.modelCalls, 0);
+});
+
+test('같은 요청이 진행 없이 남으면 재전송하지 않고 대조 실패로 알린다', async (t) => {
+  const f = graph(t, 7, [1]);
+  await f.run();
+  finish(f.sources[0]);
+  await f.scan();
+  await f.scan();
+  await assert.rejects(f.scan(Date.now() + 181000), { code: 'dispatch_incomplete' });
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.local.modelCalls, 0);
+  assert.match(f.messages.join(' '), /dispatch_stalled/);
 });

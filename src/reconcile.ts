@@ -424,7 +424,7 @@ export async function summarize(
 
 // The serialized reconciler owns only this receipt. It never edits an issue checkpoint.
 // On lost dispatch responses, keep the reservation until an operator checks Actions.
-async function reserveDispatch(repo: GitHub, id: number, token: string) {
+async function reserveDispatch(repo: GitHub, id: number, token: string, now: number) {
   const path = '/issues/' + id + '/comments';
   const prefix = '<!-- ai-v3-dispatch:' + id + ':';
   const rows = (await repo.list(path)).filter(
@@ -436,7 +436,14 @@ async function reserveDispatch(repo: GitHub, id: number, token: string) {
     prefix +
     token +
     ' -->\n후속 실행 요청 기록입니다. 실행이 보이지 않으면 Actions에서 접수 여부를 확인하세요.';
-  if (prev?.body?.startsWith(prefix + token + ' -->')) return false;
+  if (prev?.body?.startsWith(prefix + token + ' -->')) {
+    requireThat(
+      Date.parse(prev.updated_at) > now - 180000,
+      'dispatch_stalled',
+      '요청한 실행과 상태를 확인하세요.',
+    );
+    return false;
+  }
   const saved = await repo.call(
     prev ? '/issues/comments/' + prev.id : path,
     prev ? 'PATCH' : 'POST',
@@ -540,7 +547,7 @@ export async function reconcileV3(
         continue;
       }
       const checkpoint = dispatchKey(state, d);
-      if (!(await reserveDispatch(repo, id, checkpoint))) {
+      if (!(await reserveDispatch(repo, id, checkpoint, now))) {
         note(
           '같은 요청 기록 있음 · 실행 누락 확인 후 AI 자동 개발에서 해당 이슈를 수동 대조하세요.',
         );
