@@ -546,7 +546,7 @@ export function chargeRepair(s: State, limits: Policy['limits'], stage?: string)
             : []),
         ].join(' ') +
         countsOnly +
-        ' 이슈 범위를 줄이거나 현재 후보를 직접 확인하세요.',
+        ' 이슈를 나누어 새로 승인하거나 현재 후보를 직접 확인하세요. 승인된 이슈의 제목과 본문은 고치지 마세요.',
     );
   }
   for (const [key, max] of items) charge(s, key, max);

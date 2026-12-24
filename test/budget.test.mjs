@@ -72,7 +72,10 @@ test('보완과 이후 필수 리뷰에 쓸 모델 요청이 모자라면 차감
     error.message,
     /모델 요청 9\/10회 사용으로 1회가 남아, 보완 요청과 이후 필수 독립 리뷰에 필요한 최소 2회에 못 미칩니다/,
   );
-  assert.match(error.message, /이슈 범위를 줄이거나 현재 후보를 직접 확인하세요/);
+  assert.match(
+    error.message,
+    /이슈를 나누어 새로 승인하거나 현재 후보를 직접 확인하세요\. 승인된 이슈의 제목과 본문은 고치지 마세요\.$/,
+  );
   assert.deepEqual([error.budget, error.limit, error.size], ['requests', 10, 9]);
   assert.deepEqual(s.counts, { requests: 9, repairs: 1, check_test: 1 });
 });
