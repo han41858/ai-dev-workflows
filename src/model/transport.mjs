@@ -186,10 +186,13 @@ export async function callProvider({
     const inputBudget = measureInput?.(size, limits.inputBytes);
     if (size > limits.inputBytes) {
       if (inputBudget) usageTracker?.blocked?.({ agent, mode, turn, inputBudget });
-      throw Object.assign(new Halt('input_limit', '공급자 요청 크기 상한에 도달했습니다.'), {
-        limit: limits.inputBytes,
-        size,
-      });
+      throw Object.assign(
+        new Halt(
+          'input_limit',
+          `공급자 요청 크기 상한에 도달했습니다. 입력 ${size}바이트가 상한 ${limits.inputBytes}바이트를 ${size - limits.inputBytes}바이트 초과해 전송하지 않았습니다(출력 잘림이 아닙니다). 이슈 범위나 프로젝트 지침 크기를 줄인 뒤 재개하세요.`,
+        ),
+        { limit: limits.inputBytes, size },
+      );
     }
     await beforeCall(mode, serialized);
     const idle = new AbortController();

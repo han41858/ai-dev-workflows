@@ -292,3 +292,183 @@ test('리뷰 전용 파일도 후보의 허용 구간만 반환한다', () => {
   assert.equal(review('read_file', args), '2 b');
   assert.equal(review('read_file', { ...args, path: 'checks/other.ts' }), '조회할 수 없습니다.');
 });
+
+const big = () => explorer('examples/manual', policy, 'a'.repeat(18000) + '\n' + 'b'.repeat(24000));
+const readA = [['read_diff', { line: 1, count: 1 }]];
+const readB = [['read_diff', { line: -1, count: 1 }]];
+const finish = {
+  status: 'needs_human',
+  title: '',
+  summary: '확인 필요',
+  reasonDetailCode: 'none',
+  edits: [],
+};
+const omitted = /이전 조회 결과 생략/g;
+// Every tool call keeps exactly one result, and every result still points at a call.
+function paired(agent, body) {
+  const v = JSON.parse(body);
+  const [calls, results] =
+    agent === 'codex'
+      ? [
+          v.input.filter((i) => i.type === 'function_call').length,
+          v.input.filter((i) => i.type === 'function_call_output').length,
+        ]
+      : [
+          v.messages
+            .flatMap((m) => (Array.isArray(m.content) ? m.content : []))
+            .filter((b) => b.type === 'tool_use').length,
+          v.messages
+            .flatMap((m) => (Array.isArray(m.content) ? m.content : []))
+            .filter((b) => b.type === 'tool_result').length,
+        ];
+  return calls === results && calls;
+}
+for (const agent of ['codex', 'claude']) {
+  test(agent + ' 누적 이력이 큰 교정 요청은 오래된 조회 결과를 줄여 전송한다', async () => {
+    const replies = () => [readB, readA, readA, { ...finish, summary: '' }, finish];
+    const roomy = scenario(agent, 'development', 400000, replies(), big());
+    await roomy.go();
+    assert.ok(roomy.bodies.every((body) => !omitted.test(body)));
+    assert.equal(roomy.logs.at(-1).inputBudget.compactedResults, 0);
+    const correction = Buffer.byteLength(roomy.bodies[4]);
+    assert.ok(correction > 60000);
+
+    const run = scenario(agent, 'development', 70000, replies(), big());
+    assert.equal((await run.go()).status, 'needs_human');
+    assert.equal(run.bodies.length, 5);
+    assert.ok(run.bodies.every((body) => Buffer.byteLength(body) <= 70000));
+    // Without the reduction the fourth request alone would not have left room for a correction.
+    assert.ok(Buffer.byteLength(roomy.bodies[3]) > 70000 - 8096);
+    // The repeated lookup goes before the older, unique one.
+    assert.equal(run.bodies[3].match(omitted).length, 1);
+    assert.ok(run.bodies[3].includes('b'.repeat(23000)));
+    assert.equal(run.bodies[3].split('a'.repeat(18000)).length, 2);
+    assert.match(run.bodies[4], /출력 형식만 수정하세요/);
+    assert.ok(run.bodies[4].includes('a'.repeat(18000)));
+    for (const [i, body] of run.bodies.entries()) assert.equal(paired(agent, body), Math.min(i, 3));
+    const last = run.logs.at(-1).inputBudget;
+    assert.equal(last.compactedResults, 1);
+    assert.ok(last.compactedBytes > 17000 && last.compactedBytes < 18004);
+    assert.ok(run.logs.every((row) => row.event === 'model_usage_attempt'));
+    assert.doesNotMatch(JSON.stringify(run.logs), /aaaa|bbbb/);
+  });
+
+  test(
+    agent + ' 줄일 조회 결과가 없으면 탐색을 멈추고 최종 제출과 교정 공간을 남긴다',
+    async () => {
+      const run = scenario(
+        agent,
+        'development',
+        30000,
+        [readB, { ...finish, summary: '' }, finish],
+        big(),
+      );
+      assert.equal((await run.go()).status, 'needs_human');
+      assert.equal(run.bodies.length, 3);
+      const second = JSON.parse(run.bodies[1]);
+      assert.deepEqual(second.tool_choice, agent === 'codex' ? 'none' : { type: 'none' });
+      assert.match(run.bodies[1], /입력 여유가 최종 제출과 형식 교정에 필요한 공간보다 적습니다/);
+      assert.ok(run.bodies[1].includes('b'.repeat(23000)));
+      assert.doesNotMatch(run.bodies[1], omitted);
+      // The first request, before any lookup, is never restricted by the reserve.
+      assert.equal(JSON.parse(run.bodies[0]).tool_choice, undefined);
+    },
+  );
+}
+
+test('필수 자료만으로 상한을 넘으면 추가 호출 없이 초과량과 다음 조치를 알린다', async () => {
+  const lookup = explorer('examples/manual', policy, '한'.repeat(25000));
+  const calls = [
+    ['read_diff', { line: 1 }],
+    ['read_diff', { line: 1, count: 150 }],
+  ];
+  const run = scenario('claude', 'development', 100000, [calls, finish], lookup);
+  const error = await run.go().catch((e) => e);
+  assert.equal(error.code, 'input_limit');
+  assert.equal(run.bodies.length, 1);
+  assert.equal(error.limit, 100000);
+  assert.ok(error.size > 100000);
+  assert.ok(
+    error.message.includes(
+      `입력 ${error.size}바이트가 상한 100000바이트를 ${error.size - 100000}바이트 초과해 전송하지 않았습니다(출력 잘림이 아닙니다).`,
+    ),
+  );
+  assert.match(
+    error.message,
+    /이슈 범위나 프로젝트 지침 크기를 줄인 뒤 재개하세요\. 줄일 수 있는 이전 조회 결과가 없습니다\.$/,
+  );
+  assert.doesNotMatch(error.message, /한한/);
+  assert.equal(run.logs.at(-1).event, 'model_input_blocked');
+});
+
+test('독립 리뷰는 조회 결과를 줄이거나 판정 시점을 앞당기지 않는다', async () => {
+  const end = {
+    status: 'needs_human',
+    verdict: 'hold',
+    summary: '확인 필요',
+    reasonDetailCode: 'none',
+    findings: [],
+  };
+  const run = scenario('codex', 'review', 50000, [readB, readA, readA, end], big());
+  await assert.rejects(run.go(), { code: 'input_limit' });
+  assert.equal(run.bodies.length, 3);
+  assert.ok(
+    run.bodies.every((body) => !omitted.test(body) && JSON.parse(body).tool_choice === undefined),
+  );
+});
+
+test('열 번 조회한 뒤의 형식 교정 요청도 상한 안에서 전송한다', async () => {
+  // Shaped like the reported run: ten lookups of about 34 KB under a 350,000-byte limit.
+  const line = '한'.repeat(11500);
+  const lookup = explorer('examples/manual', policy, Array(10).fill(line).join('\n'));
+  const reads = Array.from({ length: 10 }, (_, i) => [['read_diff', { line: i + 1, count: 1 }]]);
+  const replies = () => [...reads, { ...finish, summary: '' }, finish];
+  const make = (inputBytes) => {
+    const logs = [],
+      bodies = [];
+    const m = createModels({
+      keys: { claude: 'fake' },
+      modelNames: { claude: 'fixture' },
+      limits: { ...policy.limits, turns: 14, inputBytes, outputTokens: 24000 },
+      log: () => {},
+      usageTracker: createModelUsageTracker({ log: (s) => logs.push(JSON.parse(s)) }),
+      request: async (_, { body }) => {
+        bodies.push(body);
+        const value = queue.shift();
+        const calls = Array.isArray(value);
+        return Response.json({
+          stop_reason: calls ? 'tool_use' : 'end_turn',
+          content: calls
+            ? value.map(([name, input], i) => ({ type: 'tool_use', name, input, id: String(i) }))
+            : [{ type: 'text', text: JSON.stringify(value) }],
+        });
+      },
+    });
+    const queue = replies();
+    return {
+      logs,
+      bodies,
+      go: () =>
+        m.run({
+          agent: 'claude',
+          mode: 'development',
+          instructions: '규칙',
+          context: 'x'.repeat(20000),
+          inspect: lookup,
+        }),
+    };
+  };
+  const before = make(2000000);
+  await before.go();
+  assert.ok(Buffer.byteLength(before.bodies[11]) > 350000);
+  const run = make(350000);
+  assert.equal((await run.go()).status, 'needs_human');
+  assert.equal(run.bodies.length, 12);
+  assert.ok(run.bodies.every((body) => Buffer.byteLength(body) <= 350000));
+  assert.match(run.bodies[11], /출력 형식만 수정하세요/);
+  assert.ok(run.bodies[11].includes('10 ' + line));
+  assert.ok(run.bodies[11].includes('x'.repeat(20000)));
+  assert.equal(paired('claude', run.bodies[11]), 10);
+  assert.ok(run.logs.every((row) => row.event === 'model_usage_attempt'));
+  assert.ok(run.logs.at(-1).inputBudget.compactedResults >= 3);
+});
