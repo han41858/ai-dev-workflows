@@ -211,10 +211,12 @@ export function decide(x: Input) {
   if (
     confirmingStop &&
     !(
-      resume &&
+      authorized &&
       e &&
-      (abandonedMerge ||
-        ['stopped', 'waiting_dependency', 'waiting_ci', 'waiting_merge'].includes(e.status))
+      ((resume &&
+        ['stopped', 'waiting_dependency', 'waiting_ci', 'waiting_merge'].includes(e.status)) ||
+        (['needs_human', 'failed', 'ci_failed'].includes(e.status) &&
+          ['resume', 'ci', 'review', 'develop'].includes(manual.kind)))
     )
   )
     return hold('stop_confirmation');
@@ -350,7 +352,7 @@ export function decide(x: Input) {
       reviewed &&
       pr!.draft === false &&
       pr!.base.sha === base &&
-      (e.status === 'stopped' || confirmingStop || abandonedMerge);
+      (e.status === 'stopped' || (confirmingStop && !stopped) || abandonedMerge);
     if (((stopped || manual) && !restart) || has(issue, 'ai:manual-merge') || has(issue, 'preview'))
       return hold('base_changed');
     if (exhausted) return human('budget_exhausted');

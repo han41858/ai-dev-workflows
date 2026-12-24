@@ -205,3 +205,35 @@ test('기준 갱신에 필요한 요청이 없으면 갱신 횟수 대신 모델
   assert.deepEqual(c.usage, before.usage);
   assert.equal(f.local.modelCalls, 2);
 });
+
+test('리뷰 보류 후 중단 해제는 쓰기 권한자의 재개로만 재검토한다', async (t) => {
+  const f = fixture(t);
+  f.local.respond = (dev, r) =>
+    dev ? r : { ...r, status: 'needs_human', verdict: 'hold', reasonDetailCode: 'human_decision' };
+  await f.run();
+  assert.equal((await f.read()).execution.reasonCode, 'review_blocked');
+  f.local.respond = undefined;
+  const release = stop(f);
+  assert.equal((await f.run('issue', resume)).reason, 'stopped');
+  release();
+  assert.equal((await f.run()).reason, 'stop_confirmation');
+  assert.equal((await f.run('issue', { ...resume, actor: 'reader' })).reason, 'stop_confirmation');
+  assert.equal((await f.run('issue', resume)).action, 'queue_merge');
+  assert.equal((await f.read()).approval.confirmedStop, 2);
+  assert.equal(f.local.modelCalls, 3);
+});
+test('CI 실패 뒤 중단 확인은 실패를 유지하며 같은 HEAD의 최신 성공만 인정한다', async (t) => {
+  const f = fixture(t);
+  f.local.ci = 'failed';
+  await f.run();
+  assert.equal((await f.read()).execution.status, 'ci_failed');
+  stop(f)();
+  assert.equal((await f.run('issue', resume)).reason, 'ci_failed');
+  assert.equal((await f.read()).approval.confirmedStop, 2);
+  assert.equal((await f.run('merge', { runId: 125 })).reason, 'resume_required');
+  assert.equal(f.local.mergeCount, 0);
+  assert.equal((await f.read()).execution.status, 'ci_failed');
+  f.local.ci = 'pass';
+  assert.equal((await f.run('issue', { runId: 126 })).action, 'queue_merge');
+  assert.equal(f.local.modelCalls, 2);
+});

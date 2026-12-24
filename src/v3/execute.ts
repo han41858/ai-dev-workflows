@@ -283,7 +283,7 @@ export async function execute(rt: Execution, stage: Stage, hooks: Hooks = {}) {
           },
         );
       }
-      if (c && d.reason === 'ci_failed' && s.status !== 'ci_failed')
+      if (c && d.reason === 'ci_failed' && (confirmed || s.status !== 'ci_failed'))
         await ctx.save('ci_failed', 'ci', 'required_ci_failed');
       return d;
     }
