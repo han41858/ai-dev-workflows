@@ -199,11 +199,23 @@ export function decide(x: Input) {
   );
   if (stop && stop.id > grant) target.stop = stop.id;
   const authorized = manual && writers.includes(manual.actor);
+  // A stop may arrive and be removed between observations, with the original
+  // wait still recorded. Confirmation never replaces approval or plan checks.
+  const resume = authorized && manual.kind === 'resume';
+  const abandonedMerge =
+    e?.status === 'needs_human' &&
+    e.phase === 'merge' &&
+    e.reasonCode === 'operation_abandoned' &&
+    !!e.abandoned?.length;
+  const confirmingStop = target.stop && target.stop !== a?.confirmedStop;
   if (
-    stop &&
-    stop.id > grant &&
-    a?.confirmedStop !== stop.id &&
-    !(authorized && manual.kind === 'resume' && e?.status === 'stopped')
+    confirmingStop &&
+    !(
+      resume &&
+      e &&
+      (abandonedMerge ||
+        ['stopped', 'waiting_dependency', 'waiting_ci', 'waiting_merge'].includes(e.status))
+    )
   )
     return hold('stop_confirmation');
   const sequential = parent && has(parent, 'ai:sequential');
@@ -330,10 +342,18 @@ export function decide(x: Input) {
     return human('state_conflict');
   if (f.base !== base) {
     if (x.turn) return result('release', 'base_changed', 'observation');
-    if (stopped || manual || has(issue, 'ai:manual-merge') || has(issue, 'preview'))
-      return hold('base_changed');
-    if ((usage.base_refresh ?? 0) >= c.limits.refreshes || left < 1)
+    const exhausted = (usage.base_refresh ?? 0) >= c.limits.refreshes || left < 1;
+    if (exhausted && e.phase === 'base_refresh' && e.reasonCode === 'budget_exhausted')
       return human('budget_exhausted');
+    const restart =
+      resume &&
+      reviewed &&
+      pr!.draft === false &&
+      pr!.base.sha === base &&
+      (e.status === 'stopped' || confirmingStop || abandonedMerge);
+    if (((stopped || manual) && !restart) || has(issue, 'ai:manual-merge') || has(issue, 'preview'))
+      return hold('base_changed');
+    if (exhausted) return human('budget_exhausted');
     return result('refresh', 'base_changed', 'result');
   }
   if (pr!.base.sha !== base) return result('wait', 'base_inconsistent', 'observation');
