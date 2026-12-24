@@ -1,0 +1,147 @@
+import { observe } from './observe.ts';
+import { completion } from './completion.ts';
+import { decide, type Input } from './decide.ts';
+import { developmentLabel, has, type Json } from '../github/client.ts';
+import { mergedOnBase, reachable } from '../dependencies.ts';
+import { result as preview } from '../preview.ts';
+import { hash, isSha, requireThat, type State } from '../policy.ts';
+import type { Runtime } from '../session.ts';
+import type { Checkpoint } from '../github/checkpoint.ts';
+
+export type Execution = Runtime & { actor?: string; abandon?: string };
+
+export async function current(rt: Execution, record: Checkpoint | null, turn: boolean) {
+  const { repo, config: c, issue: n } = rt;
+  const o = await observe(repo, c, n, record?.evidence.pullNumber);
+  requireThat(o.kind === 'observed', 'observation', 'GitHub 관측을 다시 확인하세요.');
+  const data = await repo.call(
+    '/contents/.github/ai-development.json?ref=' + encodeURIComponent(c.base),
+  );
+  requireThat(
+    data.type === 'file' && hash(Buffer.from(data.content, 'base64').toString()) === rt.policySHA,
+    'policy_changed',
+    '현재 설정을 확인하세요.',
+  );
+  const { issue, events, parentEvents, relations: r, candidate } = o;
+  const writers: string[] = [];
+  const people = new Set(
+    [...events, ...parentEvents]
+      .filter(
+        (v) =>
+          ['labeled', 'unlabeled'].includes(v.event) &&
+          [
+            'ai:develop',
+            'ai:develop:claude',
+            'ai:stop',
+            'ai:sequential',
+            'ai:manual-merge',
+            'preview',
+          ].includes(v.label?.name),
+      )
+      .map((v) => v.actor.login as string),
+  );
+  if (rt.actor) people.add(rt.actor);
+  for (const login of people) if (await repo.writer(login)) writers.push(login);
+  const issues: number[] = [],
+    pulls: number[] = [];
+  const order = r.order.length ? hash(JSON.stringify([r.parent, r.order])) : undefined;
+  for (const i of r.issues) {
+    const result = await completion(
+      repo,
+      c,
+      rt.key,
+      rt.policySHA,
+      i,
+      'dependency',
+      r.order.includes(i) ? order : undefined,
+    );
+    if (result.allowed) issues.push(i);
+  }
+  for (const p of r.pulls) if (await mergedOnBase(repo, c, p, undefined, 'v3')) pulls.push(p);
+  const label = developmentLabel(issue);
+  const grant =
+    !record && label && rt.triggerLabel === label && rt.attempt === 1
+      ? events
+          .filter((e) => e.event === 'labeled' && e.label?.name === label)
+          .sort((a, b) => b.id - a.id)[0]
+      : undefined;
+  const input: Input = {
+    observation: o,
+    config: c,
+    policy: rt.policySHA,
+    checkpoint: record,
+    owned: true,
+    turn,
+    issues,
+    pulls,
+    writers,
+    trigger: grant?.id,
+    protectedChecks: false,
+  };
+  if (!record?.evidence.base) input.lastEditedAt = await repo.lastEdit(issue.node_id);
+  const pr = candidate?.pr;
+  if (pr?.merged && isSha(pr.merge_commit_sha) && (await reachable(repo, c, pr.merge_commit_sha)))
+    input.reachable = pr.merge_commit_sha;
+  if (pr && !pr.merged) {
+    const rules = await repo.list('/rules/branches/' + encodeURIComponent(c.base));
+    input.protectedChecks = rules.some(
+      (rule) =>
+        rule.type === 'required_status_checks' &&
+        rule.parameters?.strict_required_status_checks_policy === true &&
+        c.ci.jobs.every((name) =>
+          rule.parameters.required_status_checks?.some((check: Json) => check.context === name),
+        ),
+    );
+  }
+  if (rt.resume && rt.actor) {
+    const actor = rt.actor;
+    if (rt.ciAttempt) {
+      const run = candidate?.run;
+      const jobs =
+        run?.conclusion === 'failure'
+          ? await repo.list(
+              '/actions/runs/' + run.id + '/attempts/' + run.run_attempt + '/jobs',
+              'jobs',
+            )
+          : [];
+      input.manual = {
+        kind: 'ci',
+        actor,
+        source: rt.ciAttempt,
+        head: pr?.head.sha,
+        failureVerified:
+          !!rt.note ||
+          jobs.some(
+            (j) =>
+              j.head_sha === pr?.head.sha &&
+              j.run_attempt === run?.run_attempt &&
+              j.conclusion === 'failure',
+          ),
+      };
+    } else
+      input.manual = rt.developmentAttempt
+        ? { kind: 'develop', actor, source: rt.developmentAttempt }
+        : rt.reviewHead
+          ? { kind: 'review', actor, head: rt.reviewHead }
+          : { kind: 'resume', actor };
+  }
+  let item;
+  if (
+    pr &&
+    !pr.merged &&
+    c.preview &&
+    (has(issue, 'preview') ||
+      record?.evidence.preview ||
+      events.some((e) => e.label?.name === 'preview'))
+  ) {
+    const s = { issue: n, repo: repo.repo, head: pr.head.sha, pullNumber: pr.number } as State;
+    item = await preview({ repo, config: c, s });
+    if (item)
+      input.preview = {
+        head: pr.head.sha,
+        identityHash: hash(item.identity),
+        urlHash: hash(item.url),
+      };
+  }
+  return { decision: decide(input), issue, item, input };
+}

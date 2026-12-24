@@ -1,0 +1,312 @@
+import { CheckpointJournal, type Checkpoint } from '../github/checkpoint.ts';
+import { scope } from '../dependencies.ts';
+import { Session } from '../session.ts';
+import { Development, type Hooks } from '../development.ts';
+import { charge, Halt, proof, requireThat, positive, type State, type Intent } from '../policy.ts';
+import { current, type Execution } from './live.ts';
+import { publishReview } from '../review-report.ts';
+import { ModelHold } from '../model/hold.ts';
+
+type Stage = 'issue' | 'merge' | 'followup';
+type Live = Awaited<ReturnType<typeof current>>;
+async function load(book: CheckpointJournal) {
+  const c = await book.load();
+  requireThat(
+    !c || c.version === 3,
+    'checkpoint_legacy',
+    '기존 기록은 원래 실행기에서 처리하세요.',
+  );
+  return c?.version === 3 ? c : null;
+}
+function state(rt: Execution, c: Checkpoint | null, live: Live): State {
+  const { target } = live.decision;
+  const { preview, ...evidence } = c?.evidence ?? {};
+  return {
+    version: 1,
+    repo: rt.repo.repo,
+    issue: rt.issue,
+    approval: target.approval!,
+    developer: target.developer!,
+    scope: scope(live.issue),
+    policy: rt.policySHA,
+    plan: target.plan,
+    parentOrder: target.parentOrder,
+    confirmedStop: target.stop,
+    status: 'queued',
+    phase: 'preflight',
+    updatedAt: '',
+    ...c?.execution,
+    ...evidence,
+    counts: { ...c?.usage },
+    runId: rt.runId,
+    attempt: rt.attempt,
+  };
+}
+
+// Reuse v2's guarded workspace, validation, edit policy and independent reviewer.
+// The checkpoint owns the request/write counters, including transport retries.
+class IssueSession extends Session {
+  book: CheckpointJournal;
+  constructor(rt: Execution, book: CheckpointJournal, s: State) {
+    super(rt, book, s);
+    this.book = book;
+    let id: string;
+    this.beforeModel = async (kind) => {
+      const sequence = (s.counts.requests ?? 0) + 1;
+      id = await book.beginModel(rt, kind, s.head ?? s.base!, sequence);
+      s.counts.requests = sequence;
+    };
+    this.afterModel = async (known) => book.endModel(rt, id, known);
+  }
+  override async plan() {
+    const last = this.book.last;
+    const c = await load(this.book);
+    requireThat(last === this.book.last, 'stale_state', '승인 기록이 변경됐습니다.');
+    requireThat(c, 'checkpoint_conflict', '승인 기록을 확인하세요.');
+    const { decision } = await current({ ...this.rt, resume: false }, c, false);
+    return {
+      plan: this.s.plan!,
+      ready:
+        decision.target.plan === this.s.plan &&
+        decision.reason !== 'waiting_dependency' &&
+        decision.reason !== 'sequence_changed',
+    };
+  }
+  override async write(intent: Intent, send: () => Promise<void>, before?: () => Promise<unknown>) {
+    await before?.();
+    const { s, rt, book } = this;
+    const key = 'write_' + intent.kind;
+    const sequence = (s.counts[key] ?? 0) + 1;
+    const result = await book.perform(rt, { ...intent, sequence }, send);
+    requireThat(result.status === 'confirmed', 'duplicate', '이미 처리한 요청입니다.');
+    s.counts[key] = sequence;
+    if (intent.kind === 'push') {
+      s.base = intent.base;
+      s.head = intent.sha;
+      s.validated = proof(intent.base, intent.sha);
+      delete s.reviewed;
+      delete s.preview;
+      await this.save();
+    } else if (intent.kind === 'pr') s.pullNumber = (await load(book))!.evidence.pullNumber;
+  }
+}
+
+async function work(ctx: IssueSession, live: Live, hooks: Hooks) {
+  const { action, target } = live.decision;
+  const { s, config: c, rt } = ctx;
+  const failure = action === 'repair' ? await ctx.failedCI() : undefined;
+  if (action === 'develop' && rt.developmentAttempt) {
+    charge(s, 'manual_development', 1);
+    s.manualDevelopment = { source: rt.developmentAttempt, runId: rt.runId };
+  } else if (action === 'repair') charge(s, 'manual_ci', 1);
+  else if (action === 'review' && rt.reviewHead) charge(s, 'manual_review', 1);
+  else if (action === 'develop' || action === 'review')
+    charge(s, 'development_runs', c.limits.attempts);
+  await ctx.save('developing', 'preflight');
+  await ctx.guard();
+  requireThat(
+    (await ctx.pub.access(c.base, true)) === target.base,
+    'base_moved',
+    '기준이 변경됐습니다.',
+  );
+  const dev = new Development(ctx, { ...hooks, requestBudget: 'v3' });
+  try {
+    await dev.source();
+    if (action === 'refresh') return await dev.refresh(target.base!);
+    requireThat(s.base === target.base, 'base_moved', '기준이 변경됐습니다.');
+    if (action === 'validate') await dev.revalidate();
+    if (failure) await dev.develop('ci_repair', { failedCI: failure });
+    else if (action === 'develop') await dev.develop('development');
+    await dev.draft();
+    await dev.review();
+  } finally {
+    dev.dispose();
+    await publishReview(ctx);
+  }
+}
+
+async function merge(ctx: IssueSession, live: Live) {
+  const { s, rt, book } = ctx;
+  const { head, base, pull } = live.decision.target;
+  await ctx.guard();
+  await ctx.save('waiting_merge', 'merge');
+  const approved = await load(book);
+  const outcome = await book.perform(
+    rt,
+    { kind: 'merge', sha: head!, sequence: (s.counts.write_merge ?? 0) + 1 },
+    async () => {
+      await ctx.pub.call('/pulls/' + s.pullNumber + '/merge', 'PUT', {
+        sha: head,
+        merge_method: 'squash',
+      });
+    },
+    async () => {
+      // Recheck the exact approved target after reservation, before transport.
+      const { decision: d } = await current(rt, approved, true);
+      return (
+        d.action === 'merge' &&
+        d.target.head === head &&
+        d.target.base === base &&
+        d.target.pull === pull &&
+        d.target.preview === live.decision.target.preview &&
+        (await ctx.pub.access(ctx.config.base, true)) === base
+      );
+    },
+  );
+  return outcome.status === 'confirmed';
+}
+
+export async function execute(rt: Execution, stage: Stage, hooks: Hooks = {}) {
+  const { repo, issue, key } = rt;
+  requireThat(
+    positive(issue) &&
+      positive(rt.runId) &&
+      positive(rt.attempt) &&
+      repo.repo === rt.config.repository &&
+      rt.pub.repo === repo.repo,
+    'target',
+    '실행 대상을 확인하세요.',
+  );
+  const book = new CheckpointJournal(repo, issue, key);
+  let task = rt;
+  for (let step = 0; step < 8; step++) {
+    const c = await load(book);
+    if (rt.abandon) {
+      requireThat(
+        stage === 'issue' && rt.resume && rt.actor && rt.attempt === 1,
+        'operator',
+        '예약 확인 권한이 필요합니다.',
+      );
+      await book.abandon(rt, rt.abandon, rt.actor);
+      return (await current({ ...rt, resume: false }, await load(book), false)).decision;
+    }
+    const live = await current(task, c, stage === 'merge');
+    const d = live.decision;
+    if (stage === 'merge') {
+      if (
+        d.action === 'merge' &&
+        !(await merge(new IssueSession(rt, book, state(rt, c, live)), live))
+      )
+        return {
+          ...d,
+          action: 'release' as const,
+          reason: 'approval_changed',
+          recheck: 'observation' as const,
+        };
+      return d;
+    }
+    // A stop can arrive between jobs. Do not rewrite an earlier handover
+    // interruption, adopt a changed issue, or wake a merged candidate.
+    const observed = live.input.observation;
+    if (
+      (d.reason === 'stopped' || d.reason === 'stop_confirmation') &&
+      c &&
+      ['waiting_ci', 'waiting_merge'].includes(c.execution.status) &&
+      observed.kind === 'observed' &&
+      observed.issue.state === 'open' &&
+      observed.candidate?.pr.merged === false &&
+      c.approval.policy === rt.policySHA &&
+      c.request.scope === scope(live.issue)
+    ) {
+      await book.save(
+        {
+          ...state(task, c, live),
+          ...c.request,
+          approval: c.approval.event,
+          developer: c.approval.developer,
+          confirmedStop: c.approval.confirmedStop,
+          status: 'stopped',
+          phase: 'preflight',
+          reasonCode: 'stopped',
+        },
+        rt.config.limits,
+      );
+      return d;
+    }
+    if (d.action === 'reconcile') {
+      await book.recover(rt);
+      continue;
+    }
+    if (
+      d.action === 'queue_merge' &&
+      c?.execution.status === 'stopped' &&
+      task.resume &&
+      d.target.stop
+    ) {
+      const ctx = new IssueSession(task, book, state(task, c, live));
+      await ctx.save('waiting_merge', 'merge');
+    }
+    if (d.action === 'done' || d.action === 'release' || d.action === 'queue_merge') return d;
+    if (!d.target.plan || !d.target.approval || d.reason === 'sequence_changed') return d;
+    const ctx = new IssueSession(task, book, state(task, c, live));
+    const s = ctx.s;
+    if (d.action === 'hold' || d.action === 'wait' || d.action === 'human') {
+      if (c && d.reason === 'manual_merge' && s.reasonCode !== 'manual_merge')
+        await ctx.save('waiting_merge', 'merge', 'manual_merge');
+      if (c && d.reason === 'ci_pending' && s.status !== 'waiting_ci')
+        await ctx.save('waiting_ci', 'ci', 'ci_running');
+      if (!c && d.reason === 'waiting_dependency')
+        await ctx.save('waiting_dependency', 'preflight', 'predecessor');
+      if (c && d.reason === 'ci_failed' && s.status !== 'ci_failed')
+        await ctx.save('ci_failed', 'ci', 'required_ci_failed');
+      return d;
+    }
+    if (d.action === 'publish_preview') {
+      s.status = 'waiting_merge';
+      s.phase = 'preview';
+      s.reasonCode = 'waiting_preview';
+      await book.publishPreview(s, rt.config.limits, live.item!);
+      return d;
+    }
+    if (d.action === 'record_merge' || d.action === 'complete') {
+      s.mergedSha = d.target.mergedSha;
+      await ctx.save(d.action === 'complete' ? 'completed' : 'merged', 'completion');
+      continue;
+    }
+    if (d.action === 'close') {
+      await ctx.guard(false);
+      await ctx.write({ kind: 'close', sha: s.head! }, async () => {
+        await repo.call('/issues/' + issue, 'PATCH', {
+          state: 'closed',
+          state_reason: 'completed',
+        });
+      });
+      continue;
+    }
+    requireThat(
+      ['develop', 'review', 'repair', 'ready', 'validate', 'refresh'].includes(d.action),
+      'unknown',
+      '판정할 수 없는 동작입니다.',
+    );
+    try {
+      await work(ctx, live, hooks);
+    } catch (error) {
+      if (
+        error instanceof Halt &&
+        ['stale_state', 'checkpoint_conflict', 'duplicate_state', 'writer_busy'].includes(
+          error.code,
+        )
+      )
+        throw error;
+      const last = book.last;
+      const latest = await load(book);
+      requireThat(last === book.last, 'stale_state', '기록이 변경됐습니다.');
+      if (latest?.execution.reservation) return (await current(task, latest, false)).decision;
+      if (!latest || latest.execution.status === 'completed') throw error;
+      s.reasonDetailCode = error instanceof ModelHold ? error.reasonDetailCode : undefined;
+      s.status = error instanceof Halt && error.code === 'stopped' ? 'stopped' : 'needs_human';
+      s.reasonCode = error instanceof Halt ? error.code : 'execution_error';
+      await ctx.save();
+      return { ...d, action: 'human' as const, reason: s.reasonCode, recheck: 'operator' as const };
+    }
+    task = {
+      ...rt,
+      resume: false,
+      reviewHead: undefined,
+      ciAttempt: undefined,
+      developmentAttempt: undefined,
+      note: undefined,
+    };
+  }
+  throw new Halt('step_limit', '실행 단계를 확인하세요.');
+}

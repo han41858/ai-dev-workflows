@@ -165,10 +165,10 @@ export class Session {
     return result;
   }
   rt: Runtime;
-  journal: Journal;
+  journal: Pick<Journal, 'save' | 'last' | 'find'>;
   s: State;
   started = Date.now();
-  constructor(rt: Runtime, journal: Journal, s: State) {
+  constructor(rt: Runtime, journal: Pick<Journal, 'save' | 'last' | 'find'>, s: State) {
     this.rt = rt;
     this.journal = journal;
     this.s = s;
@@ -314,6 +314,18 @@ export class Session {
     );
     return { workflow: config.ci.workflow, runId: run.id, attempt: run.run_attempt, head: s.head };
   }
+  async write(intent: Intent, send: () => Promise<void>, before?: () => Promise<unknown>) {
+    await this.reserve(intent);
+    await before?.();
+    try {
+      await send();
+    } catch {
+      /* Reconcile the remote effect even after transport failure. */
+    }
+    await this.reconcile();
+  }
+  beforeModel?: (kind: 'develop' | 'review') => Promise<void>;
+  afterModel?: (known: boolean) => Promise<void>;
   async reserve(intent: Intent) {
     requireThat(!this.s.pending, 'uncertain', '이전 쓰기 결과를 먼저 대조하세요.');
     charge(this.s, 'write_' + intent.kind, this.config.limits.attempts);

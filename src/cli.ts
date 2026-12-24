@@ -3,7 +3,7 @@ import { GithubUnavailable } from './diagnostic.ts';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { parsePolicy, requireThat, hash, Halt, positive } from './policy.ts';
 import { GitHub } from './github/client.ts';
-import { run } from './pipeline.ts';
+import { run, runV3 } from './pipeline.ts';
 import { reconcile, reconcileSignal } from './reconcile.ts';
 
 const env = process.env;
@@ -58,8 +58,9 @@ async function main() {
     summary('후속 처리 대조 완료 · 재확인 요청 ' + tasks.length + '건');
     return;
   }
+  const v3 = stage === 'v3-issue' || stage === 'v3-merge' || stage === 'v3-followup';
   requireThat(
-    stage === 'develop' || stage === 'complete',
+    stage === 'develop' || stage === 'complete' || (v3 && env.AI_V3_ENABLED === 'true'),
     'mode',
     '지원하지 않는 실행 단계입니다.',
   );
@@ -86,7 +87,8 @@ async function main() {
       'operator',
       '쓰기 권한이 있는 담당자가 재개해야 합니다.',
     );
-  const manual = stage === 'develop' && !released && !labeled ? event.inputs : {};
+  const manual =
+    (stage === 'develop' || stage === 'v3-issue') && !released && !labeled ? event.inputs : {};
   const checkpoint = manual.checkpoint?.trim() || undefined;
   requireThat(
     !checkpoint || (!resume && /^[a-f0-9]{64}$/.test(checkpoint)),
@@ -108,28 +110,59 @@ async function main() {
     '수동 재개와 하나의 승인 대상을 선택하세요.',
   );
   const pub = new GitHub(repo.repo, req('AI_GITHUB_TOKEN'));
-  const s = await run(
-    {
-      config,
-      repo,
-      pub,
-      key,
-      issue,
-      resume,
-      checkpoint,
-      note,
-      reviewHead,
-      developmentAttempt,
-      ciAttempt,
-      sequence,
-      followUp: released,
-      triggerLabel: labeled ? event.label.name : undefined,
-      runId: Number(req('GITHUB_RUN_ID')),
-      attempt: Number(req('GITHUB_RUN_ATTEMPT')),
-      policySHA: hash(raw),
-    },
-    stage,
-  );
+  const rt = {
+    config,
+    repo,
+    pub,
+    key,
+    issue,
+    resume,
+    checkpoint,
+    note,
+    reviewHead,
+    developmentAttempt,
+    ciAttempt,
+    sequence,
+    followUp: released,
+    triggerLabel: labeled ? event.label.name : undefined,
+    runId: Number(req('GITHUB_RUN_ID')),
+    attempt: Number(req('GITHUB_RUN_ATTEMPT')),
+    policySHA: hash(raw),
+  };
+  if (v3) {
+    const abandon = manual.abandon_reservation?.trim() || undefined;
+    requireThat(
+      !sequence &&
+        !checkpoint &&
+        (!abandon ||
+          (resume &&
+            /^[a-f0-9]{64}$/.test(abandon) &&
+            !note &&
+            !ciAttempt &&
+            !reviewHead &&
+            !developmentAttempt)),
+      'manual_input',
+      'v3 입력을 확인하세요.',
+    );
+    const first = stage === 'v3-issue';
+    const d = await runV3(
+      {
+        ...rt,
+        triggerLabel: first ? rt.triggerLabel : undefined,
+        resume: first && resume,
+        actor: first && resume ? req('GITHUB_ACTOR') : undefined,
+        abandon,
+      },
+      first ? 'issue' : stage === 'v3-merge' ? 'merge' : 'followup',
+    );
+    if (env.GITHUB_OUTPUT)
+      appendFileSync(env.GITHUB_OUTPUT, 'ready=' + (d.action === 'queue_merge') + '\n');
+    summary('이슈 #' + issue + ' · ' + d.action + ' · ' + d.reason);
+    if (d.action === 'human') process.exitCode = 1;
+    return;
+  }
+  requireThat(stage === 'develop' || stage === 'complete', 'mode', '실행 단계를 확인하세요.');
+  const s = await run(rt, stage);
   const ready = s && ['waiting_merge', 'waiting_ci'].includes(s.status);
   if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, 'ready=' + Boolean(ready) + '\n');
   if (!s) summary('이슈 #' + issue + ' · 새로 실행할 작업 없음');

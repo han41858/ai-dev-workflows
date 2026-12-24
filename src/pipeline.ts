@@ -331,3 +331,6 @@ export async function run(
   }
   return ctx.s;
 }
+
+// Separate experimental entry point. Standard callers keep using run().
+export { execute as runV3 } from './v3/execute.ts';

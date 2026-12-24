@@ -208,6 +208,8 @@ function next(previous: Checkpoint | undefined, s: State): Checkpoint {
     compatible(e.runId > old.runId || (e.runId === old.runId && e.attempt >= old.attempt));
     // Resolution needs a verified result. Ordinary progress saves cannot clear a reservation.
     compatible(!old.reservation);
+    if (!s.preview && previous.evidence.head === f.head && previous.evidence.base === f.base)
+      f.preview = previous.evidence.preview;
     e.receipts = old.receipts;
     e.abandoned = old.abandoned;
     if (old.pending) compatible(JSON.stringify(e.pending) === JSON.stringify(old.pending));
@@ -316,35 +318,76 @@ export class CheckpointJournal extends CommentStore {
     return structuredClone(c);
   }
 
-  async perform<T>(rt: Context, op: Operation, run: () => Promise<T>) {
+  // The transport consumes streamed bodies after fetch resolves. Keep the
+  // reservation until its afterCall hook reports a complete response.
+  async beginModel(rt: Context, kind: 'develop' | 'review', sha: string, sequence: number) {
     return singleWriter(this.api.repo, this.issue, async () => {
-      const c = this.#current(rt);
-      const e = c.execution,
-        f = c.evidence;
-      const reservation = identify(c, op);
-      const { limits } = rt.config;
-      confirmed(!e.pending && !e.reservation);
-      if (e.receipts?.includes(reservation.id) || e.abandoned?.includes(reservation.id))
-        return { status: 'duplicate' } as const;
-      compatible(!interrupted(e.status) && !['queued', 'waiting_dependency'].includes(e.status));
-      const model = op.kind === 'develop' || op.kind === 'review';
-      valid(op.kind === 'push' ? op.previous === (f.head ?? null) : op.sha === (f.head ?? f.base));
-      if (op.kind === 'pr') valid(f.head && !f.pullNumber);
-      if (op.kind === 'merge' || op.kind === 'ready')
-        valid(f.reviewed && f.reviewed === f.validated && !e.reasonCode);
-      if (op.kind === 'ready' || op.kind === 'merge' || op.kind === 'close')
-        valid(f.pullNumber && f.head);
-      if (op.kind === 'close') valid(f.mergedSha);
-      else valid(!f.mergedSha);
-      if (!model) e.pending = pending(op);
-      charge(
-        displayState(c),
-        model ? 'requests' : 'write_' + op.kind,
-        model ? limits.requests : limits.attempts,
-      );
-      e.reservation = reservation;
-      e.updatedAt = new Date().toISOString();
-      await this.#persist(c, limits);
+      const started = await this.#begin(rt, { kind, sha, sequence });
+      confirmed(started);
+      return started.id;
+    });
+  }
+  async endModel(rt: Context, id: string, known: boolean) {
+    return singleWriter(this.api.repo, this.issue, async () => {
+      const e = this.#current(rt).execution;
+      confirmed(!e.pending && e.reservation?.id === id);
+      if (!known) {
+        await this.#hold(rt);
+        confirmed(false);
+      }
+      await this.#finish(rt);
+    });
+  }
+  async #begin(rt: Context, op: Operation) {
+    const c = this.#current(rt);
+    const e = c.execution,
+      f = c.evidence;
+    const reservation = identify(c, op);
+    const { limits } = rt.config;
+    confirmed(!e.pending && !e.reservation);
+    if (e.receipts?.includes(reservation.id) || e.abandoned?.includes(reservation.id)) return;
+    compatible(!interrupted(e.status) && !['queued', 'waiting_dependency'].includes(e.status));
+    const model = op.kind === 'develop' || op.kind === 'review';
+    valid(op.kind === 'push' ? op.previous === (f.head ?? null) : op.sha === (f.head ?? f.base));
+    if (op.kind === 'pr') valid(f.head && !f.pullNumber);
+    if (op.kind === 'merge' || op.kind === 'ready')
+      valid(f.reviewed && f.reviewed === f.validated && !e.reasonCode);
+    if (op.kind === 'ready' || op.kind === 'merge' || op.kind === 'close')
+      valid(f.pullNumber && f.head);
+    if (op.kind === 'close') valid(f.mergedSha);
+    else valid(!f.mergedSha);
+    if (!model) e.pending = pending(op);
+    charge(
+      displayState(c),
+      model ? 'requests' : 'write_' + op.kind,
+      model ? limits.requests : limits.attempts,
+    );
+    e.reservation = reservation;
+    e.updatedAt = new Date().toISOString();
+    await this.#persist(c, limits);
+    return { model, id: reservation.id };
+  }
+
+  async perform<T>(
+    rt: Context,
+    op: Operation,
+    run: () => Promise<T>,
+    preflight?: () => Promise<boolean>,
+  ) {
+    return singleWriter(this.api.repo, this.issue, async () => {
+      const started = await this.#begin(rt, op);
+      if (!started) return { status: 'duplicate' } as const;
+      const { model } = started;
+      // Cancellation is only possible before the transport is entered.
+      if (preflight && !(await preflight().catch(() => false))) {
+        const c = this.#current(rt);
+        (c.execution.abandoned ??= []).push(started.id);
+        delete c.execution.reservation;
+        delete c.execution.pending;
+        c.execution.updatedAt = new Date().toISOString();
+        await this.#persist(c, rt.config.limits);
+        return { status: 'cancelled' } as const;
+      }
       let value: T | undefined;
       if (model) {
         try {
@@ -440,9 +483,26 @@ export class CheckpointJournal extends CommentStore {
     await this.#persist(c, rt.config.limits);
   }
 
-  async #persist(record: Checkpoint, limits?: Policy['limits']) {
+  async publishPreview(
+    state: State,
+    limits: Policy['limits'],
+    item: { identity: string; url: string },
+  ) {
+    return singleWriter(this.api.repo, this.issue, async () => {
+      valid(
+        state.repo === this.api.repo &&
+          state.issue === this.issue &&
+          state.head &&
+          this.#prior?.version === 3,
+      );
+      const preview = { ...item, head: state.head, published: new Date().toISOString() };
+      const record = next(this.#prior, { ...state, preview, updatedAt: preview.published });
+      await this.#persist(record, limits, preview);
+    });
+  }
+  async #persist(record: Checkpoint, limits?: Policy['limits'], preview?: State['preview']) {
     await this.publish(() => {
-      const body = signedComment(displayState(record), this.key, limits, record);
+      const body = signedComment({ ...displayState(record), preview }, this.key, limits, record);
       requireThat(
         body.length <= 65536,
         'checkpoint_size',
