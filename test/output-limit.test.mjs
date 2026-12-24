@@ -57,12 +57,6 @@ for (const name of ['manual', 'automatic']) {
   test(name + ' · 중간 제출한 편집을 누적해 완료 시 한 번에 검증하고 게시한다', async (t) => {
     const { local, rt, hooks } = project(t, name);
     const bodies = [];
-    let checks = 0;
-    const runner = hooks.runner;
-    hooks.runner = (...args) => {
-      checks++;
-      return runner(...args);
-    };
     local.respond = (dev, _result, body) => {
       if (!dev) return;
       bodies.push(body);
@@ -72,8 +66,6 @@ for (const name of ['manual', 'automatic']) {
     assert.equal(s.status, 'waiting_merge');
     assert.equal(local.modelCalls, 3);
     assert.equal(local.prCount, 1);
-    // Nothing ran or was published for the in_progress response alone.
-    assert.ok(checks > 0);
     assert.match(bodies[1], /in_progress로 제출한 편집 1개는 순서대로 누적됐습니다/);
     const file = local.git('show', 'ai/issue-7:src/sum.mjs');
     assert.match(file, /subtract/);

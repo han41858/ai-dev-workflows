@@ -173,7 +173,10 @@ export class Development {
           ' 출력 한도 중단입니다(입력 초과가 아닙니다). 잘린 리뷰 응답은 판정으로 기록하지 않았습니다. 후보와 PR은 그대로이며 리뷰 범위가 크면 이슈를 나누어 다시 승인하세요.';
       return error;
     }
-    const progress = error.progress;
+    // Attached by the model loop: counts and unverified paths of accepted in_progress responses.
+    const { progress } = error as Halt & {
+      progress?: { submissions: number; edits: number; paths: string[] };
+    };
     if (!progress) return error;
     const shown = progress.paths
       .filter((p) => {
