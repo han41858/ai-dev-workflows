@@ -44,6 +44,7 @@ function fixture(pr = false) {
     checkpoint: null,
     writers: ['writer'],
     trigger: 1,
+    lastEditedAt: null,
     issues: [],
     pulls: [],
     protectedChecks: true,
@@ -353,4 +354,50 @@ test('실제 관측 결과와 서명 체크포인트를 읽은 뒤 판정 자체
   assert.deepEqual(decide(x), first);
   assert.deepEqual(decide(x), first);
   assert.equal(requests, prior);
+});
+test('최초 기준 저장 전 승인과 같거나 늦은 편집 및 미확인 이력을 보류한다', () => {
+  const x = fixture();
+  x.observation.events = [event(1, 'ai:develop')];
+  for (const edit of ['2026-02-02T00:00:00Z', '2026-02-03T00:00:00Z', 'invalid', undefined]) {
+    x.lastEditedAt = edit;
+    action(x, 'human');
+  }
+  x.lastEditedAt = '2026-02-01T00:00:00Z';
+  action(x, 'develop');
+  checkpoint(x, {}, 'waiting_dependency');
+  x.lastEditedAt = '2026-02-03T00:00:00Z';
+  action(x, 'human');
+});
+test('리뷰 보류 뒤 권한자의 일반 재개는 남은 기본 한도에서 검증된 후보만 재검토한다', () => {
+  const x = fixture(true),
+    c = x.checkpoint;
+  delete c.evidence.reviewed;
+  c.execution.status = 'needs_human';
+  c.execution.reasonCode = 'review_blocked';
+  action(x, 'human');
+  x.manual = { kind: 'resume', actor: 'reader' };
+  action(x, 'hold');
+  x.manual.actor = 'writer';
+  action(x, 'review');
+  c.usage.requests = config.limits.requests;
+  action(x, 'human');
+  c.usage.requests = 1;
+  c.usage.development_runs = config.limits.attempts;
+  action(x, 'human');
+  c.usage.development_runs = 1;
+  delete c.evidence.validated;
+  action(x, 'human');
+});
+test('완료 이슈는 정책 변경 뒤에도 실제 머지와 기록이 일치할 때만 종결한다', () => {
+  const x = fixture(true),
+    o = x.observation;
+  Object.assign(o.candidate.pr, { state: 'closed', merged: true, merge_commit_sha: merged });
+  Object.assign(o.issue, { state: 'closed', state_reason: 'completed' });
+  x.checkpoint.evidence.mergedSha = merged;
+  x.checkpoint.execution.status = 'completed';
+  x.reachable = merged;
+  x.policy = hash('new');
+  action(x, 'done');
+  o.candidate.pr.merge_commit_sha = base;
+  action(x, 'hold');
 });

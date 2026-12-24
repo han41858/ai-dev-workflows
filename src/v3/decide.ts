@@ -22,6 +22,7 @@ export interface Input {
   checkpoint: Checkpoint | null | 'conflict';
   writers: readonly string[];
   trigger?: number;
+  lastEditedAt?: string | null;
   manual?: Manual;
   issues: readonly number[];
   pulls: readonly number[];
@@ -178,7 +179,19 @@ export function decide(x: Input) {
   const developer = label === 'ai:develop' ? 'codex' : 'claude';
   Object.assign(target, { developer, approval: grant });
   if (a && (a.event !== grant || a.developer !== developer)) return hold('approval_changed');
-  if (a && a.policy !== x.policy) return human('policy_changed');
+  const terminal =
+    e?.status === 'completed' && issue.state === 'closed' && issue.state_reason === 'completed';
+  if (a && a.policy !== x.policy && !terminal) return human('policy_changed');
+  if (!f?.base && x.lastEditedAt !== null) {
+    const at = latest(o.events, label!)?.created_at;
+    if (
+      !x.lastEditedAt ||
+      !Number.isFinite(Date.parse(x.lastEditedAt)) ||
+      !Number.isFinite(Date.parse(at))
+    )
+      return human('issue_history');
+    if (Date.parse(x.lastEditedAt) >= Date.parse(at)) return human('scope_changed');
+  }
   if (record && record.request.scope !== scope(issue)) return human('scope_changed');
   const stop = latest(
     o.events.filter((v) => v.event === 'labeled'),
@@ -358,7 +371,14 @@ export function decide(x: Input) {
   } else if (
     stopped &&
     !(e.status === 'ci_failed' && checks === 'pass' && reviewed) &&
-    !(manual?.kind === 'resume' && reviewed)
+    !(
+      manual?.kind === 'resume' &&
+      (reviewed ||
+        (e.status === 'needs_human' &&
+          e.reasonCode === 'review_blocked' &&
+          checked &&
+          runs < c.limits.attempts))
+    )
   )
     return human('resume_required');
   if (x.turn && (!reviewed || pr!.draft !== false))
