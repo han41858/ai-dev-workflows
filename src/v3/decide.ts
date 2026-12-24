@@ -1,0 +1,408 @@
+import type { observe } from './observe.ts';
+import type { Checkpoint } from '../github/checkpoint.ts';
+import { developmentLabel, has, matchesPull, type Json } from '../github/client.ts';
+import { branch, scope } from '../dependencies.ts';
+import { hash, isSha, positive, proof, repairRequests, type Policy } from '../policy.ts';
+
+type Observation = Awaited<ReturnType<typeof observe>>;
+type Facts = Extract<Observation, { kind: 'observed' }>;
+type Manual = { actor: string } & (
+  | { kind: 'resume' }
+  | { kind: 'develop'; source: string }
+  | { kind: 'ci'; head: string; source: string; failureVerified: boolean }
+  | { kind: 'review'; head: string }
+);
+
+// Only pass independently verified facts from this observation. A signal is
+// never a substitute for a writer check, a completion proof or a release.
+export interface Input {
+  observation: Observation;
+  config: Policy;
+  policy: string;
+  checkpoint: Checkpoint | null | 'conflict';
+  writers: readonly string[];
+  trigger?: number;
+  manual?: Manual;
+  issues: readonly number[];
+  pulls: readonly number[];
+  reachable?: string;
+  completion?: 'direct' | 'handover' | 'github';
+  preview?: { head: string; identityHash: string; urlHash: string };
+  protectedChecks: boolean;
+  owned: boolean;
+  turn: boolean;
+}
+type Action =
+  | 'human'
+  | 'hold'
+  | 'wait'
+  | 'done'
+  | 'reconcile'
+  | 'record_merge'
+  | 'close'
+  | 'complete'
+  | 'develop'
+  | 'repair'
+  | 'validate'
+  | 'review'
+  | 'ready'
+  | 'refresh'
+  | 'publish_preview'
+  | 'queue_merge'
+  | 'merge'
+  | 'release';
+type Wake =
+  | 'operator'
+  | 'observation'
+  | 'dependency'
+  | 'approval'
+  | 'result'
+  | 'ci'
+  | 'preview'
+  | 'turn'
+  | 'none';
+const sorted = (values: number[]) => [...new Set(values)].sort((a, b) => a - b);
+export function relationHash(r: Facts['relations'], parentGrant?: number) {
+  return hash(JSON.stringify([r.parent, r.order, sorted(r.issues), sorted(r.pulls), parentGrant]));
+}
+function latest(events: Json[], name: string) {
+  return events
+    .filter((e) => e.label?.name === name && ['labeled', 'unlabeled'].includes(e.event))
+    .sort((a, b) => b.id - a.id)[0];
+}
+function granted(events: Json[], name: string, writers: readonly string[]) {
+  const e = latest(events, name);
+  return e?.event === 'labeled' && positive(e.id) && writers.includes(e.actor?.login)
+    ? e.id
+    : undefined;
+}
+
+function ci(o: Facts, c: Policy) {
+  const { run, pr, jobs } = o.candidate!;
+  if (
+    !run ||
+    run.status !== 'completed' ||
+    run.head_sha !== pr.head.sha ||
+    run.event !== 'pull_request' ||
+    run.path !== '.github/workflows/' + c.ci.workflow ||
+    run.head_repository?.full_name !== c.repository ||
+    !positive(run.id) ||
+    !positive(run.run_attempt)
+  )
+    return 'waiting';
+  if (run.conclusion !== 'success') return run.conclusion === 'failure' ? 'failure' : 'blocked';
+  for (const name of c.ci.jobs) {
+    const matching = jobs.filter(
+      (j) => j.name === name && j.run_attempt === run.run_attempt && j.head_sha === pr.head.sha,
+    );
+    if (matching.length !== 1 || matching[0].conclusion !== 'success') return 'waiting';
+  }
+  return 'pass';
+}
+
+export function decide(x: Input) {
+  const { observation: o, checkpoint: record, config: c, writers, manual } = x;
+  const target: {
+    repo: string;
+    issue?: number;
+    developer?: 'claude' | 'codex';
+    approval?: number;
+    plan?: string;
+    base?: string;
+    head?: string;
+    pull?: number;
+    run?: number;
+    attempt?: number;
+    reservation?: string;
+    mergedSha?: string;
+    preview?: string;
+    parentOrder?: string;
+    stop?: number;
+  } = { repo: c.repository };
+  function result(
+    action: Action,
+    reason: string,
+    recheck: Wake,
+    missing?: { issues: number[]; pulls: number[] },
+  ) {
+    // Branch ownership is short-lived. Only a conditional merge runs inside it.
+    if (x.turn && !['merge', 'hold', 'wait', 'human', 'done', 'release'].includes(action)) {
+      action = 'release';
+      recheck = 'observation';
+    }
+    if (!x.owned && !['human', 'hold', 'wait', 'done', 'release'].includes(action)) {
+      action = 'wait';
+      reason = 'issue_busy';
+      recheck = 'turn';
+    }
+    return { action, target, reason, recheck, ...(missing && { missing }) };
+  }
+  const human = (reason: string) => result('human', reason, 'operator');
+  const hold = (reason: string) => result('hold', reason, 'approval');
+  if (record === 'conflict' || (record !== null && record?.version !== 3))
+    return human('checkpoint_conflict');
+  if (o.kind !== 'observed')
+    return o.kind === 'invalid' ? human(o.code) : result('wait', o.code, 'observation');
+  const { issue, relations: r, parent, candidate } = o;
+  const { execution: e, evidence: f, approval: a, usage = {} } = record ?? {};
+  const n = issue.number,
+    base = o.base.commit.sha,
+    pr = candidate?.pr,
+    head = pr?.head.sha;
+  Object.assign(target, {
+    issue: n,
+    base,
+    head,
+    pull: pr?.number,
+    run: candidate?.run?.id,
+    attempt: candidate?.run?.run_attempt,
+  });
+  if (
+    issue.repository_url !== 'https://api.github.com/repos/' + c.repository ||
+    o.base.name !== c.base ||
+    !isSha(base) ||
+    !isSha(x.policy) ||
+    (record && (record.request.repo !== c.repository || record.request.issue !== n))
+  )
+    return human('target');
+  if (e?.reservation || e?.pending) {
+    target.reservation = e.reservation?.id;
+    target.head = e.pending?.sha ?? f?.head ?? head;
+    if (e.reasonCode === 'operation_uncertain' && !e.pending) return human('operation_uncertain');
+    return result('reconcile', 'uncertain', 'result');
+  }
+  if (has(issue, 'ai:stop') || (parent && has(parent, 'ai:stop'))) return hold('stopped');
+  const label = developmentLabel(issue);
+  const grant = label && granted(o.events, label, writers);
+  if (!grant || (!record && x.trigger !== grant)) return hold('unapproved');
+  const developer = label === 'ai:develop' ? 'codex' : 'claude';
+  Object.assign(target, { developer, approval: grant });
+  if (a && (a.event !== grant || a.developer !== developer)) return hold('approval_changed');
+  if (a && a.policy !== x.policy) return human('policy_changed');
+  if (record && record.request.scope !== scope(issue)) return human('scope_changed');
+  const stop = latest(
+    o.events.filter((v) => v.event === 'labeled'),
+    'ai:stop',
+  );
+  if (stop && stop.id > grant) target.stop = stop.id;
+  const authorized = manual && writers.includes(manual.actor);
+  if (
+    stop &&
+    stop.id > grant &&
+    a?.confirmedStop !== stop.id &&
+    !(authorized && manual.kind === 'resume' && e?.status === 'stopped')
+  )
+    return hold('stop_confirmation');
+  const sequential = parent && has(parent, 'ai:sequential');
+  const parentGrant = sequential ? granted(o.parentEvents, 'ai:sequential', writers) : undefined;
+  if (
+    sequential &&
+    (!parentGrant ||
+      !c.sequential ||
+      parent.state !== 'open' ||
+      developmentLabel(parent) ||
+      !r.order.includes(n) ||
+      o.parentEvents.some(
+        (v) => v.label?.name === 'ai:stop' && v.event === 'labeled' && v.id > parentGrant,
+      ))
+  )
+    return hold('parent_policy');
+  if (
+    !sequential &&
+    (r.order.length ||
+      o.parentEvents.some((v) => v.label?.name === 'ai:sequential' && v.event === 'unlabeled'))
+  )
+    return hold('parent_policy');
+  target.plan = relationHash(r, parentGrant);
+  if (sequential) target.parentOrder = hash(JSON.stringify([parent.number, r.order]));
+  if (
+    record &&
+    (record.request.plan !== target.plan || record.request.parentOrder !== target.parentOrder)
+  )
+    return human('sequence_changed');
+
+  // A verified manual completion never grants a transition of the original issue.
+  if (issue.state === 'closed' && issue.state_reason !== 'completed') return hold('not_completed');
+  if (
+    x.completion &&
+    issue.state === 'closed' &&
+    e?.status !== 'completed' &&
+    c.dependencies?.githubCompletion
+  )
+    return result('done', 'manual_completion', 'none');
+  if (pr?.number !== f?.pullNumber) return human('pr_changed');
+  const linked =
+    pr &&
+    isSha(head) &&
+    matchesPull(pr, c.repository, branch(n), c.base, f?.head ?? '') &&
+    pr.body?.includes('<!-- ai-dev-workflows ' + c.repository + ' issue ' + n + ' -->');
+  const checked = f?.base && isSha(f.base) && f.head && f.validated === proof(f.base, f.head);
+  const reviewed = checked && f.reviewed === f.validated;
+  if (pr?.merged) {
+    target.mergedSha = pr.merge_commit_sha;
+    if (
+      !linked ||
+      !reviewed ||
+      pr.state !== 'closed' ||
+      !isSha(pr.merge_commit_sha) ||
+      x.reachable !== pr.merge_commit_sha ||
+      (f?.mergedSha && f.mergedSha !== pr.merge_commit_sha) ||
+      ci(o, c) !== 'pass' ||
+      !['waiting_merge', 'waiting_ci', 'merged', 'completed'].includes(e!.status)
+    )
+      return hold('merge_evidence');
+    if (e!.status === 'completed')
+      return issue.state === 'closed' && f?.mergedSha
+        ? result('done', 'completed', 'none')
+        : human('completion_conflict');
+    if (!f?.mergedSha) return result('record_merge', 'merged', 'result');
+    return issue.state === 'open'
+      ? result('close', 'merged', 'result')
+      : result('complete', 'closed', 'result');
+  }
+  if (
+    issue.state !== 'open' ||
+    f?.mergedSha ||
+    e?.status === 'completed' ||
+    e?.status === 'merged' ||
+    (pr && (!linked || pr.state !== 'open'))
+  )
+    return human('state_conflict');
+  const missing = {
+    issues: sorted(r.issues).filter((i) => !x.issues.includes(i)),
+    pulls: sorted(r.pulls).filter((i) => !x.pulls.includes(i)),
+  };
+  if (missing.issues.length || missing.pulls.length)
+    return result('wait', 'waiting_dependency', 'dependency', missing);
+  if (
+    manual &&
+    (!authorized || !record || !['resume', 'review', 'develop', 'ci'].includes(manual.kind))
+  )
+    return hold('manual_authority');
+  const left = c.limits.requests - (usage.requests ?? 0);
+  const runs = usage.development_runs ?? 0;
+  const stopped = e && ['needs_human', 'failed', 'ci_failed', 'stopped'].includes(e.status);
+  if (!candidate) {
+    if (f?.head || (manual && manual.kind !== 'resume' && manual.kind !== 'develop'))
+      return human('candidate_missing');
+    const extra = manual?.kind === 'develop';
+    if (extra) {
+      if (
+        !e ||
+        !['needs_human', 'failed'].includes(e.status) ||
+        manual.source !== e.runId + '/' + e.attempt ||
+        runs !== c.limits.attempts ||
+        usage.manual_development ||
+        e.manualDevelopment
+      )
+        return human('development_attempt');
+    } else if (
+      e &&
+      !['queued', 'waiting_dependency'].includes(e.status) &&
+      !(stopped && manual?.kind === 'resume' && e.status !== 'ci_failed')
+    )
+      return human('resume_required');
+    if (left < repairRequests || (!extra && runs >= c.limits.attempts))
+      return human('budget_exhausted');
+    return result('develop', extra ? 'manual_development' : 'approved', 'result');
+  }
+  if (!f?.base || !isSha(f.base) || !e || manual?.kind === 'develop')
+    return human('candidate_conflict');
+  if (
+    !['waiting_ci', 'waiting_merge', 'reviewing', 'developing', 'recovering_base'].includes(
+      e.status,
+    ) &&
+    !stopped
+  )
+    return human('state_conflict');
+  if (f.base !== base) {
+    if (x.turn) return result('release', 'base_changed', 'observation');
+    if (stopped || manual || has(issue, 'ai:manual-merge') || has(issue, 'preview'))
+      return hold('base_changed');
+    if ((usage.base_refresh ?? 0) >= c.limits.refreshes || left < 1)
+      return human('budget_exhausted');
+    return result('refresh', 'base_changed', 'result');
+  }
+  if (pr!.base.sha !== base) return result('wait', 'base_inconsistent', 'observation');
+  const checks = ci(o, c);
+  if (manual?.kind === 'ci') {
+    if (
+      e.status !== 'ci_failed' ||
+      !reviewed ||
+      checks !== 'failure' ||
+      manual.head !== head ||
+      !manual.failureVerified ||
+      manual.source !== candidate.run!.id + '/' + candidate.run!.run_attempt ||
+      usage.manual_ci
+    )
+      return human('ci_candidate');
+    return left >= repairRequests
+      ? result('repair', 'manual_ci', 'result')
+      : human('budget_exhausted');
+  }
+  if (manual?.kind === 'review') {
+    if (
+      manual.head !== head ||
+      !checked ||
+      reviewed ||
+      usage.manual_review ||
+      e.status !== 'needs_human' ||
+      runs !== c.limits.attempts ||
+      !(
+        e.reasonCode === 'review_blocked' ||
+        (e.reasonCode === 'budget_exhausted' &&
+          !['development', 'ci_repair', 'revision', 'validation'].includes(e.phase))
+      )
+    )
+      return human('review_candidate');
+  } else if (
+    stopped &&
+    !(e.status === 'ci_failed' && checks === 'pass' && reviewed) &&
+    !(manual?.kind === 'resume' && reviewed)
+  )
+    return human('resume_required');
+  if (x.turn && (!reviewed || pr!.draft !== false))
+    return result('release', 'candidate_changed', 'observation');
+  if (!checked) return result('validate', 'validation_missing', 'result');
+  if (!reviewed)
+    return left > 0 ? result('review', 'review_missing', 'result') : human('budget_exhausted');
+  if (pr!.draft === true) return result('ready', 'reviewed', 'result');
+  if (pr!.draft !== false) return human('pr_unknown');
+  if (checks === 'waiting') return result('wait', 'ci_pending', 'ci');
+  if (checks !== 'pass') return result('human', 'ci_failed', 'ci');
+  const release = latest(o.events, 'preview'),
+    old = f.preview;
+  if (has(issue, 'preview') || release || old) {
+    if (!c.preview) return human('preview_config');
+    const p = x.preview;
+    if (!p || p.head !== head || !isSha(p.identityHash) || !isSha(p.urlHash))
+      return result('wait', 'building_preview', 'preview');
+    target.preview = p.identityHash;
+    if (
+      !old?.published ||
+      old.head !== head ||
+      old.identityHash !== p.identityHash ||
+      old.urlHash !== p.urlHash
+    )
+      return result('publish_preview', 'preview_ready', 'result');
+    if (
+      has(issue, 'preview') ||
+      !o.events.some((v) => v.event === 'labeled' && v.label?.name === 'preview') ||
+      release?.event !== 'unlabeled' ||
+      !writers.includes(release.actor?.login) ||
+      !(Date.parse(release.created_at) > Date.parse(old.published))
+    )
+      return result('wait', 'waiting_preview', 'preview');
+  }
+  const manualLabel = latest(o.events, 'ai:manual-merge');
+  if (
+    has(issue, 'ai:manual-merge') ||
+    (manualLabel &&
+      (manualLabel.event !== 'unlabeled' || !writers.includes(manualLabel.actor?.login)))
+  )
+    return hold('manual_merge');
+  if (!o.base.protected || !x.protectedChecks) return hold('branch_protection');
+  return x.turn
+    ? result('merge', 'merge_ready', 'result')
+    : result('queue_merge', 'merge_ready', 'turn');
+}
