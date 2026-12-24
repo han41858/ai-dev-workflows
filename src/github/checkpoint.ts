@@ -1,3 +1,4 @@
+import { limitFacts, limitMessage, type LimitInput } from './checkpoint-limit.ts';
 import { CommentStore, readSigned, signedComment } from './journal.ts';
 import {
   hash,
@@ -46,6 +47,7 @@ type Snapshot = {
     };
   };
   interruptions: Interruption[];
+  limit?: ReturnType<typeof limitFacts>;
   usage: State['counts'];
 };
 export type Checkpoint = Snapshot & { version: 3 };
@@ -229,7 +231,7 @@ function displayState(c: Checkpoint): State {
   const reason =
     reasonCode === 'developer_blocked' || reasonCode === 'review_blocked'
       ? holdMessage(reasonCode, reasonDetailCode)
-      : undefined;
+      : limitMessage(reasonCode, execution.phase, c.limit);
   const { preview, ...candidate } = evidence;
   return {
     version: 1,
@@ -268,7 +270,7 @@ export class CheckpointJournal extends CommentStore {
     this.last = c.body;
     return structuredClone(this.#prior);
   }
-  async save(state: State, limits?: Policy['limits']) {
+  async save(state: State, limits?: Policy['limits'], input?: LimitInput) {
     valid(state.repo === this.api.repo && positive(this.issue) && state.issue === this.issue);
     requireThat(
       this.#prior?.version !== 1,
@@ -276,6 +278,7 @@ export class CheckpointJournal extends CommentStore {
       '기존 기록은 원래 엔진에서 처리하세요.',
     );
     const record = next(this.#prior, { ...state, updatedAt: new Date().toISOString() });
+    record.limit = limitFacts(state, limits, input);
     await this.publish(() => {
       const body = signedComment(displayState(record), this.key, limits, record);
       requireThat(

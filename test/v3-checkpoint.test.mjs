@@ -254,3 +254,39 @@ test('이전 실행과 미확정 쓰기의 다른 예약이 현재 기록을 덮
   assert.deepEqual(loaded.execution.pending, s.pending);
   assert.equal(f.writes.length, 1);
 });
+
+test('한도 중단은 자유 문장 없이 댓글과 배지에 한도·진행 근거를 남긴다', async () => {
+  const s = {
+    ...sample(),
+    status: 'needs_human',
+    phase: 'review',
+    reasonCode: 'budget_exhausted',
+    reason: 'private',
+  };
+  const limits = { ...config.limits, requests: 3 };
+  const f = setup();
+  await f.open().save(s, limits);
+  const reason = marker(f.rows()[0].body).common.reason;
+  assert.match(reason, /모델 요청 3\/3회.*review/);
+  assert.ok(f.rows()[0].body.includes(reason));
+  const g = setup();
+  await g.open().save({ ...s, phase: 'development', reasonCode: 'input_limit' }, limits, {
+    size: 1200,
+    limit: 1000,
+    progress: {
+      submissions: 2,
+      edits: 3,
+      paths: ['src/sum.mjs', 'private', 'src/new.mjs', '.env'],
+      policy: config,
+      tracked: new Set(['src/sum.mjs', '.env']),
+    },
+  });
+  const body = g.rows()[0].body;
+  const blob = marker(body);
+  assert.match(blob.common.reason, /200바이트 초과.*중간 제출 2회.*편집 3개.*src\/sum.mjs/);
+  assert.ok(body.includes(blob.common.reason));
+  assert.doesNotMatch(body + JSON.stringify(blob), /private|new\.mjs|\.env/);
+  const h = setup();
+  await h.open().save({ ...s, reasonCode: 'output_limit' }, limits);
+  assert.match(marker(h.rows()[0].body).common.reason, /출력.*리뷰/);
+});
