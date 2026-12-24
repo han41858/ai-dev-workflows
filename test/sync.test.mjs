@@ -968,3 +968,12 @@ for (const ghcr of [false, true])
       await assert.rejects(plan(root, files, src), { code: 'version' });
     },
   );
+
+test('선택 설치는 공통 동기화 후에도 같은 호출부와 동일 고정을 유지한다', async (t) => {
+  const { root, files } = installed(t);
+  install(root, old, false, 'mixed');
+  for (const [path] of files) files.set(path, readFileSync(join(root, path), 'utf8'));
+  const { changes } = await plan(root, files, src);
+  assert.equal(changes.size, 3);
+  for (const [path, body] of changes) assert.equal(body, files.get(path).replaceAll(old, version));
+});

@@ -86,7 +86,10 @@ test('v3 호출부만 명시적으로 선택하며 머지 차례에는 공급자
   const template = parse(readFileSync('templates/v3/ai-development.yml', 'utf8'));
   const normal = readFileSync('templates/ai-development.yml', 'utf8');
   assert.doesNotMatch(normal, /v3-|AI_V3_ENABLED/);
-  assert.match(template.jobs.develop.if, /AI_V3_ENABLED == 'true'/);
+  assert.match(template.jobs.develop.steps[0].env.AI_V3_NEW_ISSUES, /vars.AI_V3_NEW_ISSUES/);
+  assert.match(template.jobs.legacy.if, /engine == 'v2'/);
+  assert.match(template.jobs.complete.if, /engine == 'v3'/);
+  assert.equal(template.jobs.legacy.concurrency.group, template.jobs.complete.concurrency.group);
   assert.equal(
     template.concurrency.group,
     'ai-issue-${{ github.event.issue.number || inputs.issue }}',
@@ -103,7 +106,7 @@ test('v3 호출부만 명시적으로 선택하며 머지 차례에는 공급자
   assert.equal(template.jobs.followup.concurrency, undefined);
   assert.deepEqual(
     Object.values(template.jobs).map((j) => j.steps[0].with.stage),
-    ['v3-issue', 'v3-merge', 'v3-followup'],
+    ['select', 'v3-merge', 'v3-followup', 'complete'],
   );
   assert.doesNotMatch(JSON.stringify(template.jobs.complete), /OPENAI_API_KEY|ANTHROPIC_API_KEY/);
 });

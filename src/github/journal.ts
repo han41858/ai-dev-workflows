@@ -2,6 +2,7 @@ import type { Checkpoint } from './checkpoint.ts';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import {
   requireThat,
+  Halt,
   positive,
   other,
   summaryStatus,
@@ -232,13 +233,15 @@ export function signedComment(
   const blob = Buffer.from(JSON.stringify({ common, engine, signature })).toString('base64');
   return display(s, limits) + '\n\n<!-- ' + s.repo.split('/')[1] + '-ai-state:' + blob + ' -->';
 }
+// Only a verified v3 signature can enter the dependency-only adapter.
+export class SignedV3Record extends Halt {
+  constructor() {
+    super('state_incompatible', 'v3 기록을 v2에서 실행할 수 없습니다.');
+  }
+}
 export function decode(body: string, repo: string, issue: number, key: string): State | undefined {
   const record = readSigned(body, repo, issue, key);
-  requireThat(
-    record?.version === 1 || record === undefined,
-    'state_incompatible',
-    '지원하지 않는 실행 기록입니다.',
-  );
+  if (record?.version === 3) throw new SignedV3Record();
   return record;
 }
 export function readSigned(

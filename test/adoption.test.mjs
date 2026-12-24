@@ -251,6 +251,10 @@ test('GHCR 인증 호출부의 설치 검증과 버전 갱신', (t) => {
   );
   assert.equal(install(root, previous), 1);
   assert.equal(readFileSync(caller, 'utf8'), authenticated);
+  install(root, previous, false, 'mixed');
+  assert.equal(readFileSync(caller, 'utf8').split('private-ghcr:').length, 4);
+  install(root, previous, false, 'v2');
+  assert.equal(readFileSync(caller, 'utf8'), authenticated);
   const legacy = authenticate(
     readFileSync('test/fixtures/development-v2.yml', 'utf8').replaceAll('ENGINE_SHA', previous),
   );
@@ -467,3 +471,28 @@ test('설치 검사는 대조 예약만 경고하고 수동 복구와 사용자 
   assert.equal(warnings.mock.callCount(), 2);
   assert.ok(Object.hasOwn(parse(readFileSync(path, 'utf8')).on, 'workflow_dispatch'));
 });
+
+for (const name of ['automatic', 'manual'])
+  test(name + ' · SHA만 바꾸면 v2를 유지하고 선택 설치와 복귀는 두 호출부를 함께 바꾼다', (t) => {
+    const { root, dir } = target(t, name);
+    install(root, previous);
+    const snapshot = () =>
+      readdirSync(dir)
+        .sort()
+        .map((p) => readFileSync(join(dir, p), 'utf8'));
+    const initial = snapshot();
+    install(root, fixed);
+    assert.equal(check(root).mode, 'v2');
+    const path = join(dir, 'ai-reconcile.yml'),
+      v2 = readFileSync(path, 'utf8');
+    assert.equal(install(root, fixed, false, 'mixed'), 2);
+    assert.equal(check(root).mode, 'mixed');
+    assert.equal(install(root, previous), 3);
+    assert.equal(check(root).mode, 'mixed');
+    install(root, previous, false, 'v2');
+    assert.deepEqual(snapshot(), initial);
+    install(root, fixed, false, 'mixed');
+    writeFileSync(path, v2);
+    assert.throws(() => check(root));
+    assert.throws(() => install(root, previous));
+  });

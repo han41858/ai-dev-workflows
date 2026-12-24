@@ -147,7 +147,7 @@ export async function sources(get: Api): Promise<Sources> {
     engine,
     'ci.yml',
     '엔진 및 회귀 테스트',
-    /^(src\/|action\.ya?ml$|templates\/ai-|scripts\/(?:installation|check)\.ts$|package(?:-lock)?\.json$)/,
+    /^(src\/|action\.ya?ml$|templates\/(?:v3\/)?ai-|scripts\/(?:installation|check)\.ts$|package(?:-lock)?\.json$)/,
   );
   const n = await source(get, native, '', '', /^(AGENTS\.md$|docs\/.*\.md$)/);
   const guide = await get(prefix(native) + 'contents/AGENTS.md?ref=' + n.sha);

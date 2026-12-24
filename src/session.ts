@@ -1,3 +1,5 @@
+import { CheckpointJournal } from './github/checkpoint.ts';
+import { completion } from './v3/completion.ts';
 import {
   assessCompletion,
   blockers,
@@ -27,7 +29,7 @@ import {
   matchesPull,
   type Json,
 } from './github/client.ts';
-import { Journal, display } from './github/journal.ts';
+import { Journal, display, SignedV3Record } from './github/journal.ts';
 import { appendFileSync } from 'node:fs';
 
 export { scope, branch };
@@ -480,10 +482,23 @@ export async function planFor(
     if (!s.parentOrder) {
       for (const sibling of order) {
         if (sibling === s.issue) continue;
-        const record = await new Journal(repo, sibling, key).predecessor(
-          config.dependencies?.githubCompletion === true &&
-            order.indexOf(sibling) < order.indexOf(s.issue),
-        );
+        let record;
+        try {
+          record = await new Journal(repo, sibling, key).predecessor(
+            config.dependencies?.githubCompletion === true &&
+              order.indexOf(sibling) < order.indexOf(s.issue),
+          );
+        } catch (error) {
+          if (confirmation || !(error instanceof SignedV3Record)) throw error;
+          const siblingRecord = await new CheckpointJournal(repo, sibling, key).load();
+          if (siblingRecord?.version !== 3) throw error;
+          requireThat(
+            siblingRecord.request.parentOrder === signature,
+            'sequence_changed',
+            'v3 하위 작업의 순서를 확인하세요.',
+          );
+          continue;
+        }
         requireThat(
           confirmation
             ? order.indexOf(sibling) < order.indexOf(s.issue)
@@ -561,16 +576,34 @@ export async function planFor(
         reason: '선행 PR #' + n + '의 기준 브랜치 머지를 확인할 수 없습니다.',
       };
   for (const n of previous) {
-    const evidence = await childEvidence(
-      repo,
-      config,
-      key,
-      s.policy,
-      n,
-      order.includes(n) && !s.confirmedOrder ? s.parentOrder : undefined,
-      config.dependencies?.githubCompletion === true && !(s.confirmedOrder && order.includes(n)),
-    );
-    if (!evidence.source) return { plan, ready: false, reason: evidence.reason };
+    const sequential = order.includes(n);
+    const expected = sequential && !s.confirmedOrder ? s.parentOrder : undefined;
+    try {
+      const evidence = await childEvidence(
+        repo,
+        config,
+        key,
+        s.policy,
+        n,
+        expected,
+        config.dependencies?.githubCompletion === true && !(s.confirmedOrder && sequential),
+      );
+      if (!evidence.source) return { plan, ready: false, reason: evidence.reason };
+    } catch (error) {
+      // A v3 checkpoint may satisfy a dependency, never a v2 resume or sequence override.
+      if (!(error instanceof SignedV3Record) || (sequential && s.confirmedOrder)) throw error;
+      const evidence = await completion(
+        repo,
+        config,
+        key,
+        s.policy,
+        n,
+        'dependency',
+        expected,
+        true,
+      );
+      if (!evidence.source) return { plan, ready: false, reason: evidence.reason };
+    }
   }
   return { plan, ready: true };
 }

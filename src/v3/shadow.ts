@@ -1,8 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
-import { decide, type Input } from './decide.ts';
+import { decide, relationHash, type Input } from './decide.ts';
 
 type Proposal = ReturnType<typeof decide>;
-type Observed = Pick<Proposal, 'action' | 'reason' | 'target' | 'missing'> & { snapshot: Input };
+type Observed = Pick<Proposal, 'action' | 'reason' | 'target' | 'missing'> & {
+  snapshot: Input;
+  previous?: { issues: number[]; pulls: number[] };
+};
 
 // Only engine vocabulary is printable. Never echo arbitrary keys, provider
 // output, identifiers, observation contents or exception messages.
@@ -114,7 +117,7 @@ function describe(input: Input, v2: Observed, v3: Proposal) {
   const sameTarget = !target.length && !missing;
   const same = sameTarget && v2.action === v3.action && v2.reason === v3.reason;
 
-  // #71/#75: the only permitted deviation is consuming *less* authority.
+  // #71/#75: preserve the independent review budget.
   // A fresh development with one request left cannot also fund review.
   const budget =
     sameTarget &&
@@ -125,16 +128,66 @@ function describe(input: Input, v2: Observed, v3: Proposal) {
     v2.reason === 'approved' &&
     v3.action === 'human' &&
     v3.reason === 'budget_exhausted';
+  // All comparisons are read-only. A different target, a manual override or
+  // an incomplete observation never qualifies for an exception.
+  const o = input.observation,
+    c = input.checkpoint;
+  let improvement;
+  if (
+    sameTarget &&
+    !input.turn &&
+    !input.manual &&
+    o.kind === 'observed' &&
+    c &&
+    c !== 'conflict'
+  ) {
+    if (
+      v2.action === 'human' &&
+      v2.reason === 'pr_changed' &&
+      v3.action === 'done' &&
+      v3.reason === 'manual_completion' &&
+      input.completion === 'handover' &&
+      ['ci_failed', 'needs_human', 'failed'].includes(c.execution.status) &&
+      o.candidate?.pr.merged === true &&
+      o.candidate.pr.number === c.evidence.pullNumber &&
+      o.candidate.pr.head.sha !== c.evidence.head
+    )
+      improvement = 'handover';
+    if (
+      v2.action === 'wait' &&
+      v2.reason === 'ci_failed' &&
+      c.execution.status === 'ci_failed' &&
+      v3.action === 'queue_merge' &&
+      v3.reason === 'merge_ready' &&
+      o.candidate?.run &&
+      o.candidate.run.run_attempt > 1
+    )
+      improvement = 'ci_rerun';
+    const r = o.relations,
+      prev = v2.previous;
+    if (
+      v2.action === 'human' &&
+      v2.reason === 'sequence_changed' &&
+      v3.action === 'develop' &&
+      v3.reason === 'approved' &&
+      c.execution.status === 'waiting_dependency' &&
+      !r.parent &&
+      !r.order.length &&
+      prev &&
+      (!isDeepStrictEqual(prev.issues, r.issues) || !isDeepStrictEqual(prev.pulls, r.pulls)) &&
+      relationHash({ ...r, issues: prev.issues, pulls: prev.pulls }) === c.request.plan
+    )
+      improvement = 'dependency_order';
+  }
   const kind = same
     ? 'match'
     : budget
       ? 'review_budget'
-      : ['human', 'hold', 'wait', 'release'].includes(v3.action)
-        ? 'unexpected'
-        : 'expansion';
+      : (improvement ??
+        (['human', 'hold', 'wait', 'release'].includes(v3.action) ? 'unexpected' : 'expansion'));
   return {
     kind,
-    blocked: !same && !budget,
+    blocked: !same && !budget && !improvement,
     v2: { action: v2.action, reason: v2.reason },
     v3: { action: v3.action, reason: v3.reason },
     target,
