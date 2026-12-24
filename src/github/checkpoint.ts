@@ -2,6 +2,7 @@ import {
   confirmed,
   identify,
   reconcileWrite,
+  verifyUnapplied,
   singleWriter,
   type Context,
   type Operation,
@@ -46,7 +47,7 @@ type Snapshot = {
     | 'model'
     | 'queueAt'
     | 'manualDevelopment'
-  > & { reservation?: Reservation; receipts?: string[] };
+  > & { reservation?: Reservation; receipts?: string[]; abandoned?: string[] };
   evidence: Pick<State, 'base' | 'head' | 'pullNumber' | 'validated' | 'reviewed' | 'mergedSha'> & {
     preview?: {
       head: string;
@@ -208,6 +209,7 @@ function next(previous: Checkpoint | undefined, s: State): Checkpoint {
     // Resolution needs a verified result. Ordinary progress saves cannot clear a reservation.
     compatible(!old.reservation);
     e.receipts = old.receipts;
+    e.abandoned = old.abandoned;
     if (old.pending) compatible(JSON.stringify(e.pending) === JSON.stringify(old.pending));
     if (old.manualDevelopment)
       compatible(
@@ -241,9 +243,13 @@ function displayState(c: Checkpoint): State {
   const { request, approval, execution, evidence, usage } = c;
   const { reasonCode, reasonDetailCode } = execution;
   const reason =
-    reasonCode === 'developer_blocked' || reasonCode === 'review_blocked'
-      ? holdMessage(reasonCode, reasonDetailCode)
-      : limitMessage(reasonCode, execution.phase, c.limit);
+    execution.reservation && reasonCode === 'operation_uncertain'
+      ? '동작 결과를 확인하지 못했습니다. 예약과 사용량을 보존합니다.'
+      : reasonCode === 'operation_abandoned'
+        ? '담당자가 예약을 포기했습니다. 새 시도 전 권한과 사용량을 확인하세요.'
+        : reasonCode === 'developer_blocked' || reasonCode === 'review_blocked'
+          ? holdMessage(reasonCode, reasonDetailCode)
+          : limitMessage(reasonCode, execution.phase, c.limit);
   const { preview, ...candidate } = evidence;
   return {
     version: 1,
@@ -318,7 +324,8 @@ export class CheckpointJournal extends CommentStore {
       const reservation = identify(c, op);
       const { limits } = rt.config;
       confirmed(!e.pending && !e.reservation);
-      if (e.receipts?.includes(reservation.id)) return { status: 'duplicate' } as const;
+      if (e.receipts?.includes(reservation.id) || e.abandoned?.includes(reservation.id))
+        return { status: 'duplicate' } as const;
       compatible(!interrupted(e.status) && !['queued', 'waiting_dependency'].includes(e.status));
       const model = op.kind === 'develop' || op.kind === 'review';
       valid(op.kind === 'push' ? op.previous === (f.head ?? null) : op.sha === (f.head ?? f.base));
@@ -343,6 +350,7 @@ export class CheckpointJournal extends CommentStore {
         try {
           value = await run();
         } catch {
+          await this.#hold(rt);
           confirmed(false);
         }
       } else {
@@ -359,15 +367,72 @@ export class CheckpointJournal extends CommentStore {
 
   async recover(rt: Context) {
     return singleWriter(this.api.repo, this.issue, async () => {
-      confirmed(this.#current(rt).execution.pending);
+      const e = this.#current(rt).execution;
+      if (!e.pending && e.reservation) await this.#hold(rt);
+      confirmed(e.pending);
       await this.#finish(rt);
+    });
+  }
+
+  async #hold(rt: Context) {
+    const c = this.#current(rt);
+    const e = c.execution;
+    if (!e.reservation || e.reasonCode === 'operation_uncertain') return;
+    e.status = 'needs_human';
+    e.reasonCode = 'operation_uncertain';
+    delete e.reasonDetailCode;
+    e.updatedAt = new Date().toISOString();
+    await this.#persist(c, rt.config.limits);
+  }
+
+  // Only a trusted dispatch actor can retire an exact unresolved attempt.
+  // Retirement does not grant a new attempt or establish a successful result.
+  async abandon(rt: Context, id: string, actor: string) {
+    return singleWriter(this.api.repo, this.issue, async () => {
+      const c = this.#current(rt);
+      const e = c.execution;
+      confirmed(
+        e.reservation &&
+          e.reservation.id === id &&
+          e.reasonCode === 'operation_uncertain' &&
+          actor &&
+          (await this.api.writer(actor)),
+      );
+      await verifyUnapplied(this.api, rt.config, c);
+      (e.abandoned ??= []).push(id);
+      delete e.reservation;
+      delete e.pending;
+      e.reasonCode = 'operation_abandoned';
+      e.updatedAt = new Date().toISOString();
+      c.interruptions.push({
+        runId: e.runId,
+        attempt: e.attempt,
+        at: e.updatedAt,
+        status: e.status,
+        reasonCode: e.reasonCode,
+        pullNumber: c.evidence.pullNumber,
+        base: c.evidence.base,
+        head: c.evidence.head,
+      });
+      await this.#persist(c, rt.config.limits);
     });
   }
 
   async #finish(rt: Context) {
     const c = this.#current(rt);
     const e = c.execution;
-    if (e.pending) await reconcileWrite(this.api, rt.config, c);
+    if (e.pending) {
+      try {
+        await reconcileWrite(this.api, rt.config, c);
+      } catch (error) {
+        await this.#hold(rt);
+        throw error;
+      }
+      if (e.reasonCode === 'operation_uncertain') {
+        e.status = c.evidence.mergedSha ? 'merged' : 'developing';
+        delete e.reasonCode;
+      }
+    }
     if (e.reservation) (e.receipts ??= []).push(e.reservation.id);
     delete e.pending;
     delete e.reservation;

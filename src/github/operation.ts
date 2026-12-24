@@ -103,3 +103,50 @@ export async function reconcileWrite(api: GitHub, config: Policy, c: Checkpoint)
   }
   f.mergedSha = sha;
 }
+
+// An explicit operator decision is still required. A missing result on its own
+// is not proof that a request cannot arrive later.
+export async function verifyUnapplied(api: GitHub, config: Policy, c: Checkpoint) {
+  const p = c.execution.pending;
+  if (!p) {
+    confirmed(['develop', 'review'].includes(c.execution.reservation!.kind));
+    return;
+  }
+  const { repo, issue } = c.request;
+  const branch = 'ai/issue-' + issue;
+  if (p.kind === 'push') {
+    confirmed(p.previous !== p.sha && (await api.head(branch)) === p.previous);
+    return;
+  }
+  if (p.kind === 'pr') {
+    confirmed(
+      (
+        await api.list(
+          '/pulls?state=all&head=' + encodeURIComponent(repo.split('/')[0] + ':' + branch),
+        )
+      ).length === 0,
+    );
+    return;
+  }
+  const n = c.evidence.pullNumber;
+  confirmed(positive(n));
+  const pr = await api.call('/pulls/' + n);
+  confirmed(
+    pr?.number === n &&
+      matchesPull(pr, repo, branch, config.base, p.sha) &&
+      pr.body?.includes('<!-- ai-dev-workflows ' + repo + ' issue ' + issue + ' -->'),
+  );
+  if (p.kind === 'close') {
+    const item = await api.call('/issues/' + issue);
+    confirmed(
+      pr.merged === true &&
+        pr.merge_commit_sha === c.evidence.mergedSha &&
+        item?.number === issue &&
+        !item.pull_request &&
+        item.state === 'open',
+    );
+  } else
+    confirmed(
+      pr.state === 'open' && pr.merged === false && (p.kind === 'merge' || pr.draft === true),
+    );
+}

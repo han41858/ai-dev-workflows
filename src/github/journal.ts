@@ -18,6 +18,11 @@ import { GitHub, type Json } from './client.ts';
 type Limits = Policy['limits'];
 function recovery(s: State, limits?: Limits) {
   if (!['failed', 'needs_human', 'ci_failed'].includes(s.status)) return;
+  if (s.reasonCode === 'operation_uncertain')
+    return {
+      resumable: false,
+      text: '실제 결과를 대조하거나 쓰기 권한자가 해당 예약을 확인하세요.',
+    };
   const extend = limits && canExtendDevelopment(s, limits);
   const approval =
     '쓰기 권한자가 resume을 선택하고 manual_development_attempt에 ' +

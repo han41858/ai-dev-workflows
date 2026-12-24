@@ -202,3 +202,37 @@ test('예약 직후 요청 전 중단은 사용 여부 미확정이며 자동 �
   );
   assert.equal(calls, 0);
 });
+test('모델 미확정은 사람 확인을 표시하고 승인된 해당 예약만 포기한다', async () => {
+  const f = await setup();
+  await assert.rejects(
+    f.j.perform(rt, model, async () => {
+      throw Error('private');
+    }),
+  );
+  const held = await f.reload();
+  assert.equal(held.execution.status, 'needs_human');
+  assert.equal(held.execution.reasonCode, 'operation_uncertain');
+  assert.ok(!f.j.last.includes('private'));
+  const id = held.execution.reservation.id;
+  f.j.api.writer = async (login) => login === 'writer';
+  await assert.rejects(f.j.abandon(rt, id, 'reader'));
+  await assert.rejects(f.j.abandon(rt, hash('wrong'), 'writer'));
+  await f.j.abandon(rt, id, 'writer');
+  const c = await f.reload();
+  assert.equal(c.execution.reservation, undefined);
+  assert.equal(c.execution.status, 'needs_human');
+  assert.equal(c.usage.requests, 2);
+  assert.equal((await f.j.perform(rt, model, async () => assert.fail())).status, 'duplicate');
+});
+test('쓰기 결과 불명 시 적용된 머지를 포기하지 않고 실제 결과로 복구한다', async () => {
+  const f = await setup();
+  f.pr = ready;
+  await assert.rejects(f.j.perform(rt, merge, async () => {}));
+  const c = await f.reload();
+  assert.equal(c.execution.status, 'needs_human');
+  f.j.api.writer = async () => true;
+  f.pr = completed;
+  await assert.rejects(f.j.abandon(rt, c.execution.reservation.id, 'writer'));
+  await f.j.recover(rt);
+  assert.equal((await f.reload()).evidence.mergedSha, merged);
+});
