@@ -1,3 +1,4 @@
+import type { Checkpoint } from './checkpoint.ts';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import {
   requireThat,
@@ -195,6 +196,14 @@ export function display(s: State, limits?: Limits) {
   );
 }
 export function encode(s: State, key: string, limits?: Limits) {
+  return signedComment(s, key, limits, s);
+}
+export function signedComment(
+  s: State,
+  key: string,
+  limits: Limits | undefined,
+  engine: State | Checkpoint,
+) {
   const common = {
     version: 1,
     issue: s.issue,
@@ -214,22 +223,41 @@ export function encode(s: State, key: string, limits?: Limits) {
     reason: s.reason,
     resumable: recovery(s, limits)?.resumable ?? false,
   };
-  const signature = createHmac('sha256', key).update(JSON.stringify(s)).digest('hex');
-  const blob = Buffer.from(JSON.stringify({ common, engine: s, signature })).toString('base64');
+  const signature = createHmac('sha256', key).update(JSON.stringify(engine)).digest('hex');
+  const blob = Buffer.from(JSON.stringify({ common, engine, signature })).toString('base64');
   return display(s, limits) + '\n\n<!-- ' + s.repo.split('/')[1] + '-ai-state:' + blob + ' -->';
 }
 export function decode(body: string, repo: string, issue: number, key: string): State | undefined {
+  const record = readSigned(body, repo, issue, key);
+  requireThat(
+    record?.version === 1 || record === undefined,
+    'state_incompatible',
+    '지원하지 않는 실행 기록입니다.',
+  );
+  return record;
+}
+export function readSigned(
+  body: string,
+  repo: string,
+  issue: number,
+  key: string,
+): State | Checkpoint | undefined {
   const prefix = '<!-- ' + repo.split('/')[1] + '-ai-state:';
   const pos = body.indexOf(prefix);
   if (pos === -1) return;
   const raw = body.slice(pos + prefix.length).split(' -->')[0];
   const { engine: s, signature } = JSON.parse(Buffer.from(raw, 'base64').toString('utf8'));
   requireThat(
-    s?.version === 1 &&
+    ((s?.version === 1 &&
       s.repo === repo &&
       s.issue === issue &&
       positive(s.runId) &&
-      positive(s.attempt) &&
+      positive(s.attempt)) ||
+      (s?.version === 3 &&
+        s.request?.repo === repo &&
+        s.request.issue === issue &&
+        positive(s.execution?.runId) &&
+        positive(s.execution?.attempt))) &&
       typeof signature === 'string' &&
       signature.length === 64 &&
       /^[a-f0-9]+$/.test(signature) &&
@@ -243,7 +271,7 @@ export function decode(body: string, repo: string, issue: number, key: string): 
   return s;
 }
 
-export class Journal {
+export class CommentStore {
   api: GitHub;
   issue: number;
   key: string;
@@ -265,6 +293,32 @@ export class Journal {
     requireThat(matches.length < 2, 'duplicate_state', '중복 상태 댓글을 확인하세요.');
     return matches[0];
   }
+  protected async publish(makeBody: () => string) {
+    const target = this.id ? '/issues/comments/' + this.id : '/issues/' + this.issue + '/comments';
+    const old = this.id ? await this.api.call(target) : await this.find();
+    requireThat(old?.body === this.last, 'stale_state', '이미 다른 실행이 상태를 갱신했습니다.');
+    const body = makeBody();
+    let written: Json;
+    try {
+      written = await this.api.call(target, this.id ? 'PATCH' : 'POST', { body });
+    } catch (e) {
+      const found = await this.find();
+      if (found?.body !== body) throw e;
+      written = found;
+    }
+    requireThat(
+      written?.body === body &&
+        written.user?.login === 'github-actions[bot]' &&
+        positive(written.id),
+      'state_unconfirmed',
+      '상태 댓글을 확인할 수 없습니다.',
+    );
+    this.id = written.id;
+    this.last = written.body;
+  }
+}
+
+export class Journal extends CommentStore {
   // Never convert a legacy comment into resumable state. Only the dependency
   // reader may treat this specific unsigned envelope as absent and recheck GitHub.
   async predecessor(compatibility: boolean) {
@@ -301,29 +355,11 @@ export class Journal {
     return decode(c.body, this.api.repo, this.issue, this.key);
   }
   async save(s: State, limits?: Limits) {
-    const target = this.id ? '/issues/comments/' + this.id : '/issues/' + this.issue + '/comments';
-    const old = this.id ? await this.api.call(target) : await this.find();
-    requireThat(old?.body === this.last, 'stale_state', '이미 다른 실행이 상태를 갱신했습니다.');
-    if (['failed', 'needs_human', 'stopped', 'ci_failed'].includes(s.status) && !s.reasonCode)
-      s.reasonCode = 'unknown';
-    s.updatedAt = new Date().toISOString();
-    const body = encode(s, this.key, limits);
-    let written: Json;
-    try {
-      written = await this.api.call(target, this.id ? 'PATCH' : 'POST', { body });
-    } catch (e) {
-      const found = await this.find();
-      if (found?.body !== body) throw e;
-      written = found;
-    }
-    requireThat(
-      written?.body === body &&
-        written.user?.login === 'github-actions[bot]' &&
-        positive(written.id),
-      'state_unconfirmed',
-      '상태 댓글을 확인할 수 없습니다.',
-    );
-    this.id = written.id;
-    this.last = written.body;
+    await this.publish(() => {
+      if (['failed', 'needs_human', 'stopped', 'ci_failed'].includes(s.status) && !s.reasonCode)
+        s.reasonCode = 'unknown';
+      s.updatedAt = new Date().toISOString();
+      return encode(s, this.key, limits);
+    });
   }
 }
