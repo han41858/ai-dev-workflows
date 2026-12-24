@@ -584,6 +584,8 @@ export async function childEvidence(
     reason: '선행 이슈 #' + n + ' · ' + detail,
   });
   if (predecessor?.pending) return wait('미확정 작업이 남아 있습니다.');
+  if (githubCompletion && predecessor?.status === 'stopped')
+    return wait('stopped 상태는 수동 인계 대상에 포함되지 않습니다.');
   if (
     predecessor?.status !== 'completed' &&
     (!githubCompletion ||
@@ -621,7 +623,7 @@ export async function childEvidence(
           return wait(
             '엔진 PR #' +
               predecessor.pullNumber +
-              '의 수동 인계 기록과 최종 HEAD 필수 CI, 기준 브랜치 머지를 확인하세요.',
+              '의 수동 인계 순서(ai:stop 추가 → 새 커밋 → 필수 CI 통과 → 기준 브랜치 머지)와 종료 연결을 확인하세요.',
           );
         return { source: 'handover', record: predecessor };
       }

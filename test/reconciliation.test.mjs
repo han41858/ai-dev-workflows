@@ -1311,3 +1311,27 @@ test('중단 라벨 해제만 대조하고 모든 선행 증빙이 확인된 뒤
   assert.equal(posted[0].inputs.issue, '19');
   assert.equal(posted[0].inputs.checkpoint, hash(JSON.stringify(next)));
 });
+
+test('머지 후 중단 라벨을 다시 붙였다 떼어도 기존 인계 근거만 인정한다', async () => {
+  const f = handoverFixture();
+  const added = { ...f.events[1], created_at: new Date(now + 1000).toISOString() };
+  f.events.push(added);
+  f.child.labels = [{ name: 'ai:stop' }];
+  assert.equal((await f.check()).ready, false);
+  f.child.labels = [];
+  assert.equal((await f.check()).ready, false);
+  f.events.push({ ...added, event: 'unlabeled', created_at: new Date(now + 2000).toISOString() });
+  assert.equal((await f.check()).ready, true);
+  f.events[1].actor = { type: 'User', login: 'outsider' };
+  assert.equal((await f.check()).ready, false);
+  f.events.splice(1, 2);
+  assert.match((await f.check()).reason, /ai:stop.*새 커밋/);
+});
+test('stopped 상태와 기존 HEAD 그대로의 머지는 수동 인계가 아니다', async () => {
+  const f = handoverFixture();
+  f.prev.status = 'stopped';
+  assert.match((await f.check()).reason, /stopped/);
+  f.prev.status = 'ci_failed';
+  f.engine.head.sha = head;
+  assert.match((await f.check()).reason, /새 커밋/);
+});

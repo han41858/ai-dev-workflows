@@ -145,10 +145,17 @@ export async function manualHandover(repo: GitHub, c: Policy, issue: Json, s: St
   const changes = events.filter(
     (e) => e.label?.name === 'ai:stop' && ['labeled', 'unlabeled'].includes(e.event),
   );
-  const stop = changes.at(-2);
-  if (stop?.event !== 'labeled' || changes.at(-1)?.event !== 'unlabeled') return false;
-  const time = Date.parse(stop.created_at);
+  if (changes.at(-1)?.event !== 'unlabeled') return false;
   const run = await repo.ciRun(c, head, pr.number);
+  const committed = Date.parse(run?.head_commit?.timestamp);
+  // Later stop cycles must neither erase nor establish a handover for this HEAD.
+  const stop = changes.findLast(
+    (e) =>
+      e.event === 'labeled' &&
+      Date.parse(s.updatedAt) < Date.parse(e.created_at) &&
+      Date.parse(e.created_at) < committed,
+  );
+  if (!stop) return false;
   // Use the original PR event actor, never the rerun requester or Git author strings.
   if (
     !run ||
@@ -156,9 +163,7 @@ export async function manualHandover(repo: GitHub, c: Policy, issue: Json, s: St
     run.head_commit?.id !== head ||
     run.head_branch !== branch ||
     !(
-      Date.parse(s.updatedAt) < time &&
-      time < Date.parse(run.head_commit.timestamp) &&
-      Date.parse(run.head_commit.timestamp) <= Date.parse(run.created_at) &&
+      committed <= Date.parse(run.created_at) &&
       Date.parse(run.created_at) <= Date.parse(pr.merged_at)
     )
   )
