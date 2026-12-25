@@ -124,10 +124,14 @@ function configuration(root: string) {
     );
   }
   const caller = parse(template('ai-development.yml'));
+  const mixedCaller = parse(template('v3/ai-development.yml'));
   requireThat(
     ['develop', 'complete'].every(
       (id) => caller.jobs[id]['timeout-minutes'] >= c.limits.minutes + 5,
-    ),
+    ) &&
+      ['develop', 'complete', 'followup', 'legacy'].every(
+        (id) => mixedCaller.jobs[id]['timeout-minutes'] >= c.limits.minutes + 5,
+      ),
     'timeout',
     'Job 시간 안에 정리 시간을 5분 이상 남기세요.',
   );
@@ -140,8 +144,20 @@ function configuration(root: string) {
   return { config: c, names };
 }
 // Only migrate known callers or published event blocks. The complete caller must still match a template.
-function migrateCaller(name: string, text: string, [standard, authenticated]: string[]) {
+function migrateCaller(
+  name: string,
+  text: string,
+  [standard, authenticated]: string[],
+  mode: Mode = 'v2',
+) {
   if (name === 'ai-development.yml') {
+    if (mode === 'mixed') {
+      const stripHandoff = (source: string) =>
+        source.replace(/      - name: 자동 대조 인계 수신[\s\S]*?\n  complete:/, '  complete:');
+      if (text === stripHandoff(standard)) return standard;
+      if (authenticated && text === stripHandoff(authenticated)) return authenticated;
+      return text;
+    }
     const previous = priorDevelopmentCallers.get(hash(text));
     if (previous === 'standard') return standard;
     if (previous === 'private-ghcr' && authenticated) return authenticated;
@@ -216,8 +232,11 @@ function inspect(root: string, migrations?: Map<string, string>) {
       return 'han41858/ai-dev-workflows@ENGINE_SHA';
     });
     const target =
-      migrations && (mode === 'v2' || name === 'ai-compatibility.yml')
-        ? migrateCaller(name, normalized, templates)
+      migrations &&
+      (mode === 'v2' ||
+        (mode === 'mixed' && name === 'ai-development.yml') ||
+        name === 'ai-compatibility.yml')
+        ? migrateCaller(name, normalized, templates, mode)
         : normalized;
     requireThat(
       templates.includes(target) &&
@@ -244,7 +263,9 @@ export function install(root: string, pin: string, updates = false, requested?: 
     const templates = callerTemplates(name, c.image, names, c.base, mode);
     const unpinned = original?.replace(engine, 'han41858/ai-dev-workflows@ENGINE_SHA');
     const normalized =
-      unpinned && mode === 'v2' ? migrateCaller(name, unpinned, templates) : unpinned;
+      unpinned && (mode === 'v2' || (mode === 'mixed' && name === 'ai-development.yml'))
+        ? migrateCaller(name, unpinned, templates, mode)
+        : unpinned;
     const source = templates.find((text) => text === normalized) ?? templates[0];
     const variant = templates.indexOf(source);
     const next = withPin(callerTemplates(name, c.image, names, c.base, nextMode)[variant], pin);
