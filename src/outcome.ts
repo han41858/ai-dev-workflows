@@ -120,3 +120,13 @@ export function stored(
     /* Reporting must not retry an already confirmed write. */
   }
 }
+
+// Transport only. Compare the original digest and reserve the same operation regardless of origin.
+export function dispatchInput(checkpoint: string, manual: boolean) {
+  return manual ? 'manual:' + checkpoint : checkpoint;
+}
+export function handoff(raw?: string) {
+  const value = raw?.trim() ?? '';
+  const tagged = value.startsWith('manual:');
+  return { checkpoint: tagged ? value.slice(7) : value || undefined, manual: !value || !!tagged };
+}

@@ -68,8 +68,8 @@ function graph(t, n, prior = [], name = 'automatic') {
     messages,
     history,
     lose: () => (f.drop = true),
-    scan: (now) =>
-      reconcileV3(repo, config, key, policySHA, (x) => messages.push(x), now, { automatic: true }),
+    scan: (now, automatic = true, rerun = false) =>
+      reconcileV3(repo, config, key, policySHA, (x) => messages.push(x), now, { automatic, rerun }),
   };
 }
 function finish(i) {
@@ -450,3 +450,27 @@ for (const human of [false, true])
       await start(d);
     },
   );
+
+test('수동 대조와 재실행은 개입으로 표시해도 같은 예약과 체크포인트를 쓴다', async (t) => {
+  for (const [automatic, rerun] of [
+    [false, false],
+    [true, true],
+    [true, false],
+  ]) {
+    const f = graph(t, 7, [1]);
+    await f.run();
+    finish(f.sources[0]);
+    await f.scan(undefined, automatic, rerun);
+    await f.scan();
+    assert.equal(f.sent.length, 1);
+    const raw = f.sent[0].checkpoint;
+    assert.equal(raw.startsWith('manual:'), !automatic || rerun);
+    const { handoff } = await import('../src/outcome.ts');
+    const { checkpoint, manual } = handoff(raw);
+    assert.equal(manual, !automatic || rerun);
+    assert.match(checkpoint, /^[a-f0-9]{64}$/);
+    const opts = { checkpoint, triggerLabel: undefined };
+    assert.equal((await f.run('issue', opts)).action, 'queue_merge');
+    assert.equal((await f.run('issue', opts)).reason, 'stale_state');
+  }
+});
