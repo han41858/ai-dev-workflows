@@ -1,3 +1,4 @@
+import { observeOutcomes } from './outcome.ts';
 import { setTimeout as pause } from 'node:timers/promises';
 import { GithubUnavailable } from './diagnostic.ts';
 import { appendFileSync, readFileSync } from 'node:fs';
@@ -160,6 +161,13 @@ async function main() {
     attempt: Number(req('GITHUB_RUN_ATTEMPT')),
     policySHA: hash(raw),
   };
+  observeOutcomes(
+    repo,
+    issue,
+    rt.runId,
+    rt.attempt,
+    resume || rt.attempt > 1 || released || (!labeled && !event.inputs?.checkpoint),
+  );
   if (v3) {
     const abandon = manual.abandon_reservation?.trim() || undefined;
     requireThat(

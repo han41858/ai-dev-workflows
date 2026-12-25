@@ -1,3 +1,4 @@
+import { targetPreview } from '../outcome.ts';
 import { observe } from './observe.ts';
 import { completion } from './completion.ts';
 import { decide, type Input } from './decide.ts';
@@ -27,6 +28,7 @@ export async function current(
     '현재 설정을 확인하세요.',
   );
   const { issue, events, parentEvents, relations: r, candidate } = o;
+  targetPreview(repo, n, Array.isArray(issue.labels) && has(issue, 'preview'));
   const writers: string[] = [];
   const people = new Set(
     [...events, ...parentEvents]
