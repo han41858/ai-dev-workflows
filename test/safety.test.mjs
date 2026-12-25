@@ -342,6 +342,39 @@ test('모델이 유효하지 않은 JSON을 반복하면 invalid_result·model_s
   assert.equal(s.reasonCode, 'invalid_result');
   assert.equal(s.failureKind, 'model_step');
   assert.equal(local.prCount, 0);
+
+  const p2 = project(t, 'automatic');
+  let call = 0;
+  p2.hooks.request = async () =>
+    Response.json({
+      status: 'completed',
+      output: [
+        {
+          type: 'message',
+          content: [
+            {
+              type: 'output_text',
+              text:
+                ++call === 1
+                  ? JSON.stringify({
+                      status: 'in_progress',
+                      title: '',
+                      summary: '중간 편집',
+                      reasonDetailCode: 'none',
+                      edits: [{ path: 'src/sum.mjs', before: 'a + b;', after: 'a + b; // tmp' }],
+                    })
+                  : '{broken',
+            },
+          ],
+        },
+      ],
+    });
+  const s2 = await run(p2.rt, 'develop', p2.hooks);
+  assert.equal(s2.status, 'needs_human');
+  assert.equal(s2.reasonCode, 'invalid_result');
+  assert.match(s2.reason, /중간 제출 1회/);
+  assert.match(s2.reason, /수동 재개하세요/);
+  assert.doesNotMatch(s2.reason, /이슈를 독립적으로 검증 가능한 단위로 나누어/);
 });
 
 test(

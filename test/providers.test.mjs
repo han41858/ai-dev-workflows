@@ -257,3 +257,112 @@ test('반복된 형식 오류는 invalid_result로 중단하고 일반 런타임
     (error) => error instanceof TypeError && error.message === 'tracker-bug',
   );
 });
+
+test('응답 프로토콜 형식 오류는 모든 경로에서 invalid_result로 변환하고 개발 진행 범위를 첨부한다', async () => {
+  const cases = [
+    [
+      'codex',
+      Response.json({ status: 'incomplete', output: [] }),
+      { reviewTurns: 3, turns: 3 },
+      'Codex incomplete',
+    ],
+    [
+      'codex',
+      Response.json({
+        status: 'completed',
+        output: [
+          { type: 'function_call', name: 'read_diff', arguments: '{"line":1}', call_id: 'r1' },
+        ],
+      }),
+      { reviewTurns: 1, turns: 1 },
+      'Codex finalOutput tool call',
+    ],
+    [
+      'codex',
+      Response.json({
+        status: 'completed',
+        output: [{ type: 'function_call', name: 'read_diff', arguments: '{broken', call_id: 'r2' }],
+      }),
+      { reviewTurns: 3, turns: 3 },
+      'Codex malformed tool args',
+    ],
+    [
+      'claude',
+      Response.json({ stop_reason: 'tool_use', content: [] }),
+      { reviewTurns: 3, turns: 3 },
+      'Claude empty tool_use',
+    ],
+    [
+      'claude',
+      Response.json({ stop_reason: 'end_turn', content: [{ type: 'unknown_block' }] }),
+      { reviewTurns: 3, turns: 3 },
+      'Claude unknown block',
+    ],
+    [
+      'claude',
+      Response.json({ stop_reason: 'refusal', content: [] }),
+      { reviewTurns: 3, turns: 3 },
+      'Claude refusal',
+    ],
+  ];
+  for (const [agent, badResponse, limits, label] of cases) {
+    const review = harness(agent, [badResponse.clone()], limits);
+    await assert.rejects(review.go(), { code: 'invalid_result' }, 'review: ' + label);
+    assert.equal(review.bodies.length, 1, 'review no retry: ' + label);
+
+    if (limits.turns === 1) {
+      const devSingle = createModels({
+        keys: { codex: 'test', claude: 'test' },
+        modelNames: { codex: 'openai-test', claude: 'anthropic-test' },
+        limits: { ...JSON.parse(readConfig('manual')).limits, codexEffort: 'medium', ...limits },
+        log: () => {},
+        sleep: async () => {},
+        request: async () => badResponse.clone(),
+      });
+      await assert.rejects(
+        devSingle.run({
+          mode: 'development',
+          agent,
+          instructions: '규칙',
+          context: '요청',
+          inspect: () => '확인',
+        }),
+        (error) => error.code === 'invalid_result' && error.progress?.submissions === 0,
+        'development finalOutput: ' + label,
+      );
+      continue;
+    }
+
+    const inProgress = {
+      status: 'in_progress',
+      title: '',
+      summary: '중간 편집',
+      reasonDetailCode: 'none',
+      edits: [{ path: 'a.ts', before: 'old', after: 'new' }],
+    };
+    const queue = [agent === 'codex' ? codex(inProgress) : claude(inProgress), badResponse.clone()];
+    const dev = createModels({
+      keys: { codex: 'test', claude: 'test' },
+      modelNames: { codex: 'openai-test', claude: 'anthropic-test' },
+      limits: { ...JSON.parse(readConfig('manual')).limits, codexEffort: 'medium', ...limits },
+      log: () => {},
+      sleep: async () => {},
+      request: async () => queue.shift(),
+    });
+    await assert.rejects(
+      dev.run({
+        mode: 'development',
+        agent,
+        instructions: '규칙',
+        context: '요청',
+        inspect: () => '확인',
+      }),
+      (error) => {
+        assert.equal(error.code, 'invalid_result', label);
+        assert.deepEqual(error.progress, { submissions: 1, edits: 1, paths: ['a.ts'] }, label);
+        return true;
+      },
+      'development: ' + label,
+    );
+  }
+});
