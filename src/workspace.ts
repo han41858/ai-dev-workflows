@@ -185,13 +185,35 @@ function pullPrivateGhcr(image: string, token: string) {
   }
 }
 
+const diagnosticToken =
+  /\b(?:TS\d{4,5}|E\d{4}|ERR_[A-Z0-9_]{2,50}|(?:Assertion|Syntax|Type|Reference|Range)Error)\b/;
+const diagnosticTokens =
+  /\b(?:TS\d{4,5}|E\d{4}|ERR_[A-Z0-9_]{2,50}|(?:Assertion|Syntax|Type|Reference|Range)Error)\b/g;
 // Keep file names out of the diagnostic identity. They can contain code-like strings.
 export function diagnosticCodes(lines: string, changed: string[]) {
-  if (!/\b(?:TS\d{4,5}|E\d{4}|ERR_[A-Z_]{2,50})\b/.test(lines)) return [];
+  if (!diagnosticToken.test(lines)) return [];
   for (const path of changed) {
-    if (/TS\d|E\d|ERR_/.test(path)) lines = lines.replaceAll(path, ' ');
+    if (/TS\d|E\d|ERR_|(?:Assertion|Syntax|Type|Reference|Range)Error/.test(path))
+      lines = lines.replaceAll(path, ' ');
   }
-  return [...new Set(lines.match(/\b(?:TS\d{4,5}|E\d{4}|ERR_[A-Z_]{2,50})\b/g) ?? [])].slice(0, 6);
+  return [...new Set(lines.match(diagnosticTokens) ?? [])].slice(0, 6);
+}
+export function diagnosticLocations(lines: string, changed: string[]) {
+  const out: string[] = [];
+  for (const path of changed) {
+    if (!lines.includes(path)) continue;
+    const escaped = path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = lines.match(
+      new RegExp(
+        escaped + '(?::([1-9]\\d{0,5})|\\(([1-9]\\d{0,5}),\\d{1,5}\\)|", line ([1-9]\\d{0,5})\\b)',
+      ),
+    );
+    const line = match?.[1] ?? match?.[2] ?? match?.[3];
+    const item = line ? path + ':' + line : path;
+    if (!out.includes(item)) out.push(item);
+    if (out.length >= 6) break;
+  }
+  return out;
 }
 
 // Only the private staging copy is writable. No host environment variables are forwarded.
@@ -269,7 +291,7 @@ export function docker(dir: string, image: string, step: Stage, changed: string[
     const lines = String(fail.stdout) + '\n' + String(fail.stderr);
     // Never publish raw runner output. Only include changed paths and known diagnostic codes.
     const codes = diagnosticCodes(lines, changed);
-    const locations = changed.filter((p) => lines.includes(p)).slice(0, 6);
+    const locations = diagnosticLocations(lines, changed);
     return {
       ok: false,
       ms: Date.now() - start,
