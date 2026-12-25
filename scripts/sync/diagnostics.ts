@@ -66,7 +66,7 @@ const operations: [RegExp, string][] = [
   [/^GET git\/blobs\//, 'read-blob'],
   [/^GET rules\/branches\//, 'branch-rules'],
   [/^GET actions\/runs$/, 'list-runs'],
-  [/^GET actions\/workflows\//, 'list-runs'],
+  [/^GET actions\/workflows\/[^/]+\/runs$/, 'list-workflow-runs'],
   [/^GET actions\/runs\//, 'list-jobs'],
   [/^POST git\/trees$/, 'create-tree'],
   [/^POST git\/commits$/, 'create-commit'],
@@ -86,6 +86,12 @@ function refusal(message: unknown, headers: Headers) {
   if (/resource not accessible by integration/i.test(text)) return 'integration-denied';
   if (/protected branch|repository rule violations/i.test(text)) return 'repository-policy';
   if (/bad credentials/i.test(text)) return 'bad-credentials';
+  if (
+    /^Upgrade to GitHub (?:Pro|Team|Enterprise(?: Cloud)?) or make this repository public to enable this feature\.?$/i.test(
+      text,
+    )
+  )
+    return 'plan-required';
   return 'unknown';
 }
 
@@ -152,9 +158,11 @@ export class SyncGuard {
       return;
     }
     if (!merging || error instanceof Blocked) return;
-    const { code, operation } = failure(error);
+    const { code, operation, reason } = failure(error);
     if (['ci-run', 'ci-jobs', 'merge-policy'].includes(code)) return;
-    if (code === 'github-409' && operation === 'merge-pull') return;
+    if (operation === 'merge-pull' && (code === 'github-405' || code === 'github-409')) return;
+    if (operation === 'list-workflow-runs' && code === 'github-404' && reason === 'unknown') return;
+    if (operation === 'branch-rules' && code === 'github-403' && reason === 'plan-required') return;
     if (++this.#failures >= 2) this.stopped = true;
   }
 }

@@ -19,8 +19,11 @@ import { publish, merge } from './publish.ts';
 import { applied, observe, proposal, rollout, writeRollout } from './rollout.ts';
 
 let stage = 'setup';
-async function run() {
-  const env = process.env;
+const services = { credentials, api, sources, verifyMergedSources, snapshot, publish, merge };
+export async function run(
+  { credentials, api, sources, verifyMergedSources, snapshot, publish, merge } = services,
+  env = process.env,
+) {
   const mode = env.MODE || 'preview';
   assert(
     mode === 'preview' || mode === 'pr' || mode === 'auto' || mode === 'merge',
@@ -167,13 +170,14 @@ async function run() {
   console.log({ current, changed, merged, waiting, absent, blocked, errors, holds });
   if (errors || blocked) process.exitCode = 1;
 }
-run().catch((error) => {
-  const info = failure(error);
-  record(stage, undefined, info);
-  if (info.code === 'source-ci-pending') {
-    console.log({ stage, ...info });
-    return;
-  }
-  console.error({ stage, ...info });
-  process.exitCode = 1;
-});
+if (import.meta.main)
+  run().catch((error) => {
+    const info = failure(error);
+    record(stage, undefined, info);
+    if (info.code === 'source-ci-pending') {
+      console.log({ stage, ...info });
+      return;
+    }
+    console.error({ stage, ...info });
+    process.exitCode = 1;
+  });
