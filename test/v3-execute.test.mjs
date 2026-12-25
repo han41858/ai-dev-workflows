@@ -108,6 +108,12 @@ test('v3 호출부만 명시적으로 선택하며 머지 차례에는 공급자
     Object.values(template.jobs).map((j) => j.steps[0].with.stage),
     ['select', 'v3-merge', 'v3-followup', 'complete'],
   );
+  const handoff = template.jobs.develop.steps.at(-1);
+  assert.equal(handoff.name, '자동 대조 인계 수신');
+  assert.ok(handoff.if.includes("github.actor == 'github-actions[bot]'"));
+  assert.ok(handoff.if.includes("github.triggering_actor == 'github-actions[bot]'"));
+  assert.ok(handoff.if.includes("inputs.checkpoint != ''"));
+  assert.ok(handoff.if.includes("steps.develop.outputs.ready == 'true'"));
   assert.doesNotMatch(JSON.stringify(template.jobs.complete), /OPENAI_API_KEY|ANTHROPIC_API_KEY/);
 });
 test('승인 후 편집과 보호 경로 변경은 게시되지 않는다', async (t) => {
