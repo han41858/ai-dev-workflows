@@ -16,7 +16,7 @@ const actions: Record<string, string> = {
   'review-requested': '수정 요청 해소 후 재검증',
   'review-limit': '전체 리뷰 이력 수동 확인',
   'document-pin-conflict': '문서의 기준 버전 정리 후 재검증',
-  stopped: '앞선 오류 두 건 해결 후 재실행',
+  stopped: '공통 장애 또는 누적 오류와 직전 반영 결과 확인 후 재실행',
   'merge-result': '실제 머지와 기본 브랜치를 대조한 뒤 재실행',
   'merge-policy': '브랜치 보호 조건 충족 후 재검증',
 };

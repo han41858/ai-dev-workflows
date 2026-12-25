@@ -129,3 +129,32 @@ export function failure(error: unknown) {
   const { operation, reason, acceptedPermissions } = error;
   return { code: error.message, operation, reason, acceptedPermissions };
 }
+
+// Scope only controls whether unrelated targets may proceed. The failed target
+// always stays failed, including when a different product merges successfully.
+export function sharedFailure(error: unknown) {
+  const { code, reason } = failure(error);
+  return (
+    code.startsWith('source-') ||
+    code === 'github-401' ||
+    code === 'github-429' ||
+    reason === 'bad-credentials' ||
+    reason === 'rate-limit' ||
+    reason === 'secondary-rate-limit'
+  );
+}
+export class SyncGuard {
+  stopped = false;
+  #failures = 0;
+  note(error: unknown, merging: boolean) {
+    if (sharedFailure(error)) {
+      this.stopped = true;
+      return;
+    }
+    if (!merging || error instanceof Blocked) return;
+    const { code, operation } = failure(error);
+    if (['ci-run', 'ci-jobs', 'merge-policy'].includes(code)) return;
+    if (code === 'github-409' && operation === 'merge-pull') return;
+    if (++this.#failures >= 2) this.stopped = true;
+  }
+}
