@@ -1,3 +1,4 @@
+import { handoff, observeOutcomes } from './outcome.ts';
 import { setTimeout as pause } from 'node:timers/promises';
 import { GithubUnavailable } from './diagnostic.ts';
 import { appendFileSync, readFileSync } from 'node:fs';
@@ -44,9 +45,11 @@ async function main() {
     '대상 저장소가 다릅니다.',
   );
   await repo.access(config.base);
+  const rerun = Number(env.GITHUB_RUN_ATTEMPT) > 1;
   if (stage === 'mixed-reconcile') {
     if (!reconcileSignal(req('GITHUB_EVENT_NAME'), event, config, true)) return;
     const ids = await reconcileV3(repo, config, key, hash(raw), summary, Date.now(), {
+      rerun,
       automatic: env.GITHUB_EVENT_NAME !== 'workflow_dispatch',
       pause: env.GITHUB_EVENT_NAME === 'push' ? pause : undefined,
     });
@@ -64,6 +67,8 @@ async function main() {
       summary,
       env.GITHUB_EVENT_NAME !== 'workflow_dispatch',
       env.GITHUB_EVENT_NAME === 'push' ? pause : undefined,
+      undefined,
+      rerun,
     );
     summary('후속 처리 대조 완료 · 재확인 요청 ' + tasks.length + '건');
     return;
@@ -120,9 +125,10 @@ async function main() {
     'manual_input',
     'v2에는 예약 포기 입력을 사용할 수 없습니다.',
   );
-  const checkpoint = manual.checkpoint?.trim() || undefined;
+  const incoming = handoff(event.inputs?.checkpoint);
+  const checkpoint = manual.checkpoint === undefined ? undefined : incoming.checkpoint;
   requireThat(
-    !checkpoint || (!resume && /^[a-f0-9]{64}$/.test(checkpoint)),
+    checkpoint === undefined || (!resume && /^[a-f0-9]{64}$/.test(checkpoint)),
     'checkpoint',
     '대조 인계 값을 확인하세요.',
   );
@@ -160,6 +166,19 @@ async function main() {
     attempt: Number(req('GITHUB_RUN_ATTEMPT')),
     policySHA: hash(raw),
   };
+  observeOutcomes(
+    repo,
+    issue,
+    rt.runId,
+    rt.attempt,
+    resume ||
+      rerun ||
+      released ||
+      (!labeled &&
+        (incoming.manual ||
+          env.GITHUB_ACTOR !== 'github-actions[bot]' ||
+          env.GITHUB_TRIGGERING_ACTOR !== 'github-actions[bot]')),
+  );
   if (v3) {
     const abandon = manual.abandon_reservation?.trim() || undefined;
     requireThat(

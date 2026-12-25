@@ -1,3 +1,4 @@
+import { dispatchInput } from './outcome.ts';
 import { owner } from './v3/route.ts';
 import { CheckpointJournal } from './github/checkpoint.ts';
 import { current, dispatchKey } from './v3/live.ts';
@@ -102,6 +103,7 @@ export async function reconcile(
   automatic = false,
   pauseOnPush?: (ms: number) => Promise<void>,
   legacy?: ReadonlySet<number>,
+  rerun = false,
 ) {
   const workflow = '/actions/workflows/ai-development.yml';
   const since = new Date(now - 24 * 60 * 60 * 1000).toISOString();
@@ -293,7 +295,7 @@ export async function reconcile(
         inputs: {
           issue: String(task.id),
           resume: 'false',
-          ...(task.checkpoint ? { checkpoint: task.checkpoint } : {}),
+          ...(task.checkpoint ? { checkpoint: dispatchInput(task.checkpoint, rerun) } : {}),
         },
       });
       console.log('이슈 #' + task.id + ' · ' + task.reason + ' 재확인 요청');
@@ -481,7 +483,7 @@ export async function reconcileV3(
   policy: string,
   summary: (line: string) => void,
   now = Date.now(),
-  mixed?: { automatic: boolean; pause?: (ms: number) => Promise<void> },
+  mixed?: { automatic: boolean; rerun?: boolean; pause?: (ms: number) => Promise<void> },
 ) {
   const legacy = new Set<number>();
   const workflow = '/actions/workflows/ai-development.yml';
@@ -586,7 +588,14 @@ export async function reconcileV3(
       }
       await repo.call(workflow + '/dispatches', 'POST', {
         ref: c.base,
-        inputs: { issue: String(id), resume: 'false', checkpoint },
+        inputs: {
+          issue: String(id),
+          resume: 'false',
+          checkpoint: dispatchInput(
+            checkpoint,
+            mixed?.automatic === false || mixed?.rerun === true,
+          ),
+        },
       });
       sent.push(id);
       note(d.reason + ' · 재확인 요청');
@@ -624,6 +633,7 @@ export async function reconcileV3(
       mixed.automatic,
       mixed.pause,
       legacy,
+      mixed.rerun,
     );
     sent.push(...tasks.map((t) => t.id));
   }

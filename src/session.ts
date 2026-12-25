@@ -1,3 +1,4 @@
+import { targetPreview } from './outcome.ts';
 import { CheckpointJournal } from './github/checkpoint.ts';
 import { completion } from './v3/completion.ts';
 import {
@@ -90,6 +91,7 @@ export async function start(rt: Runtime, mode: 'develop' | 'complete') {
     );
   if (rt.followUp && !prior?.pullNumber) return;
   const issue = await repo.call('/issues/' + n);
+  targetPreview(repo, n, Array.isArray(issue.labels) && has(issue, 'preview'));
   requireThat(!issue.pull_request, 'not_issue', 'PR은 개발 대상이 아닙니다.');
   if (
     prior?.status === 'completed' ||

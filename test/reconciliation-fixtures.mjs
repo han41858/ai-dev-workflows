@@ -178,8 +178,19 @@ function handoff({ local, rt }) {
   return {
     history,
     posted,
-    scan: (automatic = true) =>
-      reconcile(rt.repo, rt.config, rt.key, now, rt.policySHA, undefined, automatic),
+    scan: (automatic = true, rerun = false) =>
+      reconcile(
+        rt.repo,
+        rt.config,
+        rt.key,
+        now,
+        rt.policySHA,
+        undefined,
+        automatic,
+        undefined,
+        undefined,
+        rerun,
+      ),
   };
 }
 

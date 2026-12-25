@@ -1,3 +1,4 @@
+import { stored } from '../outcome.ts';
 import {
   confirmed,
   identify,
@@ -525,8 +526,10 @@ export class CheckpointJournal extends CommentStore {
     });
   }
   async #persist(record: Checkpoint, limits?: Policy['limits'], preview?: State['preview']) {
+    const previous = this.last;
+    const state = { ...displayState(record), preview };
     await this.publish(() => {
-      const body = signedComment({ ...displayState(record), preview }, this.key, limits, record);
+      const body = signedComment(state, this.key, limits, record);
       requireThat(
         body.length <= 65536,
         'checkpoint_size',
@@ -535,5 +538,6 @@ export class CheckpointJournal extends CommentStore {
       return body;
     });
     this.#prior = record;
+    stored(this.api, state, this.key, previous, this.last!);
   }
 }

@@ -1,3 +1,4 @@
+import { stored } from '../outcome.ts';
 import type { Checkpoint } from './checkpoint.ts';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import {
@@ -363,11 +364,13 @@ export class Journal extends CommentStore {
     return decode(c.body, this.api.repo, this.issue, this.key);
   }
   async save(s: State, limits?: Limits) {
+    const previous = this.last;
     await this.publish(() => {
       if (['failed', 'needs_human', 'stopped', 'ci_failed'].includes(s.status) && !s.reasonCode)
         s.reasonCode = 'unknown';
       s.updatedAt = new Date().toISOString();
       return encode(s, this.key, limits);
     });
+    stored(this.api, s, this.key, previous, this.last!);
   }
 }

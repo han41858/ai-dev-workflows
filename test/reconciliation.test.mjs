@@ -629,7 +629,7 @@ test('모든 중단 상태는 사유가 없을 때도 서명된 상태와 표시
   }
 });
 
-for (const trigger of ['CI 완료', '개발 종료', '수동 복구']) {
+for (const trigger of ['CI 완료', '개발 종료', '수동 복구', '대조 재실행']) {
   test(trigger + ' · CI 경합 후 한 번만 인계하고 최신 HEAD를 머지한다', async (t) => {
     const f = project(t, 'automatic');
     const { local, rt, hooks } = f;
@@ -648,12 +648,15 @@ for (const trigger of ['CI 완료', '개발 종료', '수동 복구']) {
     if (trigger !== '개발 종료') assert.deepEqual(await scan(), []);
     local.ci = 'pass';
     if (trigger === '수동 복구') history[0].created_at = old;
-    assert.equal((await scan(trigger !== '수동 복구'))[0].reason, 'ci');
+    assert.equal((await scan(trigger !== '수동 복구', trigger === '대조 재실행'))[0].reason, 'ci');
     assert.deepEqual(await scan(), []);
     assert.equal(posted.length, 1);
     rt.runId++;
     delete rt.triggerLabel;
-    rt.checkpoint = posted[0].inputs.checkpoint;
+    const { handoff: parse } = await import('../src/outcome.ts');
+    const incoming = parse(posted[0].inputs.checkpoint);
+    assert.equal(incoming.manual, trigger === '수동 복구' || trigger === '대조 재실행');
+    rt.checkpoint = incoming.checkpoint;
     if (trigger !== '수동 복구') assert.match(rt.checkpoint, /^[a-f0-9]{64}$/);
     assert.equal((await run(rt, 'develop', hooks)).head, waiting.head);
     assert.equal((await run(rt, 'complete', hooks)).status, 'completed');
