@@ -1,6 +1,6 @@
 // Frozen pre-cutover harness for regression comparisons only. Never imported by the action.
 import { dispatchInput } from '../src/outcome.ts';
-import { completion } from '../src/v3/completion.ts';
+
 import {
   developmentLabel,
   GitHub,
@@ -10,8 +10,8 @@ import {
   type Json,
 } from '../src/github/client.ts';
 import { result } from '../src/preview.ts';
-import { planFor, childEvidence, scope } from '../src/session.ts';
-import { Journal, SignedV3Record } from '../src/github/journal.ts';
+import { planFor, childEvidence, scope } from './v2-session.ts';
+import { Journal } from './v2-journal.ts';
 import {
   Halt,
   hash,
@@ -169,25 +169,7 @@ export async function reconcile(
       );
       if (history.some((r) => r.status !== 'completed')) continue;
       if (!automatic && history.some((r) => Date.parse(r.created_at) > now - 180000)) continue;
-      let state;
-      try {
-        state = await new Journal(repo, id, key).predecessor(
-          issue.state === 'closed' && c.dependencies?.githubCompletion === true,
-        );
-      } catch (error) {
-        // A rollback can leave completed v3 issues in the recent-closure scan.
-        // Verify the signed engine completion without ever resuming the record.
-        if (
-          error instanceof SignedV3Record &&
-          issue.state === 'closed' &&
-          issue.state_reason === 'completed' &&
-          policy &&
-          (await completion(repo, c, key, policy, id, 'dependency', undefined, true)).source ===
-            'engine'
-        )
-          continue;
-        throw error;
-      }
+      const state = await new Journal(repo, id, key).load();
       if (issue.state === 'closed' && (!state?.pullNumber || state.status === 'completed'))
         continue;
       if (!developmentLabel(issue)) continue;
@@ -410,7 +392,7 @@ export async function summarize(repo: GitHub, c: Policy, key: string, policy: st
       prev ? 'PATCH' : 'POST',
       { body },
     );
-  if (signed !== rows.length || !c.closeParent) return;
+  if (signed !== rows.length) return;
   const current = await read();
   if (
     current?.order !== plan.order ||

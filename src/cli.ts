@@ -5,7 +5,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { parsePolicy, requireThat, hash, Halt, positive } from './policy.ts';
 import { GitHub } from './github/client.ts';
 import { runV3 } from './pipeline.ts';
-import { reconcileSignal, reconcileV3 } from './reconcile.ts';
+import { parentSignalChild, decisionReason, reconcileSignal, reconcileV3 } from './reconcile.ts';
 
 const env = process.env;
 const req = (name: string) => {
@@ -50,6 +50,11 @@ async function main() {
   if (stage === 'v3-reconcile') {
     if (!reconcileSignal(req('GITHUB_EVENT_NAME'), event, config)) return;
     const ids = await reconcileV3(repo, config, key, hash(raw), summary, Date.now(), {
+      stopRemoved:
+        env.GITHUB_EVENT_NAME === 'issues' &&
+        event.action === 'unlabeled' &&
+        event.label?.name === 'ai:stop',
+      child: parentSignalChild(req('GITHUB_EVENT_NAME'), event),
       rerun,
       automatic: env.GITHUB_EVENT_NAME !== 'workflow_dispatch',
     });
@@ -167,7 +172,7 @@ async function main() {
   );
   if (env.GITHUB_OUTPUT)
     appendFileSync(env.GITHUB_OUTPUT, 'ready=' + (d.action === 'queue_merge') + '\n');
-  summary('이슈 #' + issue + ' · ' + d.action + ' · ' + d.reason);
+  summary('이슈 #' + issue + ' · ' + d.action + ' · ' + decisionReason(d));
   if (d.reason === 'operation_uncertain' && /^[a-f0-9]{64}$/.test(d.target.reservation ?? ''))
     summary('미확정 예약 ID `' + d.target.reservation + '` · 외부 처리 결과를 먼저 확인하세요.');
   if (d.action === 'human') process.exitCode = 1;
@@ -180,7 +185,7 @@ main()
     console.error('자동화 실행 중단 · ' + code);
     const next =
       code === 'checkpoint_legacy'
-        ? 'v2 기록은 읽기 전용입니다. 재실행을 멈추고 기존 PR과 미확정 쓰기를 확인하세요. 공통 엔진 docs/troubleshooting.md의 복구 절차를 따르세요.'
+        ? '이전 실행 기록은 수동 확인이 필요합니다. 재실행을 멈추고 기존 PR과 미확정 쓰기를 확인하세요. 공통 엔진 docs/troubleshooting.md의 복구 절차를 따르세요.'
         : '설정, 권한과 마지막 상태 기록을 확인하세요.';
     summary('실행 중단 · ' + code + ' · ' + next);
     process.exitCode = 1;

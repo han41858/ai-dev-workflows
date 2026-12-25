@@ -11,7 +11,7 @@ import https from 'node:https';
 import { Readable } from 'node:stream';
 import { GitHub } from '../src/github/client.ts';
 import { run } from './v2-pipeline.ts';
-import { decode } from '../src/github/journal.ts';
+import { decode } from './v2-journal.ts';
 import { project } from './fixtures.mjs';
 
 function broken(code = 'EPIPE') {

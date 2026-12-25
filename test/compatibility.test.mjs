@@ -4,10 +4,10 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { allowed, parsePolicy } from '../src/policy.ts';
-import { planFor } from '../src/session.ts';
+import { planFor } from './v2-session.ts';
 import { references } from '../src/dependencies.ts';
 import { GitHub } from '../src/github/client.ts';
-import { Journal } from '../src/github/journal.ts';
+
 import { project, readConfig } from './fixtures.mjs';
 import { edit, validate, explorer } from '../src/workspace.ts';
 import { Development } from '../src/development.ts';
@@ -39,6 +39,7 @@ function fixture(body = '선행 이슈: #5') {
   const pr = {
     number: 6,
     base: { ref: 'main', repo: { full_name: config.repository } },
+    state: 'closed',
     merged: true,
     merge_commit_sha: merged,
   };
@@ -80,9 +81,8 @@ function fixture(body = '선행 이슈: #5') {
 }
 test('기존 완료 이슈는 실제 종료 PR과 이력으로만 확인하며 상태 복원에 사용하지 않는다', async () => {
   const f = fixture();
-  f.mark(record);
   assert.ok((await f.run()).ready);
-  await assert.rejects(new Journal(f.api, 5, key).load(), { code: 'state_incompatible' });
+
   f.links.pop();
   assert.equal((await f.run()).ready, false);
 });
@@ -347,7 +347,6 @@ test('순차 선행 작업과 본문 PR이 동시에 준비돼야 하며 뒤에 
       : p === '/issues/1/sub_issues'
         ? [f.old, f.issue, { ...f.issue, number: 10 }]
         : list(p);
-  f.mark(record);
   assert.ok((await f.run()).ready);
   f.old.state = 'open';
   assert.equal((await f.run()).ready, false);
@@ -409,6 +408,7 @@ test('선행 PR이 열려 있으면 모델을 호출하지 않고, 완료 증거
     p === '/pulls/6'
       ? {
           number: 6,
+          state: ready ? 'closed' : 'open',
           merged: ready,
           base: { ref: raw.base, repo: { full_name: raw.repository } },
           merge_commit_sha: local.git('rev-parse', raw.base),
@@ -425,20 +425,6 @@ test('선행 PR이 열려 있으면 모델을 호출하지 않고, 완료 증거
   assert.equal(local.mergeCount, 0);
 });
 
-test('merged 형식도 종료·연결·머지 검증 후 선행 근거로만 허용한다', async () => {
-  const f = fixture();
-  f.mark({
-    schemaVersion: 1,
-    issue: 5,
-    status: 'merged',
-    pullNumber: 6,
-    common: { issue: 5, status: 'merged', pullNumber: 6 },
-  });
-  assert.ok((await f.run()).ready);
-  await assert.rejects(new Journal(f.api, 5, key).load(), { code: 'state_incompatible' });
-  f.pr.merged = false;
-  assert.equal((await f.run()).ready, false);
-});
 test('독립 하위 실행은 기존 순차 계획을 우회할 수 없다', async () => {
   const f = fixture('');
   f.api.call = async () => ({

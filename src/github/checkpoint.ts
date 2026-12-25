@@ -66,7 +66,7 @@ type Snapshot = {
   usage: State['counts'];
 };
 export type Checkpoint = Snapshot & { version: 3 };
-type Legacy = Snapshot & { version: 1 };
+
 const interrupted = (status: State['status']) =>
   ['failed', 'ci_failed', 'stopped', 'needs_human'].includes(status);
 const failureKinds = new Set(['environment', 'timeout', 'validation', 'model_step', 'unknown']);
@@ -330,10 +330,8 @@ function displayState(c: Checkpoint): State {
   };
 }
 
-// This is an opt-in storage adapter only. A v2 reader rejects the signed v3
-// version, while common.version and the public badge contract stay at 1.
 export class CheckpointJournal extends CommentStore {
-  #prior?: Checkpoint | Legacy;
+  #prior?: Checkpoint;
   #received?: string;
 
   // Only the live consumer can settle its response with the next decision.
@@ -359,8 +357,8 @@ export class CheckpointJournal extends CommentStore {
     );
     const signed = readSigned(c.body, this.api.repo, this.issue, this.key);
     valid(signed);
-    // Never reinterpret a v2 display update as a historical interruption.
-    this.#prior = signed.version === 1 ? { version: 1, ...project(signed) } : signed;
+    requireThat(signed.version === 3, 'checkpoint_legacy', '이전 기록은 수동으로 확인하세요.');
+    this.#prior = signed;
     this.id = c.id;
     this.last = c.body;
     return structuredClone(this.#prior);
@@ -368,11 +366,6 @@ export class CheckpointJournal extends CommentStore {
   async save(state: State, limits?: Policy['limits'], input?: LimitInput) {
     return singleWriter(this.api.repo, this.issue, async () => {
       valid(state.repo === this.api.repo && positive(this.issue) && state.issue === this.issue);
-      requireThat(
-        this.#prior?.version !== 1,
-        'checkpoint_legacy',
-        '기존 기록은 원래 엔진에서 처리하세요.',
-      );
       const prior = structuredClone(this.#prior);
       if (prior && this.received(prior)) {
         const e = prior.execution;

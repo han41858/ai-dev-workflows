@@ -1,10 +1,11 @@
+import { CheckpointJournal } from '../src/github/checkpoint.ts';
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture } from './v3-fixture.mjs';
-import { reconcileV3, summarize, reconcileSignal } from '../src/reconcile.ts';
-import { handoverFixture, key, comment } from './reconciliation-fixtures.mjs';
+import { parentSignalChild, reconcileV3, summarize, reconcileSignal } from '../src/reconcile.ts';
+import { handoverFixture, key, comment, now, state } from './reconciliation-fixtures.mjs';
 import { hash } from '../src/policy.ts';
 
 function graph(t, n, prior = [], name = 'automatic') {
@@ -152,8 +153,10 @@ test('누락된 프리뷰 신호는 다음 대조에서 복구하고 승인 전�
   assert.equal(f.local.mergeCount, 0);
 });
 
-test('순차 진행표는 수동 인계를 구분하며 상위 종료 권한을 부여하지 않는다', async () => {
+test('순차 진행표는 수동 인계를 구분하며 검증된 하위가 모두 완료되면 상위를 닫는다', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: now - 600000 });
   const f = handoverFixture();
+  f.child.repository_url = 'https://api.github.com/repos/' + f.api.repo;
   const parent = {
     number: 33,
     state: 'open',
@@ -162,6 +165,17 @@ test('순차 진행표는 수동 인계를 구분하며 상위 종료 권한을 
   };
   const policy = hash('config');
   Object.assign(f.prev, { policy, parentOrder: hash(JSON.stringify([33, [17]])) });
+  let row;
+  const book = new CheckpointJournal(
+    {
+      ...f.api,
+      list: async () => [],
+      call: async (_, method, payload) => (row = { ...comment(f.prev), body: payload.body }),
+    },
+    17,
+    key,
+  );
+  await book.save(f.prev);
   const { list, call } = f.api;
   const writes = [];
   f.api.list = async (p) =>
@@ -170,23 +184,25 @@ test('순차 진행표는 수동 인계를 구분하며 상위 종료 권한을 
       : p === '/issues/33/sub_issues'
         ? [f.child]
         : p === '/issues/17/comments'
-          ? [comment(f.prev)]
+          ? [row]
           : list(p);
   f.api.call = async (p, m, b) => {
     if (m === 'POST' || m === 'PATCH') {
       writes.push({ p, b });
       return;
     }
+    if (p.startsWith('/contents/')) return { content: Buffer.from('config').toString('base64') };
     return p === '/issues/33' ? parent : call(p, m, b);
   };
-  f.policy.closeParent = true;
-  await summarize(f.api, f.policy, key, policy, 33, true);
-  assert.equal(writes.length, 1);
+
+  await summarize(f.api, f.policy, key, policy, 33);
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1].p, '/issues/33');
   assert.equal(writes[0].p, '/issues/33/comments');
   assert.match(writes[0].b.body, /1\/1.*\n- #17 · 완료\(수동 인계\)/);
   f.jobs[0].conclusion = 'failure';
-  await summarize(f.api, f.policy, key, policy, 33, true);
-  assert.match(writes[1].b.body, /0\/1/);
+  await summarize(f.api, f.policy, key, policy, 33);
+  assert.match(writes[2].b.body, /0\/1/);
 });
 
 test('순차 상위의 모든 앞선 하위와 개별 승인이 필요하며 순서 변경을 승계하지 않는다', async (t) => {
@@ -472,4 +488,148 @@ test('수동 대조와 재실행은 개입으로 표시해도 같은 예약과 �
     assert.equal((await f.run('issue', opts)).action, 'queue_merge');
     assert.equal((await f.run('issue', opts)).reason, 'stale_state');
   }
+});
+
+test('이전 선행 기록은 원인 이슈를 안내하고 후속을 대기로 보존한다', async (t) => {
+  const f = graph(t, 7, [1]);
+  const { repo, key } = f.rt;
+  const list = repo.list;
+  const record = comment({ ...state, repo: repo.repo, issue: 1, status: 'completed' }, key);
+  repo.list = async (p, ...a) => (p === '/issues/1/comments' ? [record] : list(p, ...a));
+  const d = await f.run();
+  assert.equal(d.reason, 'waiting_dependency');
+  assert.equal(d.missing.legacyIssue, 1);
+  assert.equal((await f.read()).execution.status, 'waiting_dependency');
+  await f.scan();
+  assert.match(f.messages.join(' '), /이슈 #7.*선행 이슈 #1.*이전/);
+  assert.equal(f.local.modelCalls, 0);
+  assert.equal(f.sent.length, 0);
+});
+
+function parentGraph(t) {
+  const f = graph(t, 7);
+  const { repo, config, key, policySHA } = f.rt;
+  config.sequential = false;
+  const parent = {
+    number: 33,
+    state: 'open',
+    labels: [],
+    repository_url: f.local.issue.repository_url,
+    sub_issues_summary: { total: 2 },
+  };
+  const children = [1, 7].map((number) => ({
+    number,
+    state: 'closed',
+    state_reason: 'completed',
+    labels: [],
+    repository_url: parent.repository_url,
+  }));
+  const writes = [],
+    records = new Map();
+  const { call, list } = repo;
+  repo.list = async (p, ...a) => {
+    if (p.includes('labels=ai%3Asequential')) assert.fail('unrelated parent scan');
+    if (p.startsWith('/issues?')) return [];
+    if (p === '/issues/33/sub_issues') return structuredClone(children);
+    if (p === '/issues/33/comments') return [];
+    if (p.endsWith('/comments')) return records.get(p) ?? [];
+    return list(p, ...a);
+  };
+  repo.call = async (p, m, b, ...a) => {
+    if (m === 'PATCH' || m === 'POST') {
+      writes.push({ p, m, b });
+      if (m === 'PATCH') Object.assign(parent, b);
+      return;
+    }
+    if (p === '/issues/33/parent') return null;
+    if (p === '/issues/7/parent' || p === '/issues/33') return structuredClone(parent);
+    if (p === '/issues/1' || p === '/issues/7')
+      return children.find((i) => p.endsWith('/' + i.number));
+    return call(p, m, b, ...a);
+  };
+  const scan = (child = 7, stopRemoved = false) =>
+    reconcileV3(repo, config, key, policySHA, () => {}, Date.now(), {
+      automatic: true,
+      child,
+      stopRemoved,
+    });
+  return { parent, children, records, writes, scan, repo, key, config };
+}
+test('직속 하위가 모두 완료되면 순차 설정 없이 상위를 한 번만 닫는다', async (t) => {
+  const f = parentGraph(t);
+  await f.scan();
+  await f.scan();
+  assert.deepEqual(
+    f.writes.filter((x) => x.m === 'PATCH'),
+    [{ p: '/issues/33', m: 'PATCH', b: { state: 'closed', state_reason: 'completed' } }],
+  );
+});
+for (const [name, change] of Object.entries({
+  open: (f) => (f.children[0].state = 'open'),
+  not_planned: (f) => (f.children[0].state_reason = 'not_planned'),
+  stop: (f) => (f.children[0].labels = [{ name: 'ai:stop' }]),
+  parent_stop: (f) => (f.parent.labels = [{ name: 'ai:stop' }]),
+  missing: (f) => f.children.pop(),
+  foreign: (f) => (f.children[0].repository_url = 'another'),
+  unrelated: (f) => (f.children[1].number = 9),
+}))
+  test('상위 종료 보류 · ' + name, async (t) => {
+    const f = parentGraph(t);
+    change(f);
+    await f.scan();
+    assert.equal(f.parent.state, 'open');
+  });
+for (const status of ['completed', 'needs_human'])
+  test('이전 하위 ' + status + '만 수동 확인으로 표시하고 진행표는 유지한다', async (t) => {
+    const f = parentGraph(t);
+    f.records.set('/issues/1/comments', [
+      comment({ ...state, repo: f.repo.repo, issue: 1, status }, f.key),
+    ]);
+    await f.scan();
+    assert.equal(f.parent.state, 'open');
+    assert.match(f.writes[0].b.body, /1\/2.*\n- #1 · 이전 기록 수동 확인 필요\n- #7 · 완료/);
+  });
+
+test('직속 상위 조회 대상은 이슈 이벤트와 개발 완료 실행에서만 추출한다', () => {
+  assert.equal(parentSignalChild('issues', { issue: { number: 7 } }), 7);
+  const run = {
+    path: '.github/workflows/ai-development.yml',
+    display_title: 'AI 자동 개발 · 이슈 #7',
+  };
+  assert.equal(parentSignalChild('workflow_run', { workflow_run: run }), 7);
+  assert.equal(
+    parentSignalChild('workflow_run', { workflow_run: { ...run, path: 'other' } }),
+    undefined,
+  );
+});
+test('종료 직전에 하위가 다시 열리면 상위를 닫지 않는다', async (t) => {
+  const f = parentGraph(t);
+  const list = f.repo.list;
+  f.repo.list = async (p, ...a) => {
+    if (p === '/issues/33/comments') f.children[0].state = 'open';
+    return list(p, ...a);
+  };
+  await f.scan();
+  assert.equal(f.parent.state, 'open');
+});
+
+test('병렬 상위의 중단을 마지막에 해제하면 해당 상위를 다시 확인한다', async (t) => {
+  const f = parentGraph(t);
+  f.parent.labels = [{ name: 'ai:stop' }];
+  await f.scan();
+  assert.equal(f.parent.state, 'open');
+  f.parent.labels = [];
+  await f.scan(33, true);
+  await f.scan(33, true);
+  assert.equal(f.parent.state, 'closed');
+  assert.equal(f.writes.filter((x) => x.m === 'PATCH').length, 1);
+});
+test('서명이 맞지 않는 하위는 상위 진행표에서만 격리하고 종료를 막는다', async (t) => {
+  const f = parentGraph(t);
+  f.records.set('/issues/1/comments', [
+    comment({ ...state, repo: f.repo.repo, issue: 1 }, 'z'.repeat(32)),
+  ]);
+  await f.scan();
+  assert.equal(f.parent.state, 'open');
+  assert.match(f.writes[0].b.body, /1\/2.*\n- #1 · 기록 확인 필요\n- #7 · 완료/);
 });

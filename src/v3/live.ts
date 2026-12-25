@@ -111,6 +111,7 @@ export async function current(
   const issues: number[] = [],
     pulls: number[] = [];
   const order = r.order.length ? hash(JSON.stringify([r.parent, r.order])) : undefined;
+  let legacyIssue: number | undefined;
   for (const i of r.issues) {
     const result = await completion(
       repo,
@@ -122,8 +123,9 @@ export async function current(
       r.order.includes(i) ? order : undefined,
     );
     if (result.allowed) issues.push(i);
+    else if (!result.source && result.reason === 'checkpoint_legacy') legacyIssue ??= i;
   }
-  for (const p of r.pulls) if (await mergedOnBase(repo, c, p, undefined, 'v3')) pulls.push(p);
+  for (const p of r.pulls) if (await mergedOnBase(repo, c, p)) pulls.push(p);
   const label = developmentLabel(issue);
   const grant =
     !record && label && rt.triggerLabel === label && rt.attempt === 1
@@ -212,7 +214,14 @@ export async function current(
         urlHash: hash(item.url),
       };
   }
-  return { decision: decide(input), issue, item, input };
+  const decision = decide(input);
+  if (
+    legacyIssue &&
+    decision.reason === 'waiting_dependency' &&
+    decision.missing?.issues.includes(legacyIssue)
+  )
+    decision.missing.legacyIssue = legacyIssue;
+  return { decision, issue, item, input };
 }
 
 // This key is a stale-request guard, never an authorization token.

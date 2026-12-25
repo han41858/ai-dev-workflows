@@ -15,12 +15,12 @@ import {
 } from '../src/policy.ts';
 import { developmentLabel, has, type Json } from '../src/github/client.ts';
 import { Development, type Hooks } from '../src/development.ts';
-import { planFor, scope, type Runtime, Session } from '../src/session.ts';
+import { planFor, scope, type Runtime, Session } from './v2-session.ts';
 
 import { publishReview } from '../src/review-report.ts';
 import { previewReady } from '../src/preview.ts';
 import { positive, hash, canExtendDevelopment } from '../src/policy.ts';
-import { Journal } from '../src/github/journal.ts';
+import { Journal } from './v2-journal.ts';
 import { approval } from '../src/github/client.ts';
 import { targetPreview } from '../src/outcome.ts';
 import { appendFileSync } from 'node:fs';

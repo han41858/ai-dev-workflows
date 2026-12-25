@@ -57,7 +57,6 @@ export interface Policy {
   ci: { workflow: string; jobs: string[] };
 
   sequential: boolean;
-  closeParent?: boolean;
   limits: {
     turns: number;
     reviewTurns: number;
@@ -109,7 +108,7 @@ function validPublisher(p?: PreviewPublisher) {
 export function parsePolicy(raw: string): Policy {
   const c: Policy = JSON.parse(raw);
 
-  requireThat(c?.version === 2, 'policy_version', '설정 v2 전환 절차를 확인하세요.');
+  requireThat(c?.version === 2, 'policy_version', '설정 형식 version: 2를 확인하세요.');
   requireThat(
     /^[\w.-]+\/[\w.-]+$/.test(c.repository) &&
       typeof c.base === 'string' &&
@@ -121,9 +120,7 @@ export function parsePolicy(raw: string): Policy {
   requireThat(
     !Object.hasOwn(c, 'developer') &&
       !Object.hasOwn(c, 'merge') &&
-      typeof c.sequential === 'boolean' &&
-      (c.closeParent === undefined ||
-        (typeof c.closeParent === 'boolean' && (!c.closeParent || c.sequential))),
+      typeof c.sequential === 'boolean',
     'policy',
     '개발자·머지·순차 처리 설정을 확인하세요.',
   );

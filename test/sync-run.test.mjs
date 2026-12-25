@@ -1,6 +1,8 @@
+import { Halt } from '../src/policy.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { githubFailure, SyncGuard } from '../scripts/sync/diagnostics.ts';
+import { render, rollout } from '../scripts/sync/rollout.ts';
 import { diagnosis } from '../scripts/sync/summary.ts';
 
 const error = (status, path, message = '') =>
@@ -56,7 +58,7 @@ for (const mode of ['auto', 'merge'])
       ['product', 'abcd', 1, 2, 0, 1],
       ['shared', '', 0, 1, 3, 0],
       ['unknown', 'abc', 1, 2, 1, 0],
-      ['cutover', 'bcd', 3, 0, 0, 1],
+      ['unsupported', 'bcd', 3, 0, 0, 0],
       ['wait', 'abcd', 0, 0, 0, 4],
     ]) {
       let calls = '',
@@ -75,16 +77,16 @@ for (const mode of ['auto', 'merge'])
           verifyMergedSources: async () => {},
           snapshot: async (_, repo) => {
             visited += repo;
+            if (kind === 'unsupported' && repo === 'a') throw new Halt('caller', 'manual');
             if (kind === 'shared' && repo === 'b') throw await error(401, rules);
             return {
-              cutover: kind === 'cutover' && repo === 'a',
               adopted: true,
               changes: new Map([['x', 'y']]),
               ci: {},
             };
           },
           publish: async (_, item) => {
-            if (kind === 'cutover') assert.notEqual(item.repo, 'a');
+            if (kind === 'unsupported') assert.notEqual(item.repo, 'a');
             return item;
           },
           merge: async (_, item) => {
@@ -100,8 +102,30 @@ for (const mode of ['auto', 'merge'])
       const result = log.mock.calls.at(-1).arguments[0];
       assert.equal(visited, kind === 'shared' ? 'ab' : 'abcd');
       assert.deepEqual(
-        [calls, result.merged, result.errors, result.blocked, result.waiting, process.exitCode],
-        [checked, merged, errors, blocked, waiting, Number(errors > 0)],
+        [
+          result.manual,
+          calls,
+          result.merged,
+          result.errors,
+          result.blocked,
+          result.waiting,
+          process.exitCode,
+        ],
+        [
+          kind === 'unsupported' ? 1 : 0,
+          checked,
+          merged,
+          errors,
+          blocked,
+          waiting,
+          Number(errors > 0),
+        ],
       );
     }
   });
+
+test('지원하지 않는 호출부는 조회 실패나 전파 완료로 표시하지 않는다', () => {
+  const summary = render([{ ...rollout(1), manual: true }]);
+  assert.match(summary, /대상 1 \| 호출부 수동 확인 필요/);
+  assert.doesNotMatch(summary, /반영 완료/);
+});

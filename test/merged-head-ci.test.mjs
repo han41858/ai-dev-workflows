@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { GitHub } from '../src/github/client.ts';
 import { run } from './v2-pipeline.ts';
-import { verifiedChild } from '../src/session.ts';
+import { verifiedChild } from './v2-session.ts';
 import { project, readConfig } from './fixtures.mjs';
 
 const config = JSON.parse(readConfig('automatic'));

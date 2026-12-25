@@ -1,8 +1,8 @@
 import { Blocked } from './diagnostics.ts';
-import { checkForUpdate } from '../installation.ts';
+import { check } from '../installation.ts';
 import { isSha } from '../../src/policy.ts';
 import { strict as assert } from 'node:assert';
-import { parseDocument } from 'yaml';
+
 import { format } from 'prettier';
 
 export type Files = Map<string, string>;
@@ -93,13 +93,11 @@ export async function plan(
   assert(isSha(engine.sha) && isSha(native.sha));
   const workflows = [...files].filter(([path]) => path.startsWith('.github/workflows/'));
   const usesEngine = workflows.some(([, body]) => body.includes('han41858/ai-dev-workflows@'));
-  const policy = usesEngine ? checkForUpdate(root) : undefined;
-  const cutover = policy?.migrations.has('.github/workflows/ai-development.yml') === true;
-  const upgrade =
-    policy && policy.pin !== engine.sha && ((await engine.changed(policy.pin)) || cutover);
+  const policy = usesEngine ? check(root) : undefined;
+  const upgrade = policy && policy.pin !== engine.sha && (await engine.changed(policy.pin));
   if (policy && upgrade) {
     for (const [path, body] of workflows) {
-      const next = (policy.migrations.get(path) ?? body).replace(caller, (_, prefix, ref) => {
+      const next = body.replace(caller, (_, prefix, ref) => {
         if (prefix.includes('ENGINE_SHA')) assert(body.includes('han41858/ai-dev-workflows'));
         assert.equal(ref, policy.pin);
         return prefix + engine.sha;
@@ -117,8 +115,6 @@ export async function plan(
       if (next !== body) changes.set(path, next);
     }
     assert(changes.size >= 3);
-  } else if (policy) {
-    for (const [path, text] of policy.migrations) changes.set(path, text);
   }
   const enginePin = upgrade ? policy?.pin : undefined;
   const doc = files.get('AGENTS.md') ?? '';
@@ -139,20 +135,14 @@ export async function plan(
       if (updated !== text) changes.set(path, updated);
     }
   }
-  // checkForUpdate accepted either the complete current caller or a known predecessor.
-  const reconcile = '.github/workflows/ai-reconcile.yml';
-  const schedule =
-    policy &&
-    parseDocument(files.get(reconcile) ?? '', { logLevel: 'silent' }).hasIn(['on', 'schedule']);
   return {
     rollout: policy && {
       pin: policy.pin,
       target: upgrade ? engine.sha : policy.pin,
-      schedule: Boolean(schedule),
-      events: !policy.migrations.has(reconcile),
+      schedule: false,
+      events: true,
     },
     changes,
-    cutover,
     guidanceOnly:
       !usesEngine &&
       !files.has('.github/ai-development.json') &&

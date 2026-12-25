@@ -23,7 +23,6 @@
     "jobs": ["테스트"]
   },
   "sequential": true,
-  "closeParent": true,
   "limits": {
     "turns": 12,
     "reviewTurns": 10,

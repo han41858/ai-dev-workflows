@@ -1,33 +1,8 @@
 import { existsSync, readFileSync, lstatSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { parse, parseDocument } from 'yaml';
-import { hash, isSha, parsePolicy, positive, publisherEvents, requireThat } from '../src/policy.ts';
+import { parse } from 'yaml';
+import { isSha, parsePolicy, positive, publisherEvents, requireThat } from '../src/policy.ts';
 
-// SHA-256 of each supported caller after normalizing the engine pin.
-const priorDevelopmentCallers = new Map([
-  // Last standard and mixed callers, including private GHCR variants.
-  ['b45f9d48825d933f8563800fae84de45b4ff3661cc1248f5f57538c666d88c3d', 'standard'],
-  ['67a0ecbe55974e402156bd3cc5485b1c928c65319844b48e3dd01478cc92a807', 'private-ghcr'],
-  ['cd71acd598fa6f1b99aa95bb0bceb6b15fc139004691c64d9cb9ede7af047e0f', 'standard'],
-  ['ff60fa48076cd36a1c5f15af779ebdb34643731ff3aa2481ed8f70c7388af554', 'private-ghcr'],
-  ['1b3e305aa5a68e253b94486ff5680814639bb75a22ab9427435033cf9c8ac82b', 'standard'],
-  ['846a46a51774b34c8bfcdcd61fcbe56e114266ea59ac21242c14c0e1eba8c078', 'private-ghcr'],
-
-  ['3e6e38995ac91f6174bb5445c7d2b56cebdbbc9dc97b9712007c75499791a929', 'standard'],
-  ['3eee6d165b7079e000b361a2f55eb6e59c22448aa2bcfff22829e3fc608439bf', 'private-ghcr'],
-  ['2c3159bee4c0de2bdb1123430a5d4975a031fb007477a3d01565cc00795af905', 'standard'],
-  ['814608f199a1e73de04f258f70da37b2c0192772ae189b712733c484518c38f9', 'private-ghcr'],
-  ['e7eb94cde5867d688b9267f56c43e3a0895f796258d2ca8baf25244169dec097', 'standard'],
-  ['15bc612e445033e0eed63da0650274fbbbf17144104d00bdc456aacf1fc8d284', 'private-ghcr'],
-  ['da623ee0cb6fee5d509c035ff6a5ef1ecfc3925ed3baef9cf92029efce893f72', 'standard'],
-  ['ab77908a8a27ed4982c7798f23dc100e317ba7a7651551c5e15b8603328cc3a2', 'private-ghcr'],
-]);
-// Published callers before CI and with the two historical schedules.
-const priorReconcileCallers = new Set([
-  'cb879d826df67f1444742595b34b1591cf9ba3e85191390ec1582c2eaec487da',
-  '61d09b04a541c0a6e554b330b0f9ab75e194f58bee5ff8065d42e7397be1ba37',
-  '95ebcce5dd09655c5ea0a8d1769852d8eb5aadb4c700adfddec2e11c51dc4037',
-]);
 const callers = ['ai-development.yml', 'ai-reconcile.yml', 'ai-compatibility.yml'];
 const engine = /han41858\/ai-dev-workflows@([0-9a-f]{40,64})\b/g;
 const template = (name: string) =>
@@ -134,55 +109,6 @@ function configuration(root: string) {
   );
   return { config: c, names };
 }
-// Only migrate known callers or published event blocks. The complete caller must still match a template.
-function migrateCaller(name: string, text: string, [standard, authenticated]: string[]) {
-  if (name === 'ai-development.yml') {
-    const previous = priorDevelopmentCallers.get(hash(text));
-    if (previous === 'standard') return standard;
-    if (previous === 'private-ghcr' && authenticated) return authenticated;
-  }
-  if (name === 'ai-reconcile.yml') {
-    // Accept the exact previous push caller, preserving the configured base and publishers.
-    if (text === standard.replace('stage: v3-reconcile', 'stage: mixed-reconcile')) return standard;
-    const priorPush = standard
-      .replace('stage: v3-reconcile', 'stage: reconcile')
-      .replace(
-        "          (github.event.workflow_run.conclusion == 'success' ||\n           github.event.workflow_run.conclusion == 'failure')))))",
-        "          github.event.workflow_run.conclusion == 'success'))))",
-      );
-    if (text === priorPush) return standard;
-    const beforeHandover = priorPush
-      .replace('closed, reopened, edited, unlabeled]', 'closed, reopened, edited]')
-      .replace(
-        "      (github.event_name != 'issues' || github.event.action != 'unlabeled' || github.event.label.name == 'ai:stop') &&\n",
-        '',
-      );
-    if (text === beforeHandover) return standard;
-    // Only migrate the published target caller with the configured CI/publisher list.
-    const workflows = standard.split('\n').find((line) => line.startsWith('    workflows: '))!;
-    if (
-      hash(text.replace(workflows, "    workflows: [CI_WORKFLOW_NAME, 'AI 자동 개발']")) ===
-        'd5c4c8818eb7eea76f7f9e6240bbc1f61c10df1d1953eca519dd96e1d34c86fb' &&
-      text.includes(workflows)
-    )
-      return standard;
-    const prior = text.replace(
-      /^ {4}workflows: \['(?:[^'\n]|'')*'\]$/m,
-      '    workflows: [CI_WORKFLOW_NAME]',
-    );
-    if (
-      priorReconcileCallers.has(hash(prior)) &&
-      (prior !== text || !text.includes('CI_WORKFLOW_NAME'))
-    )
-      return standard;
-  }
-  if (name === 'ai-compatibility.yml')
-    return text.replace(
-      "on:\n  pull_request:\n  schedule:\n    - cron: '23 3 * * 1'\n  workflow_dispatch:",
-      'on:\n  pull_request:\n  workflow_dispatch:',
-    );
-  return text;
-}
 // Pin only engine references. A CI name may itself contain the placeholder text.
 function withPin(source: string, pin: string) {
   return source.replaceAll(
@@ -191,22 +117,6 @@ function withPin(source: string, pin: string) {
   );
 }
 export function check(root: string) {
-  // Report the legacy trigger even if an earlier caller also needs migration.
-  const name = 'ai-reconcile.yml';
-  if (existsSync(pathFor(root, 'workflows', name))) {
-    const doc = parseDocument(readWorkflow(root, name), { logLevel: 'silent' });
-    if (doc.hasIn(['on', 'schedule']))
-      console.warn(
-        '::warning file=.github/workflows/ai-reconcile.yml::정기 대조 schedule이 남아 있습니다. 검토한 공통 엔진에서 node scripts/adopt.ts <제품 경로>로 갱신하고 사용자 변경은 수동 통합한 뒤 --check로 다시 확인하세요.',
-      );
-  }
-  return inspect(root);
-}
-export function checkForUpdate(root: string) {
-  const migrations = new Map<string, string>();
-  return { ...inspect(root, migrations), migrations };
-}
-function inspect(root: string, migrations?: Map<string, string>) {
   const { config: c, names } = configuration(root);
   const refs = new Set<string>();
   for (const name of callers) {
@@ -217,16 +127,13 @@ function inspect(root: string, migrations?: Map<string, string>) {
       refs.add(ref);
       return 'han41858/ai-dev-workflows@ENGINE_SHA';
     });
-    const target = migrations ? migrateCaller(name, normalized, templates) : normalized;
     requireThat(
-      templates.includes(target) &&
+      templates.includes(normalized) &&
         content !== normalized &&
         !content.includes('han41858/ai-dev-workflows@ENGINE_SHA'),
       'caller',
       name + '의 이벤트·입력·권한·실행 조건을 현재 templates와 대조하세요.',
     );
-    if (target !== normalized)
-      migrations?.set('.github/workflows/' + name, withPin(target, [...refs][0]));
   }
   requireThat(refs.size === 1, 'version', '모든 호출부를 같은 SHA로 갱신하세요.');
   return { mode: 'v3', config: c, pin: [...refs][0] };
@@ -240,8 +147,7 @@ export function install(root: string, pin: string, updates = false) {
     const path = name === 'dependabot.yml' ? pathFor(root, name) : pathFor(root, 'workflows', name);
     const original = existsSync(path) ? readFileSync(path, 'utf8') : undefined;
     const templates = callerTemplates(name, c.image, names, c.base);
-    const unpinned = original?.replace(engine, 'han41858/ai-dev-workflows@ENGINE_SHA');
-    const normalized = unpinned && migrateCaller(name, unpinned, templates);
+    const normalized = original?.replace(engine, 'han41858/ai-dev-workflows@ENGINE_SHA');
     const source = templates.find((text) => text === normalized) ?? templates[0];
     const next = withPin(source, pin);
     if (original === next) continue;

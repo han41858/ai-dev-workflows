@@ -21,7 +21,7 @@ const policy = hash('config'),
 function setup(t, f = handoverFixture()) {
   t.mock.timers.enable({ apis: ['Date'], now: now - 600000 });
   Object.assign(f.prev, { policy, parentOrder: order });
-  f.policy.closeParent = true;
+
   const { list } = f.api;
   let rows = [];
   f.api.list = async (path) =>
@@ -52,16 +52,17 @@ function setup(t, f = handoverFixture()) {
       completion(f.api, f.policy, key, policy, 17, use, expected),
   };
 }
-async function dependencyOnly(f, source) {
+async function completionOnly(f, source) {
   assert.deepEqual(await f.check(), { source, allowed: true });
-  for (const use of ['confirm_sequence', 'close_parent', 'resume', 'review', 'merge'])
+  assert.deepEqual(await f.check('close_parent'), { source, allowed: true });
+  for (const use of ['confirm_sequence', 'resume', 'review', 'merge'])
     assert.equal((await f.check(use)).allowed, false, use);
 }
 
-test('기존 PR 인계는 늦은 재개 후에도 원래 중단 시점·HEAD를 사용하며 선행 조건만 충족한다', async (t) => {
+test('기존 PR 인계는 늦은 재개 후에도 원래 중단 시점·HEAD를 사용하며 완료 근거로만 쓴다', async (t) => {
   const f = setup(t);
   await f.save();
-  await dependencyOnly(f, 'handover');
+  await completionOnly(f, 'handover');
   t.mock.timers.setTime(now + 1000);
   Object.assign(f.prev, {
     runId: 19,
@@ -70,7 +71,7 @@ test('기존 PR 인계는 늦은 재개 후에도 원래 중단 시점·HEAD를 
     head: f.engine.head.sha,
   });
   await f.save();
-  await dependencyOnly(f, 'handover');
+  await completionOnly(f, 'handover');
   f.jobs[0].conclusion = 'failure';
   assert.equal((await f.check()).allowed, false);
   f.jobs[0].conclusion = 'success';
@@ -87,28 +88,25 @@ test('새 작업 후 다시 중단하면 과거 인계를 재사용하지 않는
   await f.save();
   assert.equal((await f.check()).allowed, false);
 });
-test('기록 없는 GitHub 완료와 중단 후 별도 PR은 설정된 선행 확인에만 사용한다', async (t) => {
+test('기록 없는 GitHub 완료와 중단 후 별도 PR은 선행 확인과 상위 집계에 사용한다', async (t) => {
   const f = setup(t, directFixture());
-  await dependencyOnly(f, 'github');
+  await completionOnly(f, 'github');
   f.prev.pullNumber = 18;
   await f.save();
   assert.equal((await f.check()).allowed, false);
   f.engine.state = 'closed';
-  await dependencyOnly(f, 'direct');
+  await completionOnly(f, 'direct');
   t.mock.timers.setTime(now + 1000);
   f.prev.runId++;
   await f.save();
-  await dependencyOnly(f, 'direct');
+  await completionOnly(f, 'direct');
   f.policy.dependencies.githubCompletion = false;
   assert.equal((await f.check()).allowed, false);
 });
-test('v2 서명 인계는 마지막 저장 이후의 사실만 인정하고 손상된 서명은 우회하지 않는다', async (t) => {
+test('이전 서명 기록은 선행 근거로 변환하거나 GitHub 증빙으로 우회하지 않는다', async (t) => {
   const f = setup(t);
   f.legacy();
-  await dependencyOnly(f, 'handover');
-  f.prev.updatedAt = new Date(now + 1000).toISOString();
-  f.legacy();
-  assert.equal((await f.check()).allowed, false);
+  assert.equal((await f.check()).reason, 'checkpoint_legacy');
   f.legacy('y'.repeat(32));
   await assert.rejects(f.check(), { code: 'state_incompatible' });
 });
@@ -125,38 +123,33 @@ function automatic(t) {
   f.api.ci = async () => 'pass';
   return f;
 }
-test('서명된 자동 완료에만 순서 재확정과 상위 종료용 하위 증빙을 허용한다', async (t) => {
+test('서명된 자동 완료의 상위 종료 증빙은 순서를 확인한다', async (t) => {
   const f = automatic(t);
   await f.save();
-  for (const use of ['dependency', 'confirm_sequence', 'close_parent'])
+  for (const use of ['dependency', 'close_parent'])
     assert.deepEqual(await f.check(use), { source: 'engine', allowed: true });
   assert.equal((await f.check('close_parent', hash('changed'))).allowed, false);
-  f.policy.closeParent = false;
-  assert.equal((await f.check('close_parent')).allowed, false);
+  assert.equal((await completion(f.api, f.policy, key, policy, 17, 'close_parent')).allowed, false);
+
   for (const use of ['resume', 'review', 'merge'])
     assert.equal((await f.check(use)).allowed, false);
 });
-for (const legacy of [true, false])
-  test(
-    (legacy ? 'v2' : 'v3') + ' 자동 완료의 검증 실패는 유효한 별도 PR로 대체하지 않는다',
-    async (t) => {
-      const f = automatic(t);
-      if (legacy) f.legacy();
-      else await f.save();
-      assert.equal((await f.check()).allowed, true);
-      f.api.closingPulls = async () => assert.fail('fallback');
-      f.api.head = async () => head;
-      const call = f.api.call;
-      f.api.call = async (p) => (p.startsWith('/compare/') ? { status: 'diverged' } : call(p));
-      assert.equal((await f.check()).allowed, false);
-      f.api.head = async () => merged;
-      f.api.ci = async () => 'unknown';
-      assert.equal((await f.check()).allowed, false);
-      f.api.ci = async () => 'pass';
-      f.engine.merge_commit_sha = head;
-      assert.equal((await f.check()).allowed, false);
-    },
-  );
+test('자동 완료의 검증 실패는 유효한 별도 PR로 대체하지 않는다', async (t) => {
+  const f = automatic(t);
+  await f.save();
+  assert.equal((await f.check()).allowed, true);
+  f.api.closingPulls = async () => assert.fail('fallback');
+  f.api.head = async () => head;
+  const call = f.api.call;
+  f.api.call = async (p) => (p.startsWith('/compare/') ? { status: 'diverged' } : call(p));
+  assert.equal((await f.check()).allowed, false);
+  f.api.head = async () => merged;
+  f.api.ci = async () => 'unknown';
+  assert.equal((await f.check()).allowed, false);
+  f.api.ci = async () => 'pass';
+  f.engine.merge_commit_sha = head;
+  assert.equal((await f.check()).allowed, false);
+});
 for (const [name, change] of Object.entries({
   pending: (f) => (f.prev.pending = { kind: 'merge', sha: head }),
   stopped: (f) => (f.prev.status = 'stopped'),

@@ -186,18 +186,6 @@ test('모델 요청이 모자라면 보완 요청을 보내지 않고 누적값�
   assert.equal(local.prCount, 0);
 });
 
-test('리뷰 단계에서 모델 요청을 소진하면 게시된 후보와 함께 요청 한도를 알린다', async (t) => {
-  const { local, rt, hooks } = project(t, 'automatic');
-  rt.config.limits.requests = 1;
-  const s = await run(rt, 'develop', hooks);
-  assert.equal(s.reasonCode, 'budget_exhausted');
-  assert.equal(s.phase, 'review');
-  assert.match(s.reason, /^모델 요청 1\/1회를 모두 사용했습니다\(잔여 0회\) · 단계 review\./);
-  assert.equal(local.modelCalls, 1);
-  assert.equal(local.prCount, 1);
-  assert.match(local.comment.body, /요청 1\/1회/);
-});
-
 test('CI 보완은 보완 요청과 이후 리뷰에 쓸 요청이 남아 있을 때만 안내하고 시작한다', async (t) => {
   const { local, rt, hooks } = project(t, 'automatic');
   rt.config.limits.requests = 3;

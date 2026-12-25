@@ -1,13 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { run } from './v2-pipeline.ts';
-import { decode } from '../src/github/journal.ts';
+import { decode } from './v2-journal.ts';
 import { project } from './fixtures.mjs';
 
 function fixture(t, requests, name = 'automatic') {
   const { local, rt, hooks } = project(t, name);
   rt.config.limits.requests = requests;
-  hooks.requestBudget = 'v3';
   hooks.runner = () => ({ ok: true });
   const start = (extra = {}) => run({ ...rt, ...extra }, 'develop', hooks);
   const saved = () => decode(local.comment.body, rt.config.repository, rt.issue, rt.key);
