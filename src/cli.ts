@@ -1,3 +1,4 @@
+import { HttpCounts } from './github/http-counts.ts';
 import { handoff, observeOutcomes } from './outcome.ts';
 import { setTimeout as pause } from 'node:timers/promises';
 import { GithubUnavailable } from './diagnostic.ts';
@@ -17,9 +18,11 @@ const req = (name: string) => {
 const summary = (body: string) => {
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, body + '\n');
 };
+const counts = new HttpCounts();
 async function main() {
   let stage = req('AI_STAGE');
-  const repo = new GitHub(req('GITHUB_REPOSITORY'), req('GH_TOKEN'));
+  counts.stage = stage;
+  const repo = new GitHub(req('GITHUB_REPOSITORY'), req('GH_TOKEN'), fetch, counts);
   const key = req('AI_STATE_KEY');
   const event = JSON.parse(readFileSync(req('GITHUB_EVENT_PATH'), 'utf8'));
   const source = event.repository?.default_branch;
@@ -103,6 +106,7 @@ async function main() {
     }
     if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, 'engine=' + engine + '\n');
     stage = engine === 'v3' ? 'v3-issue' : 'develop';
+    counts.stage = stage;
   } else
     requireThat(
       ['develop', 'complete', 'v3-merge', 'v3-followup'].includes(stage),
@@ -146,7 +150,7 @@ async function main() {
     'manual_input',
     '수동 재개와 하나의 승인 대상을 선택하세요.',
   );
-  const pub = new GitHub(repo.repo, req('AI_GITHUB_TOKEN'));
+  const pub = new GitHub(repo.repo, req('AI_GITHUB_TOKEN'), fetch, counts);
   const rt = {
     config,
     repo,
@@ -220,10 +224,12 @@ async function main() {
   if (s?.status === 'ci_failed' || s?.status === 'failed') process.exitCode = 1;
 }
 
-main().catch((error) => {
-  const code =
-    error instanceof Halt || error instanceof GithubUnavailable ? error.code : 'execution_error';
-  console.error('자동화 실행 중단 · ' + code);
-  summary('실행 중단 · ' + code + ' · 설정, 권한과 마지막 상태 기록을 확인하세요.');
-  process.exitCode = 1;
-});
+main()
+  .catch((error) => {
+    const code =
+      error instanceof Halt || error instanceof GithubUnavailable ? error.code : 'execution_error';
+    console.error('자동화 실행 중단 · ' + code);
+    summary('실행 중단 · ' + code + ' · 설정, 권한과 마지막 상태 기록을 확인하세요.');
+    process.exitCode = 1;
+  })
+  .finally(() => console.log(JSON.stringify(counts.summary())));

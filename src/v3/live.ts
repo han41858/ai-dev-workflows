@@ -11,8 +11,8 @@ import type { Checkpoint } from '../github/checkpoint.ts';
 
 export type Execution = Runtime & { actor?: string; abandon?: string };
 
-// Scoped strictly to a single current() observation; never shared across runs or writes.
-function observationReader(api: GitHub): GitHub {
+// Scoped strictly to a single guard or current() observation; never shared across runs or writes.
+export function observationReader(api: GitHub): GitHub {
   const reads = new Map<string, Promise<Json | null>>();
   const lists = new Map<string, Promise<Json[]>>();
   const writers = new Map<string, Promise<boolean>>();
@@ -57,15 +57,27 @@ export async function current(
   rt: Omit<Execution, 'pub' | 'runId'>,
   record: Checkpoint | null,
   turn: boolean,
-  options?: { relationsOnly?: boolean },
+  options?: { relationsOnly?: boolean; reader?: GitHub },
 ) {
   const { config: c, issue: n } = rt;
-  const repo = observationReader(rt.repo);
+  if (options?.reader)
+    requireThat(
+      Object.getPrototypeOf(options.reader) === rt.repo,
+      'api_contract',
+      '검증의 GitHub 클라이언트가 다릅니다.',
+    );
+  const repo = options?.reader ?? observationReader(rt.repo);
   const relationsOnly =
     options?.relationsOnly === true &&
     !record?.evidence.mergedSha &&
     record?.execution.status !== 'merged';
-  const o = await observe(repo, c, n, relationsOnly ? undefined : record?.evidence.pullNumber);
+  const o = await observe(
+    repo,
+    c,
+    n,
+    relationsOnly ? undefined : record?.evidence.pullNumber,
+    !!record?.evidence.preview,
+  );
   requireThat(o.kind === 'observed', 'observation', 'GitHub 관측을 다시 확인하세요.');
   const data = await repo.call(
     '/contents/.github/ai-development.json?ref=' + encodeURIComponent(c.base),
@@ -190,15 +202,7 @@ export async function current(
           : { kind: 'resume', actor };
   }
   let item;
-  if (
-    !relationsOnly &&
-    pr &&
-    !pr.merged &&
-    c.preview &&
-    (has(issue, 'preview') ||
-      record?.evidence.preview ||
-      events.some((e) => e.label?.name === 'preview'))
-  ) {
+  if (!relationsOnly && pr && !pr.merged && c.preview && o.previewRequested) {
     const s = { issue: n, repo: repo.repo, head: pr.head.sha, pullNumber: pr.number } as State;
     item = await preview({ repo, config: c, s });
     if (item)

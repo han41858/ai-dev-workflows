@@ -242,8 +242,12 @@ export class Session {
     const path = process.env.GITHUB_STEP_SUMMARY;
     if (path) appendFileSync(path, display(this.s, this.config.limits) + '\n\n');
   }
+  protected guardReader() {
+    return this.repo;
+  }
   async guard(verifyHead = true) {
-    const { s, repo } = this;
+    const { s } = this;
+    const repo = this.guardReader();
     requireThat(
       Date.now() - this.started < this.config.limits.minutes * 60000,
       'time_limit',
@@ -303,7 +307,7 @@ export class Session {
       );
     if (s.plan)
       requireThat(
-        (await this.plan(issue)).ready,
+        (await this.plan(issue, repo)).ready,
         'dependency_changed',
         '선행 작업의 완료 근거가 변경됐습니다.',
       );
@@ -321,8 +325,8 @@ export class Session {
     );
     return pr;
   }
-  async plan(issue: Json) {
-    return planFor(this.repo, this.config, this.rt.key, this.s, issue);
+  async plan(issue: Json, repo = this.repo) {
+    return planFor(repo, this.config, this.rt.key, this.s, issue);
   }
   async failedCI() {
     const { s, config, repo } = this;

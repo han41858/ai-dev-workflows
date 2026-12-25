@@ -240,7 +240,7 @@ async function preview(r: Reader, c: Policy, sha: string, run?: Json) {
   complete(statuses.every((s) => positive(s.id) && s.state));
   return { deployment, status: statuses[0] ?? null };
 }
-async function candidate(r: Reader, c: Policy, n: number) {
+async function candidate(r: Reader, c: Policy, n: number, requested: boolean) {
   const pr = await pull(r, n);
   const sha = pr.head.sha;
   // Includes the strict merged-HEAD fallback. Never select a job from an older attempt.
@@ -254,12 +254,18 @@ async function candidate(r: Reader, c: Policy, n: number) {
       (j) => j.head_sha === sha && j.run_attempt === run?.run_attempt && j.name && j.conclusion,
     ),
   );
-  return { pr, run: run ?? null, jobs, preview: await preview(r, c, sha, run) };
+  return { pr, run: run ?? null, jobs, preview: requested ? await preview(r, c, sha, run) : null };
 }
 
 // Internal facts only. A caller must observe again before acting and verify
 // approval, signatures, checks and preview provenance separately.
-export async function observe(api: Source, c: Policy, n: number, pr?: number) {
+export async function observe(
+  api: Source,
+  c: Policy,
+  n: number,
+  pr?: number,
+  savedPreview = false,
+) {
   try {
     requireThat(
       api.repo === c.repository && positive(n) && (pr === undefined || positive(pr)),
@@ -275,13 +281,17 @@ export async function observe(api: Source, c: Policy, n: number, pr?: number) {
         isSha(base.commit?.sha) &&
         typeof base.protected === 'boolean',
     );
+    const history = await events(r, n);
+    const previewRequested =
+      savedPreview || has(root, 'preview') || history.some((e) => e.label?.name === 'preview');
     return {
+      previewRequested,
       kind: 'observed' as const,
       issue: root,
       base,
-      events: await events(r, n),
+      events: history,
       ...(await graph(r, root, c.dependencies?.body === true)),
-      candidate: pr === undefined ? null : await candidate(r, c, pr),
+      candidate: pr === undefined ? null : await candidate(r, c, pr, previewRequested),
     };
   } catch (error) {
     if (

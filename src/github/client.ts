@@ -1,3 +1,4 @@
+import type { HttpCounts } from './http-counts.ts';
 import https from 'node:https';
 import { Readable } from 'node:stream';
 import { GithubUnavailable, errorCode, isNetworkCode } from '../diagnostic.ts';
@@ -50,7 +51,9 @@ export class GitHub {
   repo: string;
   token: string;
   fetcher: typeof fetch;
-  constructor(repo: string, token: string, fetcher: typeof fetch = fetch) {
+  counts?: HttpCounts;
+  constructor(repo: string, token: string, fetcher: typeof fetch = fetch, counts?: HttpCounts) {
+    this.counts = counts;
     requireThat(!!token && /^[\w.-]+\/[\w.-]+$/.test(repo), 'auth', '저장소와 토큰을 확인하세요.');
     this.repo = repo;
     this.token = token;
@@ -75,6 +78,7 @@ export class GitHub {
     };
     let response: Response;
     try {
+      this.counts?.record(path, method);
       response = await this.fetcher(endpoint, options);
     } catch (error) {
       const code = connectionCode(error);
@@ -108,6 +112,7 @@ export class GitHub {
       }
       log('retry', 1, code);
       try {
+        this.counts?.record(path, method, true);
         response =
           this.fetcher === fetch
             ? await freshGet(endpoint, options)
@@ -253,6 +258,7 @@ export class GitHub {
     const numbers = new Set<number>();
     let cursor: string | null = null;
     do {
+      this.counts?.record('/graphql', 'POST');
       const response = await this.fetcher('https://api.github.com/graphql', {
         method: 'POST',
         redirect: 'error',
@@ -297,6 +303,7 @@ export class GitHub {
     return numbers;
   }
   async lastEdit(node: string): Promise<string | null> {
+    this.counts?.record('/graphql', 'POST');
     const response = await this.fetcher('https://api.github.com/graphql', {
       method: 'POST',
       redirect: 'error',
@@ -317,6 +324,7 @@ export class GitHub {
     return edit;
   }
   async ready(node: string) {
+    this.counts?.record('/graphql', 'POST');
     const response = await this.fetcher('https://api.github.com/graphql', {
       method: 'POST',
       redirect: 'error',
