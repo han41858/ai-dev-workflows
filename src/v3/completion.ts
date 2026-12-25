@@ -32,7 +32,12 @@ export async function completion(
   try {
     snapshot = await new CheckpointJournal(repo, issue, key).load();
   } catch (error) {
-    if (error instanceof Halt && error.code === 'checkpoint_legacy') return wait(error.code);
+    if (
+      error instanceof Halt &&
+      (error.code === 'checkpoint_legacy' ||
+        (use === 'close_parent' && error.code === 'state_incompatible'))
+    )
+      return wait(error.code);
     throw error;
   }
   if (!snapshot && use === 'close_parent') {

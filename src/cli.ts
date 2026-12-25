@@ -50,6 +50,10 @@ async function main() {
   if (stage === 'v3-reconcile') {
     if (!reconcileSignal(req('GITHUB_EVENT_NAME'), event, config)) return;
     const ids = await reconcileV3(repo, config, key, hash(raw), summary, Date.now(), {
+      stopRemoved:
+        env.GITHUB_EVENT_NAME === 'issues' &&
+        event.action === 'unlabeled' &&
+        event.label?.name === 'ai:stop',
       child: parentSignalChild(req('GITHUB_EVENT_NAME'), event),
       rerun,
       automatic: env.GITHUB_EVENT_NAME !== 'workflow_dispatch',

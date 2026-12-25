@@ -136,6 +136,10 @@ export async function summarize(
       rows.unshift('- #' + child.number + ' · 이전 기록 수동 확인 필요');
       continue;
     }
+    if (!result.source && result.reason === 'state_incompatible') {
+      rows.unshift('- #' + child.number + ' · 기록 확인 필요');
+      continue;
+    }
     source = result.source;
     if (result.allowed) eligible++;
     if (!source) record = (await new CheckpointJournal(repo, child.number, key).load())?.execution;
@@ -227,7 +231,7 @@ export async function reconcileV3(
   policy: string,
   summary: (line: string) => void,
   now = Date.now(),
-  options?: { child?: number; automatic: boolean; rerun?: boolean },
+  options?: { child?: number; stopRemoved?: boolean; automatic: boolean; rerun?: boolean },
 ) {
   const workflow = '/actions/workflows/ai-development.yml';
   const since = encodeURIComponent(new Date(now - 86400000).toISOString());
@@ -349,6 +353,7 @@ export async function reconcileV3(
   if (options?.child) {
     const parent = await repo.call('/issues/' + options.child + '/parent', 'GET', undefined, true);
     if (parent?.repository_url === 'https://api.github.com/repos/' + repo.repo) parents = [parent];
+    if (options.stopRemoved) parents.push({ number: options.child });
   } else if (options?.automatic === false) {
     parents = (await repo.list('/issues?state=open')).filter(
       (x) => x.sub_issues_summary?.total > 0,
@@ -357,7 +362,14 @@ export async function reconcileV3(
   for (const parent of parents) {
     if (!positive(parent.number) || parent.pull_request) continue;
     try {
-      await summarize(repo, c, key, policy, parent.number, options?.child);
+      await summarize(
+        repo,
+        c,
+        key,
+        policy,
+        parent.number,
+        parent.number === options?.child ? undefined : options?.child,
+      );
     } catch (error) {
       errors++;
       summary('- 상위 #' + parent.number + ' · ' + failureCode(error));

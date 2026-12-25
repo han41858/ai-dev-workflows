@@ -541,13 +541,18 @@ function parentGraph(t) {
       if (m === 'PATCH') Object.assign(parent, b);
       return;
     }
+    if (p === '/issues/33/parent') return null;
     if (p === '/issues/7/parent' || p === '/issues/33') return structuredClone(parent);
     if (p === '/issues/1' || p === '/issues/7')
       return children.find((i) => p.endsWith('/' + i.number));
     return call(p, m, b, ...a);
   };
-  const scan = () =>
-    reconcileV3(repo, config, key, policySHA, () => {}, Date.now(), { automatic: true, child: 7 });
+  const scan = (child = 7, stopRemoved = false) =>
+    reconcileV3(repo, config, key, policySHA, () => {}, Date.now(), {
+      automatic: true,
+      child,
+      stopRemoved,
+    });
   return { parent, children, records, writes, scan, repo, key, config };
 }
 test('직속 하위가 모두 완료되면 순차 설정 없이 상위를 한 번만 닫는다', async (t) => {
@@ -606,4 +611,25 @@ test('종료 직전에 하위가 다시 열리면 상위를 닫지 않는다', a
   };
   await f.scan();
   assert.equal(f.parent.state, 'open');
+});
+
+test('병렬 상위의 중단을 마지막에 해제하면 해당 상위를 다시 확인한다', async (t) => {
+  const f = parentGraph(t);
+  f.parent.labels = [{ name: 'ai:stop' }];
+  await f.scan();
+  assert.equal(f.parent.state, 'open');
+  f.parent.labels = [];
+  await f.scan(33, true);
+  await f.scan(33, true);
+  assert.equal(f.parent.state, 'closed');
+  assert.equal(f.writes.filter((x) => x.m === 'PATCH').length, 1);
+});
+test('서명이 맞지 않는 하위는 상위 진행표에서만 격리하고 종료를 막는다', async (t) => {
+  const f = parentGraph(t);
+  f.records.set('/issues/1/comments', [
+    comment({ ...state, repo: f.repo.repo, issue: 1 }, 'z'.repeat(32)),
+  ]);
+  await f.scan();
+  assert.equal(f.parent.state, 'open');
+  assert.match(f.writes[0].b.body, /1\/2.*\n- #1 · 기록 확인 필요\n- #7 · 완료/);
 });
