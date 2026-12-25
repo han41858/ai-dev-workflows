@@ -1,3 +1,4 @@
+import type { Detail } from './check-detail.ts';
 import { record } from './summary.ts';
 import { credentials } from './auth.ts';
 import { Blocked, diagnostic, failure } from './diagnostics.ts';
@@ -50,14 +51,14 @@ async function run() {
     errors = 0;
   const holds: Record<string, number> = {};
   function hold(index: number, code: string) {
-    record(stage, index, { code }, true);
+    record(stage, index, { code }, true, { label: rows.get(index)?.label });
     blocked++;
     holds[code] = (holds[code] ?? 0) + 1;
     console.log({ index, stage, code });
   }
-  function report(index: number, error: unknown) {
+  function report(index: number, error: unknown, d: Detail = {}) {
     if (error instanceof Blocked) return hold(index, diagnostic(error));
-    record(stage, index, failure(error));
+    record(stage, index, failure(error), false, d);
     errors++;
     console.error({ index, stage, ...failure(error) });
   }
@@ -126,25 +127,38 @@ async function run() {
       hold(index, 'stopped');
       continue;
     }
+    const row = rows.get(index)!;
+    row.runs = [];
+    const d: Detail = { label: row.label, runs: row.runs };
     try {
       if (
-        await merge(get, item, src, (step) => {
-          stage = step;
-        })
+        await merge(
+          get,
+          item,
+          src,
+          (step) => {
+            stage = step;
+            if (step === 'merge') {
+              delete d.check;
+              delete d.id;
+            }
+          },
+          d,
+        )
       ) {
         merged++;
         applied(rows.get(index)!);
       } else {
         waiting++;
-        record(stage, index, { code: 'waiting' });
+        record(stage, index, { code: 'waiting' }, false, d);
         console.log({ index, stage, code: 'waiting' });
       }
     } catch (error) {
-      report(index, error);
+      report(index, error, d);
       if (!(error instanceof Blocked)) failures++;
     }
   }
-  writeRollout([...rows.values()]);
+  writeRollout([...rows.values()], mode);
   console.log({ current, changed, merged, waiting, absent, blocked, errors, holds });
   if (errors || blocked) process.exitCode = 1;
 }
