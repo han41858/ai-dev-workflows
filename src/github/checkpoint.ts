@@ -18,6 +18,7 @@ import {
   positive,
   proof,
   requireThat,
+  stageNamePattern,
   summaryStatus,
   type Intent,
   type Policy,
@@ -41,6 +42,8 @@ type Snapshot = {
     | 'phase'
     | 'reasonCode'
     | 'reasonDetailCode'
+    | 'failureKind'
+    | 'lastRepair'
     | 'runId'
     | 'attempt'
     | 'updatedAt'
@@ -66,6 +69,37 @@ export type Checkpoint = Snapshot & { version: 3 };
 type Legacy = Snapshot & { version: 1 };
 const interrupted = (status: State['status']) =>
   ['failed', 'ci_failed', 'stopped', 'needs_human'].includes(status);
+const failureKinds = new Set(['environment', 'timeout', 'validation', 'model_step', 'unknown']);
+const repairPhases = new Set(['ci_repair', 'validation', 'review']);
+const repairResults = new Set(['pending', 'passed', 'failed', 'repeated', 'interrupted']);
+// Static engine-owned reason text only. Free-form caller reasons never enter signed checkpoints.
+const fixedReasons: Record<string, string> = {
+  protected_path: '보호된 경로 또는 허용 범위 밖의 편집을 차단했습니다.',
+  existing_only: '기준 커밋의 일반 파일만 수정할 수 있습니다.',
+  baseline_failed: '기준 브랜치에서 검증 명령이 이미 실패했습니다.',
+  validation_timeout: '격리 검증 제한 시간을 초과했습니다.',
+  validation_unavailable: '격리 검증 환경을 실행할 수 없습니다.',
+  format_scope: '포매터가 변경 대상 외 파일을 수정했습니다.',
+  repeated_validation: '같은 검증 실패가 반복되어 자동 보완을 중단했습니다.',
+  repeated_review: '같은 리뷰 지적이 반복되어 자동 보완을 중단했습니다.',
+  invalid_result: '모델 응답 형식이 스키마 또는 상태 보존 규칙과 일치하지 않습니다.',
+  provider_quota: '모델 공급자 할당량 또는 한도를 초과했습니다.',
+  provider_timeout: '모델 공급자 응답 제한 시간을 초과했습니다.',
+  provider_transport: '모델 공급자 통신 오류가 발생했습니다.',
+  base_conflict: '최신 기준 브랜치와 충돌하여 자동 갱신을 중단했습니다.',
+  strict_checks: '기준 브랜치의 최신 반영 필수 검사 보호 규칙을 확인하세요.',
+  required_ci_failed: '필수 CI가 실패했습니다. 실패한 작업을 확인한 뒤 재개하세요.',
+  github_unavailable: 'GitHub API 연결에 실패했습니다.',
+  github_rate_limit: 'GitHub API 호출 한도에 도달했습니다.',
+  execution_error: '실행 중 예기치 않은 오류가 발생했습니다.',
+  scope_changed: '승인 후 이슈 제목·본문 또는 승인 범위가 변경됐습니다.',
+  policy_changed: '실행 중 저장소 자동 개발 설정이 변경됐습니다.',
+  sequence_changed: '순차 또는 선행 작업 구성이 변경됐습니다.',
+  dependency_changed: '선행 작업의 완료 근거가 변경됐습니다.',
+  pr_changed: '연결된 PR의 상태·대상 브랜치 또는 HEAD가 변경됐습니다.',
+  head_changed: '작업 브랜치가 외부에서 변경됐습니다.',
+  time_limit: '전체 실행 제한 시간을 초과했습니다.',
+};
 function valid(ok: unknown): asserts ok {
   requireThat(ok, 'checkpoint_invalid', '기록할 실행 상태와 증빙을 확인하세요.');
 }
@@ -74,6 +108,28 @@ function compatible(ok: unknown): asserts ok {
 }
 function code(value: string, pattern: RegExp) {
   valid(typeof value === 'string' && pattern.test(value) && publicModelText(value) === value);
+}
+function validRepair(value: State['lastRepair']) {
+  if (value === undefined) return undefined;
+  valid(
+    value &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      Object.keys(value).every((k) => ['phase', 'reason', 'result'].includes(k)) &&
+      repairPhases.has(value.phase) &&
+      repairResults.has(value.result),
+  );
+  if (value.phase === 'ci_repair') valid(value.reason === 'required_ci_failed');
+  else if (value.phase === 'review') valid(value.reason === 'changes_requested');
+  else if (value.reason !== 'anchor') {
+    valid(
+      typeof value.reason === 'string' &&
+        value.reason.startsWith('check_') &&
+        stageNamePattern.test(value.reason.slice('check_'.length)),
+    );
+    code(value.reason, stageNamePattern);
+  }
+  return { phase: value.phase, reason: value.reason, result: value.result };
 }
 function timestamp(value: string) {
   valid(typeof value === 'string' && Number.isFinite(Date.parse(value)) && value.endsWith('Z'));
@@ -152,6 +208,8 @@ function project(s: State): Snapshot {
     reasonCode === 'developer_blocked' || reasonCode === 'review_blocked'
       ? reasonDetail(s.reasonDetailCode)
       : undefined;
+  if (s.failureKind !== undefined) valid(failureKinds.has(s.failureKind));
+  const lastRepair = validRepair(s.lastRepair);
   if (s.model !== undefined) code(s.model, /^[\w.:-]{1,128}$/);
   return {
     request: { repo, issue, scope, plan, parentOrder },
@@ -164,6 +222,8 @@ function project(s: State): Snapshot {
       phase,
       reasonCode,
       reasonDetailCode,
+      failureKind: interrupted(status) ? s.failureKind : undefined,
+      lastRepair,
       model: s.model,
       queueAt: s.queueAt === undefined ? undefined : timestamp(s.queueAt),
       manualDevelopment: manualDevelopment && {
@@ -254,7 +314,8 @@ function displayState(c: Checkpoint): State {
         ? '담당자가 예약을 포기했습니다. 새 시도 전 권한과 사용량을 확인하세요.'
         : reasonCode === 'developer_blocked' || reasonCode === 'review_blocked'
           ? holdMessage(reasonCode, reasonDetailCode)
-          : limitMessage(reasonCode, execution.phase, c.limit);
+          : (limitMessage(reasonCode, execution.phase, c.limit) ??
+            (reasonCode ? fixedReasons[reasonCode] : undefined));
   const { preview, ...candidate } = evidence;
   return {
     version: 1,

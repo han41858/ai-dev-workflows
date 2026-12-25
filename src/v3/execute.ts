@@ -6,6 +6,8 @@ import { charge, Halt, proof, requireThat, positive, type State, type Intent } f
 import { current, dispatchKey, type Execution } from './live.ts';
 import { publishReview } from '../review-report.ts';
 import { ModelHold } from '../model/hold.ts';
+import { failureKind, GithubUnavailable, reportError, reportHalt } from '../diagnostic.ts';
+import type { Json } from '../github/client.ts';
 
 type Stage = 'issue' | 'merge' | 'followup';
 type Live = Awaited<ReturnType<typeof current>>;
@@ -65,13 +67,16 @@ class IssueSession extends Session {
     requireThat(c, 'checkpoint_conflict', '승인 기록을 확인하세요.');
     // Check the live consumer’s dependencies without clearing its durable reservation.
     if (this.book.received(c)) delete c.execution.reservation;
-    const { decision } = await current({ ...this.rt, resume: false }, c, false);
+    const { decision } = await current({ ...this.rt, resume: false }, c, false, {
+      relationsOnly: !c.evidence.mergedSha && c.execution.status !== 'merged',
+    });
     return {
       plan: this.s.plan!,
       ready:
         decision.target.plan === this.s.plan &&
         decision.reason !== 'waiting_dependency' &&
-        decision.reason !== 'sequence_changed',
+        decision.reason !== 'sequence_changed' &&
+        decision.reason !== 'state_conflict',
     };
   }
   override async write(intent: Intent, send: () => Promise<void>, before?: () => Promise<unknown>) {
@@ -93,10 +98,40 @@ class IssueSession extends Session {
   }
 }
 
+async function failedCiDetails(ctx: IssueSession) {
+  const failed = await ctx.failedCI();
+  const jobs = await ctx.repo.list(
+    '/actions/runs/' + failed.runId + '/attempts/' + failed.attempt + '/jobs',
+    'jobs',
+  );
+  const failedJobs = jobs
+    .filter(
+      (job) =>
+        job.head_sha === failed.head &&
+        job.run_attempt === failed.attempt &&
+        job.conclusion === 'failure' &&
+        typeof job.name === 'string',
+    )
+    .slice(0, 8)
+    .map((job) => ({
+      name: job.name.slice(0, 120),
+      steps: (Array.isArray(job.steps) ? job.steps : [])
+        .filter((step: Json) => step.conclusion === 'failure' && typeof step.name === 'string')
+        .slice(0, 8)
+        .map((step: Json) => step.name.slice(0, 120)),
+    }));
+  requireThat(
+    failedJobs.length || ctx.rt.note,
+    'ci_candidate',
+    '실패한 작업을 확인할 수 없으면 개발 메모에 실패 요약을 입력하세요.',
+  );
+  return { ...failed, failedJobs };
+}
+
 async function work(ctx: IssueSession, live: Live, hooks: Hooks) {
   const { action, target } = live.decision;
   const { s, config: c, rt } = ctx;
-  const failure = action === 'repair' ? await ctx.failedCI() : undefined;
+  const failure = action === 'repair' ? await failedCiDetails(ctx) : undefined;
   if (action === 'develop' && rt.developmentAttempt) {
     charge(s, 'manual_development', 1);
     s.manualDevelopment = { source: rt.developmentAttempt, runId: rt.runId };
@@ -117,8 +152,10 @@ async function work(ctx: IssueSession, live: Live, hooks: Hooks) {
     if (action === 'refresh') return await dev.refresh(target.base!);
     requireThat(s.base === target.base, 'base_moved', '기준이 변경됐습니다.');
     if (action === 'validate') await dev.revalidate();
-    if (failure) await dev.develop('ci_repair', { failedCI: failure });
-    else if (action === 'develop') await dev.develop('development');
+    if (failure) {
+      s.lastRepair = { phase: 'ci_repair', reason: 'required_ci_failed', result: 'pending' };
+      await dev.develop('ci_repair', { failedCI: failure });
+    } else if (action === 'develop') await dev.develop('development');
     await dev.draft();
     await dev.review();
   } finally {
@@ -332,13 +369,29 @@ export async function execute(rt: Execution, stage: Stage, hooks: Hooks = {}) {
       if (latest?.execution.reservation && !book.received(latest))
         return (await current(task, latest, false)).decision;
       if (!latest || latest.execution.status === 'completed') throw error;
+      const halt = error instanceof Halt;
+      const code = halt || error instanceof GithubUnavailable ? error.code : 'execution_error';
       s.reasonDetailCode = error instanceof ModelHold ? error.reasonDetailCode : undefined;
-      s.status = error instanceof Halt && error.code === 'stopped' ? 'stopped' : 'needs_human';
-      s.reasonCode = error instanceof Halt ? error.code : 'execution_error';
+      s.status = halt && code === 'stopped' ? 'stopped' : halt ? 'needs_human' : 'failed';
+      s.reasonCode = code;
+      s.failureKind = failureKind(error, code, s.phase);
+      if (s.lastRepair?.result === 'pending') s.lastRepair.result = 'interrupted';
+      if (halt)
+        reportHalt({
+          stage: 'v3-' + stage,
+          phase: s.phase,
+          issue: s.issue,
+          status: s.status,
+          code,
+          budget: error.budget,
+          limit: error.limit,
+          size: error.size,
+        });
+      else reportError(error, 'v3-' + stage, s.phase);
       await book.save(
         s,
         rt.config.limits,
-        error instanceof Halt
+        halt
           ? {
               budget: error.budget,
               size: error.size,

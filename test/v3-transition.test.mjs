@@ -102,6 +102,7 @@ for (const moved of [false, true])
           assert.equal(f.local.mergeCount, 1);
           assert.equal(f.local.closeCount, 1);
         }
+        if (engine === 'v3') assert.ok(calls < (moved ? 290 : 260), 'v3 calls=' + calls);
         t.diagnostic(
           JSON.stringify({
             engine,

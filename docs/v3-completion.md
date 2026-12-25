@@ -1,6 +1,6 @@
 # v3 선행 완료 검증
 
-[completion](../src/v3/completion.ts)은 이슈 하나가 요청한 용도의 완료 근거를 제공하는지 읽기 전용으로 확인합니다. 현재 v2 실행기는 기존 [선행 작업 정책](configuration.md#선행-작업)을 계속 사용합니다. v3 실행·대조에는 아직 연결하지 않았습니다.
+[completion](../src/v3/completion.ts)은 이슈 하나가 요청한 용도의 완료 근거를 제공하는지 읽기 전용으로 확인합니다. 기본 v2 실행기는 기존 [선행 작업 정책](configuration.md#선행-작업)을 계속 사용하며, v3 선행 완료 증빙을 읽을 때와 `--mixed` 선택 설치의 v3 실행기([live.ts](../src/v3/live.ts))에서 이 모듈을 호출합니다([전환 절차](v3-transition.md)).
 
 ## 출처별 확인
 
