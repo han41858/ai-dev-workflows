@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checks } from '../scripts/sync/publish.ts';
+import { checks, changesRequested } from '../scripts/sync/publish.ts';
 import { diagnosis } from '../scripts/sync/summary.ts';
 import { failure } from '../scripts/sync/diagnostics.ts';
 
@@ -17,7 +17,7 @@ for (const guidanceOnly of [false, true])
       changes: new Map([['AGENTS.md', '']]),
       ci: guidanceOnly ? undefined : { workflow: 'secret.yml', jobs: ['secret'] },
     };
-    async function check(change = {}, missing = false, partial = false) {
+    async function check(change = {}, missing = false, partial = false, jobChange = {}) {
       const ctx = {};
       const get = async (path) => {
         if (path.includes('rules/'))
@@ -38,7 +38,7 @@ for (const guidanceOnly of [false, true])
           };
         if (path.includes('/jobs'))
           return {
-            total_count: missing ? 0 : 1,
+            total_count: partial ? 2 : missing ? 0 : 1,
             jobs: missing
               ? []
               : [
@@ -48,6 +48,7 @@ for (const guidanceOnly of [false, true])
                     head_sha: p.sha,
                     status: 'completed',
                     conclusion: 'success',
+                    ...jobChange,
                   },
                 ],
           };
@@ -95,10 +96,53 @@ for (const guidanceOnly of [false, true])
       assert.match(line, /42/);
       assert.doesNotMatch(line, /secret/);
     }
+    for (const [jobChange, match] of [
+      [{ head_sha: 'old' }, /ci-jobs.*작업 HEAD 불일치/],
+      [{ run_attempt: 2 }, /ci-jobs.*작업 시도 불일치/],
+      [{ status: 'in_progress' }, /ci-jobs.*작업 완료 미확인/],
+    ]) {
+      const [line] = await check({}, false, false, jobChange);
+      assert.match(line, match);
+      assert.doesNotMatch(line, /secret/);
+    }
     assert.match((await check({}, true))[0], /ci-jobs.*필수 작업 누락/);
-    if (guidanceOnly) assert.match((await check({}, false, true))[0], /목록 불완전/);
+    assert.match((await check({}, false, true))[0], /목록 불완전/);
     assert.match(diagnosis('checks', 11, { code: 'stopped' }, true), /미검사/);
   });
+
+test('리뷰어별 최신 판정으로 수정 요청 해소 여부를 확인한다', () => {
+  const reviewerA = { id: 1, login: 'alice' };
+  const reviewerB = { id: 2, login: 'bob' };
+  assert.equal(
+    changesRequested([
+      { user: reviewerA, state: 'CHANGES_REQUESTED' },
+      { user: reviewerA, state: 'APPROVED' },
+    ]),
+    false,
+  );
+  assert.equal(
+    changesRequested([
+      { user: reviewerA, state: 'CHANGES_REQUESTED' },
+      { user: reviewerA, state: 'DISMISSED' },
+    ]),
+    false,
+  );
+  assert.equal(
+    changesRequested([
+      { user: reviewerA, state: 'CHANGES_REQUESTED' },
+      { user: reviewerA, state: 'COMMENTED' },
+    ]),
+    true,
+  );
+  assert.equal(
+    changesRequested([
+      { user: reviewerA, state: 'CHANGES_REQUESTED' },
+      { user: reviewerB, state: 'APPROVED' },
+    ]),
+    true,
+  );
+  assert.equal(changesRequested([{ state: 'CHANGES_REQUESTED' }]), true);
+});
 
 test('부분 머지와 미검사, 공개 대상과 비공개 대상을 한 요약에서 구분한다', async () => {
   const { rollout, applied, render } = await import('../scripts/sync/rollout.ts');
