@@ -197,6 +197,7 @@ function fixture(over = {}) {
             head_repository: pr.head.repo,
             path: '.github/workflows/' + file,
             id: file === 'ci.yml' ? 1 : 2,
+            run_attempt: 1,
             ...over.run,
           },
         ],
@@ -208,6 +209,9 @@ function fixture(over = {}) {
         jobs: [
           {
             name: path.includes('/1/') ? '검증' : '자동 개발 호환성',
+            head_sha: sha,
+            run_attempt: 1,
+            status: 'completed',
             conclusion: over.job ?? 'success',
           },
         ],

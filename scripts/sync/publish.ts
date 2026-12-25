@@ -229,6 +229,20 @@ export async function publish(
   return { ...c, number: pr.number, ref, sha, tree };
 }
 
+export function changesRequested(reviews: any[]) {
+  const latest = new Map<string | number, string>();
+  for (const r of reviews) {
+    const reviewer = r?.user?.id ?? r?.user?.login;
+    if (!reviewer) {
+      if (r?.state === 'CHANGES_REQUESTED') return true;
+      continue;
+    }
+    if (['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(r.state))
+      latest.set(reviewer, r.state);
+  }
+  return [...latest.values()].includes('CHANGES_REQUESTED');
+}
+
 export async function checks(get: Api, p: Pending, d: Detail = {}) {
   const path = prefix(p.repo);
   if (p.guidanceOnly) return guidanceChecks(get, p, d);
@@ -248,6 +262,12 @@ export async function checks(get: Api, p: Pending, d: Detail = {}) {
     if (!run || run.status !== 'completed') return false;
     verifyRun(d, run, p, ci.workflow);
     success(d, run.conclusion);
+    requireCheck(
+      d,
+      Number.isSafeInteger(run.run_attempt) && run.run_attempt > 0,
+      '시도 미확인',
+      '실행 시도 번호 확인',
+    );
     const result = await get(path + 'actions/runs/' + run.id + '/jobs?per_page=100');
     completeList(d, result, 'jobs');
     for (const name of ci.jobs) {
@@ -259,7 +279,23 @@ export async function checks(get: Api, p: Pending, d: Detail = {}) {
         '설정된 작업명과 실행 목록 대조',
         'ci-jobs',
       );
-      success(d, matches[0].conclusion, true);
+      const job = matches[0];
+      requireCheck(
+        d,
+        job.head_sha === p.sha,
+        '작업 HEAD 불일치 또는 미확인',
+        '작업과 PR HEAD 대조',
+        'ci-jobs',
+      );
+      requireCheck(
+        d,
+        job.run_attempt === run.run_attempt,
+        '작업 시도 불일치 또는 미확인',
+        '최신 시도 확인',
+        'ci-jobs',
+      );
+      requireCheck(d, job.status === 'completed', '작업 완료 미확인', '작업 상태 확인', 'ci-jobs');
+      success(d, job.conclusion, true);
     }
   }
   return true;
@@ -279,8 +315,7 @@ export async function merge(
   assert(commit.tree.sha === p.tree, 'tree-mismatch');
   const reviews = await get(path + 'pulls/' + p.number + '/reviews?per_page=100');
   if (reviews.length >= 100) throw new Blocked('review-limit');
-  if (reviews.some((r: any) => r.state === 'CHANGES_REQUESTED'))
-    throw new Blocked('review-requested');
+  if (changesRequested(reviews)) throw new Blocked('review-requested');
   for (const file of p.guidanceOnly ? [] : ['ai-development.yml', 'ai-reconcile.yml']) {
     const data = await get(path + 'actions/workflows/' + file + '/runs?per_page=100');
     assert(data.workflow_runs.length < 100 || data.workflow_runs.at(-1).status === 'completed');
