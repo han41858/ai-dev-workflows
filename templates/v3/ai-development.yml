@@ -79,6 +79,14 @@ jobs:
           AI_CLAUDE_MODEL: ${{ vars.AI_CLAUDE_MODEL }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - name: 자동 대조 인계 수신
+        if: >-
+          github.event_name == 'workflow_dispatch' &&
+          github.actor == 'github-actions[bot]' &&
+          github.triggering_actor == 'github-actions[bot]' &&
+          inputs.checkpoint != '' &&
+          steps.develop.outputs.ready == 'true'
+        run: echo '자동 대조 인계를 확인했습니다.'
   complete:
     name: 기준 확인 및 머지
     needs: develop
