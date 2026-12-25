@@ -5,7 +5,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { parsePolicy, requireThat, hash, Halt, positive } from './policy.ts';
 import { GitHub } from './github/client.ts';
 import { runV3 } from './pipeline.ts';
-import { reconcileSignal, reconcileV3 } from './reconcile.ts';
+import { parentSignalChild, decisionReason, reconcileSignal, reconcileV3 } from './reconcile.ts';
 
 const env = process.env;
 const req = (name: string) => {
@@ -50,6 +50,7 @@ async function main() {
   if (stage === 'v3-reconcile') {
     if (!reconcileSignal(req('GITHUB_EVENT_NAME'), event, config)) return;
     const ids = await reconcileV3(repo, config, key, hash(raw), summary, Date.now(), {
+      child: parentSignalChild(req('GITHUB_EVENT_NAME'), event),
       rerun,
       automatic: env.GITHUB_EVENT_NAME !== 'workflow_dispatch',
     });
@@ -167,7 +168,7 @@ async function main() {
   );
   if (env.GITHUB_OUTPUT)
     appendFileSync(env.GITHUB_OUTPUT, 'ready=' + (d.action === 'queue_merge') + '\n');
-  summary('이슈 #' + issue + ' · ' + d.action + ' · ' + d.reason);
+  summary('이슈 #' + issue + ' · ' + d.action + ' · ' + decisionReason(d));
   if (d.reason === 'operation_uncertain' && /^[a-f0-9]{64}$/.test(d.target.reservation ?? ''))
     summary('미확정 예약 ID `' + d.target.reservation + '` · 외부 처리 결과를 먼저 확인하세요.');
   if (d.action === 'human') process.exitCode = 1;

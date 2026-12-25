@@ -1,7 +1,7 @@
 import { assessCompletion, type CompletionRecord } from '../dependencies.ts';
 import { CheckpointJournal } from '../github/checkpoint.ts';
-import type { GitHub } from '../github/client.ts';
-import { isSha, positive, requireThat, type Policy } from '../policy.ts';
+import { has, type GitHub } from '../github/client.ts';
+import { Halt, isSha, positive, requireThat, type Policy } from '../policy.ts';
 
 type Use = 'dependency' | 'close_parent';
 type Result =
@@ -28,10 +28,28 @@ export async function completion(
     'target',
     '저장소·이슈·설정·순서를 확인하세요.',
   );
-  const snapshot = await new CheckpointJournal(repo, issue, key).load();
+  let snapshot;
+  try {
+    snapshot = await new CheckpointJournal(repo, issue, key).load();
+  } catch (error) {
+    if (error instanceof Halt && error.code === 'checkpoint_legacy') return wait(error.code);
+    throw error;
+  }
+  if (!snapshot && use === 'close_parent') {
+    const child = await repo.call('/issues/' + issue);
+    return child.number === issue &&
+      !child.pull_request &&
+      child.state === 'closed' &&
+      child.state_reason === 'completed' &&
+      !has(child, 'ai:stop')
+      ? { source: 'github', allowed: true }
+      : wait('하위 이슈 완료를 확인하세요.');
+  }
   let record: CompletionRecord | undefined;
   if (snapshot) {
     const { execution, request, approval, evidence } = snapshot;
+    if (use === 'close_parent' && request.parentOrder !== order)
+      return wait('기존 하위 이슈 순서와 다릅니다.');
     if ('reservation' in execution && execution.reservation)
       return wait('미확정 작업이 남아 있습니다.');
     if (
@@ -72,11 +90,5 @@ export async function completion(
     record,
   );
   if (!result.source) return wait(result.reason);
-  const allowed =
-    use === 'dependency' ||
-    (result.source === 'engine' &&
-      use === 'close_parent' &&
-      !!order &&
-      config.closeParent === true);
-  return { source: result.source, allowed };
+  return { source: result.source, allowed: use === 'dependency' || use === 'close_parent' };
 }

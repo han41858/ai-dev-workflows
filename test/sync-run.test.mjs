@@ -58,7 +58,7 @@ for (const mode of ['auto', 'merge'])
       ['product', 'abcd', 1, 2, 0, 1],
       ['shared', '', 0, 1, 3, 0],
       ['unknown', 'abc', 1, 2, 1, 0],
-      ['unsupported', 'bcd', 3, 0, 0, 1],
+      ['unsupported', 'bcd', 3, 0, 0, 0],
       ['wait', 'abcd', 0, 0, 0, 4],
     ]) {
       let calls = '',
@@ -102,8 +102,24 @@ for (const mode of ['auto', 'merge'])
       const result = log.mock.calls.at(-1).arguments[0];
       assert.equal(visited, kind === 'shared' ? 'ab' : 'abcd');
       assert.deepEqual(
-        [calls, result.merged, result.errors, result.blocked, result.waiting, process.exitCode],
-        [checked, merged, errors, blocked, waiting, Number(errors > 0)],
+        [
+          result.manual,
+          calls,
+          result.merged,
+          result.errors,
+          result.blocked,
+          result.waiting,
+          process.exitCode,
+        ],
+        [
+          kind === 'unsupported' ? 1 : 0,
+          checked,
+          merged,
+          errors,
+          blocked,
+          waiting,
+          Number(errors > 0),
+        ],
       );
     }
   });

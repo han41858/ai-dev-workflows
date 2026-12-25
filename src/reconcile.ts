@@ -53,7 +53,31 @@ export function reconcileSignal(name: string, event: Json, c: Policy) {
   return !!publisher && run.path === '.github/workflows/' + publisher.workflow;
 }
 
-export async function summarize(repo: GitHub, c: Policy, key: string, policy: string, id: number) {
+export function parentSignalChild(name: string, event: Json) {
+  if (name === 'issues' && positive(event.issue?.number)) return event.issue.number as number;
+  if (
+    name === 'workflow_run' &&
+    event.workflow_run?.path === '.github/workflows/ai-development.yml'
+  ) {
+    const id = Number(
+      /^AI 자동 개발 · 이슈 #([1-9]\d*)$/.exec(event.workflow_run.display_title)?.[1],
+    );
+    if (positive(id)) return id;
+  }
+}
+export function decisionReason(d: { reason: string; missing?: { legacyIssue?: number } }) {
+  return d.missing?.legacyIssue
+    ? '선행 이슈 #' + d.missing.legacyIssue + ' · 이전 기록 수동 확인 필요'
+    : d.reason;
+}
+export async function summarize(
+  repo: GitHub,
+  c: Policy,
+  key: string,
+  policy: string,
+  id: number,
+  childId?: number,
+) {
   const path = '/issues/' + id;
   async function read() {
     const parent = await repo.call(path);
@@ -62,14 +86,17 @@ export async function summarize(repo: GitHub, c: Policy, key: string, policy: st
       parent.pull_request ||
       developmentLabel(parent) ||
       has(parent, 'ai:stop') ||
-      !has(parent, 'ai:sequential')
+      parent.number !== id ||
+      parent.repository_url !== 'https://api.github.com/repos/' + repo.repo
     )
       return;
-    const grant = await approval(repo, parent, 'ai:sequential');
-    if (!grant || grant.stopId) return;
+    const sequential = has(parent, 'ai:sequential');
+    const grant = sequential ? await approval(repo, parent, 'ai:sequential') : undefined;
+    if (sequential && (!grant || grant.stopId)) return;
     const children = await repo.list(path + '/sub_issues');
     if (
       !children.length ||
+      (childId !== undefined && !children.some((x) => x.number === childId)) ||
       new Set(children.map((x) => x.number)).size !== children.length ||
       (parent.sub_issues_summary && parent.sub_issues_summary.total !== children.length) ||
       children.some(
@@ -84,7 +111,7 @@ export async function summarize(repo: GitHub, c: Policy, key: string, policy: st
       return;
     return {
       children,
-      grant: grant.id,
+      grant: grant?.id,
       order: hash(JSON.stringify([id, children.map((x) => x.number)])),
     };
   }
@@ -92,13 +119,25 @@ export async function summarize(repo: GitHub, c: Policy, key: string, policy: st
   if (!plan) return;
   const rows = [];
   let done = 0,
-    signed = 0;
+    eligible = 0;
   for (const child of [...plan.children].reverse()) {
     const compatibility = child.state === 'closed' && c.dependencies?.githubCompletion === true;
     let source, record;
-    const result = await completion(repo, c, key, policy, child.number, 'close_parent', plan.order);
+    const result = await completion(
+      repo,
+      c,
+      key,
+      policy,
+      child.number,
+      'close_parent',
+      plan.grant ? plan.order : undefined,
+    );
+    if (!result.source && result.reason === 'checkpoint_legacy') {
+      rows.unshift('- #' + child.number + ' · 이전 기록 수동 확인 필요');
+      continue;
+    }
     source = result.source;
-    if (result.allowed) signed++;
+    if (result.allowed) eligible++;
     if (!source) record = (await new CheckpointJournal(repo, child.number, key).load())?.execution;
     if (source) done++;
     let status: string;
@@ -117,7 +156,11 @@ export async function summarize(repo: GitHub, c: Policy, key: string, policy: st
     rows.unshift('- #' + child.number + ' · ' + status);
   }
   const marker = '<!-- ai-sequence:' + id + ' -->';
-  const body = [marker, '**순차 개발 진행 ' + done + '/' + rows.length + '**', ...rows].join('\n');
+  const body = [
+    marker,
+    (plan.grant ? '**순차 개발 진행 ' : '**하위 이슈 진행 ') + done + '/' + rows.length + '**',
+    ...rows,
+  ].join('\n');
   const comments = (await repo.list(path + '/comments')).filter(
     (x) => x.user?.login === 'github-actions[bot]' && x.body?.startsWith(marker),
   );
@@ -129,7 +172,7 @@ export async function summarize(repo: GitHub, c: Policy, key: string, policy: st
       prev ? 'PATCH' : 'POST',
       { body },
     );
-  if (signed !== rows.length || !c.closeParent) return;
+  if (eligible !== rows.length) return;
   const current = await read();
   if (
     current?.order !== plan.order ||
@@ -184,7 +227,7 @@ export async function reconcileV3(
   policy: string,
   summary: (line: string) => void,
   now = Date.now(),
-  options?: { automatic: boolean; rerun?: boolean },
+  options?: { child?: number; automatic: boolean; rerun?: boolean },
 ) {
   const workflow = '/actions/workflows/ai-development.yml';
   const since = encodeURIComponent(new Date(now - 86400000).toISOString());
@@ -270,7 +313,7 @@ export async function reconcileV3(
           'reconcile',
         ].includes(d.action)
       ) {
-        note(d.reason + ' · ' + d.recheck);
+        note(decisionReason(d) + ' · ' + d.recheck);
         continue;
       }
       const checkpoint = dispatchKey(state, d);
@@ -302,16 +345,24 @@ export async function reconcileV3(
       note(failureCode(error) + ' · 실행 및 예약 확인 필요');
     }
   }
-  if (c.sequential)
-    for (const parent of await repo.list('/issues?state=open&labels=ai%3Asequential')) {
-      if (!positive(parent.number) || parent.pull_request) continue;
-      try {
-        await summarize(repo, c, key, policy, parent.number);
-      } catch (error) {
-        errors++;
-        summary('- 상위 #' + parent.number + ' · ' + failureCode(error));
-      }
+  let parents: Json[] = [];
+  if (options?.child) {
+    const parent = await repo.call('/issues/' + options.child + '/parent', 'GET', undefined, true);
+    if (parent?.repository_url === 'https://api.github.com/repos/' + repo.repo) parents = [parent];
+  } else if (options?.automatic === false) {
+    parents = (await repo.list('/issues?state=open')).filter(
+      (x) => x.sub_issues_summary?.total > 0,
+    );
+  } else if (c.sequential) parents = await repo.list('/issues?state=open&labels=ai%3Asequential');
+  for (const parent of parents) {
+    if (!positive(parent.number) || parent.pull_request) continue;
+    try {
+      await summarize(repo, c, key, policy, parent.number, options?.child);
+    } catch (error) {
+      errors++;
+      summary('- 상위 #' + parent.number + ' · ' + failureCode(error));
     }
+  }
   requireThat(!errors, 'dispatch_incomplete', '일부 후속 요청 또는 상위 진행표를 확인하세요.');
   return sent;
 }

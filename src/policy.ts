@@ -57,7 +57,6 @@ export interface Policy {
   ci: { workflow: string; jobs: string[] };
 
   sequential: boolean;
-  closeParent?: boolean;
   limits: {
     turns: number;
     reviewTurns: number;
@@ -121,9 +120,7 @@ export function parsePolicy(raw: string): Policy {
   requireThat(
     !Object.hasOwn(c, 'developer') &&
       !Object.hasOwn(c, 'merge') &&
-      typeof c.sequential === 'boolean' &&
-      (c.closeParent === undefined ||
-        (typeof c.closeParent === 'boolean' && (!c.closeParent || c.sequential))),
+      typeof c.sequential === 'boolean',
     'policy',
     '개발자·머지·순차 처리 설정을 확인하세요.',
   );

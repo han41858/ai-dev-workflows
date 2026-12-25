@@ -49,6 +49,7 @@ export async function run(
   let current = 0,
     changed = 0,
     waiting = 0,
+    manual = 0,
     absent = 0,
     blocked = 0,
     merged = 0,
@@ -128,7 +129,7 @@ export async function run(
         const row = rows.get(i + 1) ?? rollout(i + 1);
         row.manual = true;
         rows.set(i + 1, row);
-        waiting++;
+        manual++;
         continue;
       }
       if (!rows.has(i + 1)) rows.set(i + 1, rollout(i + 1));
@@ -175,7 +176,7 @@ export async function run(
     }
   }
   writeRollout([...rows.values()], mode);
-  console.log({ current, changed, merged, waiting, absent, blocked, errors, holds });
+  console.log({ current, changed, merged, waiting, manual, absent, blocked, errors, holds });
   if (errors || blocked) process.exitCode = 1;
 }
 if (import.meta.main)

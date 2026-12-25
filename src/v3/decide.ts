@@ -125,7 +125,7 @@ export function decide(x: Input) {
     action: Action,
     reason: string,
     recheck: Wake,
-    missing?: { issues: number[]; pulls: number[] },
+    missing?: { legacyIssue?: number; issues: number[]; pulls: number[] },
   ) {
     // Branch ownership is short-lived. Only a conditional merge runs inside it.
     if (x.turn && !['merge', 'hold', 'wait', 'human', 'done', 'release'].includes(action)) {

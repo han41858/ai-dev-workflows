@@ -392,7 +392,7 @@ export async function summarize(repo: GitHub, c: Policy, key: string, policy: st
       prev ? 'PATCH' : 'POST',
       { body },
     );
-  if (signed !== rows.length || !c.closeParent) return;
+  if (signed !== rows.length) return;
   const current = await read();
   if (
     current?.order !== plan.order ||

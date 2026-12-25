@@ -22,7 +22,7 @@
 
 PR의 CI를 시작할 수 있는 fine-grained PAT를 대상 저장소로 제한하고 보호 규칙 우회 권한을 주지 않습니다. 개발과 완료 Job이 같은 PAT를 받으므로 두 Job 모두 쓰기 권한이 있습니다. 엔진은 완료 단계에서만 승인, 최신 HEAD와 필수 검사를 다시 확인한 뒤 머지를 요청합니다. 기본 브랜치에서 PR과 최신 기준의 필수 검사를 강제합니다. 사전 점검은 저장소 권한·보호 상태, PR 조회, 댓글 쓰기와 Git push 사전 확인입니다. 실제 PR 생성 권한이나 조직 정책 통과까지 보장하지 않습니다.
 
-`GITHUB_TOKEN`은 개발·완료에서 Issues 쓰기와 Contents·Pull requests·Actions·Deployments 읽기, 독립 대조에서 Actions·Issues 쓰기와 Pull requests·Contents·Deployments 읽기를 사용합니다. 대조 작업은 상위 진행 댓글과 종료를 처리하며 `AI_GITHUB_TOKEN`과 모델 API 키를 받지 않습니다. 호환성 검사는 Contents·Issues 읽기로 설정과 [여섯 라벨](operations.md)을 확인합니다. 관리자가 실제 라벨을 먼저 등록하세요.
+`GITHUB_TOKEN`은 개발·완료에서 Issues 쓰기와 Contents·Pull requests·Actions·Deployments 읽기, 독립 대조에서 Actions·Issues 쓰기와 Pull requests·Contents·Deployments 읽기를 사용합니다. 순차·병렬에 관계없이 직접 하위가 모두 완료되면 상위를 닫습니다. 기존 상위 종료 워크플로와 필수 검증 시점을 적용 전에 확인하세요. 대조 작업은 상위 진행 댓글과 종료를 처리하며 `AI_GITHUB_TOKEN`과 모델 API 키를 받지 않습니다. 호환성 검사는 Contents·Issues 읽기로 설정과 [여섯 라벨](operations.md)을 확인합니다. 관리자가 실제 라벨을 먼저 등록하세요.
 
 비공개 GHCR 검사 이미지를 사용하려면 개발·완료 작업에 `packages: read`를 추가하고 합성 Action에 `private-ghcr: 'true'`를 지정합니다. GHCR 패키지의 Actions 접근 설정에서 호출 저장소에 읽기 권한을 부여하세요. 이미지는 기존처럼 `ghcr.io/…@sha256:…`로 고정합니다. 공개 이미지 호출은 기존 설정을 사용하며, 이 옵션을 제거하면 이전 pull 방식으로 돌아갑니다.
 
