@@ -140,6 +140,21 @@ test('진단은 허용한 코드와 엔진 위치만 남긴다', (t) => {
     location: 'development.ts:123:9',
     type: 'TypeError',
   });
+  for (const [stack, expected] of [
+    ['    at run (/repo/src/model/models.mjs:518:19)', 'model/models.mjs:518:19'],
+    ['    at execute (/repo/src/v3/execute.ts:201:11)', 'v3/execute.ts:201:11'],
+    ['    at scope (/repo/src/dependencies.ts:44:5)', 'dependencies.ts:44:5'],
+    ['    at external (/outside/secret.ts:10:1)', undefined],
+  ]) {
+    logs.mock.resetCalls();
+    const item = broken('private-token');
+    item.stack = 'Error: private-token\n' + stack;
+    reportError(item, 'v3-issue', 'development');
+    const row = JSON.parse(logs.mock.calls[0].arguments[0]);
+    assert.equal(row.location, expected);
+    assert.ok(!JSON.stringify(row).includes('private-token'));
+    assert.ok(!JSON.stringify(row).includes('/outside/'));
+  }
 });
 test('재시도 응답에도 선택적 404와 API 한도 정책을 유지한다', async (t) => {
   t.mock.method(console, 'error', () => {});

@@ -178,11 +178,12 @@ export class Development {
   handover(mode: 'development' | 'review', error: unknown) {
     if (
       !(error instanceof Halt) ||
-      !['output_limit', 'input_limit', 'budget_exhausted'].includes(error.code)
+      !['output_limit', 'input_limit', 'budget_exhausted', 'invalid_result'].includes(error.code)
     )
       return error;
     const cut = error.code === 'output_limit';
     const over = error.code === 'input_limit';
+    const invalid = error.code === 'invalid_result';
     if (mode === 'review') {
       if (cut)
         error.message +=
@@ -243,9 +244,11 @@ export class Development {
       '. 남은 작업은 ' +
       (cut ? '잘린 응답에서 ' : '') +
       '확인할 수 없습니다.' +
-      (/나누어/.test(error.message)
-        ? ''
-        : ' 이슈를 독립적으로 검증 가능한 단위로 나누어 각각 다시 승인하세요.') +
+      (invalid
+        ? ' 응답 형식 오류 원인을 확인한 뒤 수동 재개하세요.'
+        : /나누어/.test(error.message)
+          ? ''
+          : ' 이슈를 독립적으로 검증 가능한 단위로 나누어 각각 다시 승인하세요.') +
       ' 새 이슈는 자동으로 만들지 않으며 승인 범위와 누적 한도는 바뀌지 않습니다.';
     return error;
   }

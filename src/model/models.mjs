@@ -6,6 +6,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { Halt } from '../policy.ts';
 const agents = { codex: { name: 'Codex' }, claude: { name: 'Claude' } };
 const modelVariables = { codex: 'AI_CODEX_MODEL', claude: 'AI_CLAUDE_MODEL' };
+class FormatError extends Error {}
 
 const object = (properties) => ({
   type: 'object',
@@ -110,7 +111,7 @@ function validate(value, schema, label) {
   ) {
     return;
   }
-  throw new Error(`AI 결과의 JSON 형식이 올바르지 않습니다 (${label}).`);
+  throw new FormatError(`AI 결과의 JSON 형식이 올바르지 않습니다 (${label}).`);
 }
 
 function claudeAssistantContent(blocks) {
@@ -129,7 +130,7 @@ function claudeAssistantContent(blocks) {
       case 'redacted_thinking':
         return [block];
       default:
-        throw new Error('Claude 도구 호출에 지원하지 않는 응답 블록이 있습니다.');
+        throw new FormatError('Claude 도구 호출에 지원하지 않는 응답 블록이 있습니다.');
     }
   });
 }
@@ -159,11 +160,11 @@ export function validateReview(value) {
       (!['minor', 'major'].includes(value.verdict) || !blocking || operational)) ||
     (value.status === 'needs_human' && value.verdict !== 'hold')
   ) {
-    throw new Error('리뷰 상태와 지적 사항이 일치하지 않거나 결과가 너무 깁니다.');
+    throw new FormatError('리뷰 상태와 지적 사항이 일치하지 않거나 결과가 너무 깁니다.');
   }
   for (const { line, ...fields } of value.findings) {
     if (line < 1 || Object.values(fields).some((field) => !field.trim() || field.length > 350))
-      throw new Error('리뷰 지적에 유효한 파일·줄·결함·영향·근거·수정 방향이 필요합니다.');
+      throw new FormatError('리뷰 지적에 유효한 파일·줄·결함·영향·근거·수정 방향이 필요합니다.');
   }
   return value;
 }
@@ -176,14 +177,14 @@ export function validateDevelopment(value, maxEdits) {
     errors.push(`요약 ${value.summary.length}자 제출, 최대 ${maxDevelopmentSummary}자입니다.`);
   if (value.edits.length > maxEdits)
     errors.push(`edits ${value.edits.length}개 제출, 최대 ${maxEdits}개입니다.`);
-  if (errors.length) throw new Error(errors.join(' '));
+  if (errors.length) throw new FormatError(errors.join(' '));
   if (
     value.status === 'completed' &&
     (value.title.length > 100 ||
       /[\r\n<>@\u202a-\u202e]/.test(value.title) ||
       !/^\p{Extended_Pictographic}.*? [^\n:]+: .*[가-힣]/u.test(value.title))
   )
-    throw new Error('개발 결과의 제목은 GitMoji와 한국어를 포함한 저장소 형식이어야 합니다.');
+    throw new FormatError('개발 결과의 제목은 GitMoji와 한국어를 포함한 저장소 형식이어야 합니다.');
   return value;
 }
 
@@ -270,6 +271,11 @@ export function createModels({
         edits: submitted.length,
         paths: [...new Set(submitted.map(({ path }) => path))],
       });
+      const invalidResult = (message) =>
+        Object.assign(
+          new Halt('invalid_result', message),
+          mode === 'development' ? { progress: progress() } : {},
+        );
       const isCodex = agent === 'codex';
       requireModelNames([agent]);
       const model = names[agent];
@@ -284,318 +290,332 @@ export function createModels({
               Array.isArray(item.content) &&
               item.content.some((block) => block?.type === 'tool_result'),
         );
-      for (let turn = 1; turn <= turnLimit; turn++) {
-        const started = performance.now();
-        const finalTurn = turn === turnLimit;
-        // When possible, leave the last call available for one format correction.
-        const available = turnsLeft(mode);
-        const room = Math.min(available, turnLimit - turn + 1);
-        let finalOutput = room <= 1 || (turnLimit > 2 && turn === turnLimit - 1);
-        let turnGuidance = finalOutput
-          ? '지금 최종 구조화 결과를 반환하세요. 근거가 부족하면 needs_human을 반환하고 reasonDetailCode를 선택하세요.'
-          : `이번 요청을 포함해 남은 API 요청 횟수는 ${room}회입니다. 근거가 충분해지면 최종 구조화 결과를 반환하세요.`;
-        const build = (hint = '') => {
-          const guidance = turnGuidance + hint;
-          const messages = [...input];
-          if (isCodex) {
-            if (!messages.length) messages.push({ role: 'developer', content: instructions });
-            if (nextMessage) messages.push({ role: 'user', content: nextMessage });
-          } else {
-            const note = [nextMessage, guidance].filter(Boolean).join('\n\n');
-            const latest = messages.at(-1);
-            if (latest?.role === 'user' && Array.isArray(latest.content))
-              messages[messages.length - 1] = {
-                ...latest,
-                content: [...latest.content, { type: 'text', text: note }],
-              };
-            else messages.push({ role: 'user', content: note });
-          }
-          return isCodex
-            ? {
-                model,
-                input: [...messages, { role: 'developer', content: guidance }],
-                store: false,
-                include: ['reasoning.encrypted_content'],
-                max_output_tokens: limits.outputTokens,
-                reasoning: { effort: limits.codexEffort },
-                text: {
-                  format: {
-                    type: 'json_schema',
-                    name: mode,
-                    schema,
+      try {
+        for (let turn = 1; turn <= turnLimit; turn++) {
+          const started = performance.now();
+          const finalTurn = turn === turnLimit;
+          // When possible, leave the last call available for one format correction.
+          const available = turnsLeft(mode);
+          const room = Math.min(available, turnLimit - turn + 1);
+          let finalOutput = room <= 1 || (turnLimit > 2 && turn === turnLimit - 1);
+          let turnGuidance = finalOutput
+            ? '지금 최종 구조화 결과를 반환하세요. 근거가 부족하면 needs_human을 반환하고 reasonDetailCode를 선택하세요.'
+            : `이번 요청을 포함해 남은 API 요청 횟수는 ${room}회입니다. 근거가 충분해지면 최종 구조화 결과를 반환하세요.`;
+          const build = (hint = '') => {
+            const guidance = turnGuidance + hint;
+            const messages = [...input];
+            if (isCodex) {
+              if (!messages.length) messages.push({ role: 'developer', content: instructions });
+              if (nextMessage) messages.push({ role: 'user', content: nextMessage });
+            } else {
+              const note = [nextMessage, guidance].filter(Boolean).join('\n\n');
+              const latest = messages.at(-1);
+              if (latest?.role === 'user' && Array.isArray(latest.content))
+                messages[messages.length - 1] = {
+                  ...latest,
+                  content: [...latest.content, { type: 'text', text: note }],
+                };
+              else messages.push({ role: 'user', content: note });
+            }
+            return isCodex
+              ? {
+                  model,
+                  input: [...messages, { role: 'developer', content: guidance }],
+                  store: false,
+                  include: ['reasoning.encrypted_content'],
+                  max_output_tokens: limits.outputTokens,
+                  reasoning: { effort: limits.codexEffort },
+                  text: {
+                    format: {
+                      type: 'json_schema',
+                      name: mode,
+                      schema,
+                      strict: true,
+                    },
+                  },
+                  ...(finalOutput ? { tool_choice: 'none' } : {}),
+                  tools: Object.entries(tools).map(([name, { description, input }]) => ({
+                    type: 'function',
+                    name,
+                    description,
+                    parameters: input,
                     strict: true,
-                  },
-                },
-                ...(finalOutput ? { tool_choice: 'none' } : {}),
-                tools: Object.entries(tools).map(([name, { description, input }]) => ({
-                  type: 'function',
-                  name,
-                  description,
-                  parameters: input,
-                  strict: true,
-                })),
-              }
-            : {
-                model,
-                // tools and system form a prefix that stays readable when
-                // tool_choice changes, so it gets its own cache breakpoint.
-                system: [
-                  {
-                    type: 'text',
-                    text: instructions,
-                    cache_control: { type: 'ephemeral' },
-                  },
-                ],
-                // The growing conversation is cached automatically. The final
-                // result turns set tool_choice to none, which invalidates the
-                // message cache: a write there would rarely be read back.
-                ...(finalOutput ? {} : { cache_control: { type: 'ephemeral' } }),
-                messages,
-                max_tokens: limits.outputTokens,
-                output_config: { format: { type: 'json_schema', schema } },
-                ...(finalOutput ? { tool_choice: { type: 'none' } } : {}),
-                tools: Object.entries(tools).map(([name, { description, input }]) => ({
-                  name,
-                  description,
-                  input_schema: input,
-                  strict: true,
-                })),
-              };
-        };
-        // Keep Claude's cached history unless previous optional hints alone prevent sending.
-        let body = build();
-        let remaining = limits.inputBytes - Buffer.byteLength(serializeRequest(body));
-        if (!isCodex && remaining < 0) {
-          input = input.map((message) => withoutHint.get(message) ?? message);
-          body = build();
-          remaining = limits.inputBytes - Buffer.byteLength(serializeRequest(body));
-        }
-        // Development keeps room for the final result and one correction. Review is left as is.
-        if (reserve && remaining < reserve) {
-          const freed = compactLookups(input, isCodex, reserve * 2 - remaining);
-          if (freed.results) {
-            input = freed.input;
-            meter.compact(freed);
-            compacted += freed.results;
+                  })),
+                }
+              : {
+                  model,
+                  // tools and system form a prefix that stays readable when
+                  // tool_choice changes, so it gets its own cache breakpoint.
+                  system: [
+                    {
+                      type: 'text',
+                      text: instructions,
+                      cache_control: { type: 'ephemeral' },
+                    },
+                  ],
+                  // The growing conversation is cached automatically. The final
+                  // result turns set tool_choice to none, which invalidates the
+                  // message cache: a write there would rarely be read back.
+                  ...(finalOutput ? {} : { cache_control: { type: 'ephemeral' } }),
+                  messages,
+                  max_tokens: limits.outputTokens,
+                  output_config: { format: { type: 'json_schema', schema } },
+                  ...(finalOutput ? { tool_choice: { type: 'none' } } : {}),
+                  tools: Object.entries(tools).map(([name, { description, input }]) => ({
+                    name,
+                    description,
+                    input_schema: input,
+                    strict: true,
+                  })),
+                };
+          };
+          // Keep Claude's cached history unless previous optional hints alone prevent sending.
+          let body = build();
+          let remaining = limits.inputBytes - Buffer.byteLength(serializeRequest(body));
+          if (!isCodex && remaining < 0) {
+            input = input.map((message) => withoutHint.get(message) ?? message);
             body = build();
             remaining = limits.inputBytes - Buffer.byteLength(serializeRequest(body));
           }
-          // Stop exploring once lookups can no longer be traded for room.
-          if (remaining < reserve && !finalOutput && explored(input)) {
-            finalOutput = true;
-            turnGuidance =
-              '입력 여유가 최종 제출과 형식 교정에 필요한 공간보다 적습니다. 추가 조회 없이 지금 최종 구조화 결과를 반환하세요. 근거가 부족하면 needs_human을 반환하고 reasonDetailCode를 선택하세요.';
-            body = build();
-            remaining = limits.inputBytes - Buffer.byteLength(serializeRequest(body));
-            // The notice must never block a request that fit before it. The short form with
-            // tool_choice none is smaller than the ordinary turn guidance it replaces.
-            if (remaining < 0) {
-              turnGuidance = '지금 최종 구조화 결과를 반환하세요.';
+          // Development keeps room for the final result and one correction. Review is left as is.
+          if (reserve && remaining < reserve) {
+            const freed = compactLookups(input, isCodex, reserve * 2 - remaining);
+            if (freed.results) {
+              input = freed.input;
+              meter.compact(freed);
+              compacted += freed.results;
               body = build();
               remaining = limits.inputBytes - Buffer.byteLength(serializeRequest(body));
             }
+            // Stop exploring once lookups can no longer be traded for room.
+            if (remaining < reserve && !finalOutput && explored(input)) {
+              finalOutput = true;
+              turnGuidance =
+                '입력 여유가 최종 제출과 형식 교정에 필요한 공간보다 적습니다. 추가 조회 없이 지금 최종 구조화 결과를 반환하세요. 근거가 부족하면 needs_human을 반환하고 reasonDetailCode를 선택하세요.';
+              body = build();
+              remaining = limits.inputBytes - Buffer.byteLength(serializeRequest(body));
+              // The notice must never block a request that fit before it. The short form with
+              // tool_choice none is smaller than the ordinary turn guidance it replaces.
+              if (remaining < 0) {
+                turnGuidance = '지금 최종 구조화 결과를 반환하세요.';
+                body = build();
+                remaining = limits.inputBytes - Buffer.byteLength(serializeRequest(body));
+              }
+            }
           }
-        }
-        const hint = ' (안내 추가 전 입력 여유 ' + remaining + 'B)';
-        if (remaining >= Buffer.byteLength(hint)) {
-          const original = body;
-          body = build(hint);
-          if (!isCodex) withoutHint.set(body.messages.at(-1), original.messages.at(-1));
-        }
-        const inputBudget = meter.snapshot(correcting);
-        correcting = false;
-        input = isCodex ? body.input.slice(0, -1) : body.messages;
-        nextMessage = undefined;
-        const data = await call(agent, body, mode, turn, inputBudget).catch((error) => {
-          // A refused request also discards the submissions. Report what they covered.
-          if (
-            error instanceof Halt &&
-            (error.code === 'input_limit' ||
-              (Number.isFinite(available) && error.code === 'budget_exhausted')) &&
-            mode === 'development'
-          )
-            Object.assign(error, { progress: progress() });
+          const hint = ' (안내 추가 전 입력 여유 ' + remaining + 'B)';
+          if (remaining >= Buffer.byteLength(hint)) {
+            const original = body;
+            body = build(hint);
+            if (!isCodex) withoutHint.set(body.messages.at(-1), original.messages.at(-1));
+          }
+          const inputBudget = meter.snapshot(correcting);
+          correcting = false;
+          input = isCodex ? body.input.slice(0, -1) : body.messages;
+          nextMessage = undefined;
+          const data = await call(agent, body, mode, turn, inputBudget).catch((error) => {
+            // A refused request also discards the submissions. Report what they covered.
+            if (
+              error instanceof Halt &&
+              (error.code === 'input_limit' ||
+                (Number.isFinite(available) && error.code === 'budget_exhausted')) &&
+              mode === 'development'
+            )
+              Object.assign(error, { progress: progress() });
+            log(
+              JSON.stringify({
+                agent,
+                mode,
+                model,
+                turn,
+                ok: false,
+                requestId: error.requestId,
+                elapsedMs: Math.round(performance.now() - started),
+              }),
+            );
+            if (error instanceof Halt && error.code === 'input_limit' && reserve)
+              error.message += compacted
+                ? ` 이전 조회 결과 ${compacted}건을 줄였지만 지침과 이슈, 최신 조회 결과, 모델 응답만으로 상한을 넘습니다.`
+                : ' 줄일 수 있는 이전 조회 결과가 없습니다.';
+            throw error;
+          });
+          const usage = modelUsageFields(data.usage);
           log(
             JSON.stringify({
               agent,
               mode,
               model,
               turn,
-              ok: false,
-              requestId: error.requestId,
+              usage,
               elapsedMs: Math.round(performance.now() - started),
             }),
           );
-          if (error instanceof Halt && error.code === 'input_limit' && reserve)
-            error.message += compacted
-              ? ` 이전 조회 결과 ${compacted}건을 줄였지만 지침과 이슈, 최신 조회 결과, 모델 응답만으로 상한을 넘습니다.`
-              : ' 줄일 수 있는 이전 조회 결과가 없습니다.';
-          throw error;
-        });
-        const usage = modelUsageFields(data.usage);
-        log(
-          JSON.stringify({
-            agent,
-            mode,
-            model,
-            turn,
-            usage,
-            elapsedMs: Math.round(performance.now() - started),
-          }),
-        );
-        if (
-          data.incomplete_details?.reason === 'max_output_tokens' ||
-          data.stop_reason === 'max_tokens'
-        )
-          // A truncated response is never parsed, applied or counted as a submission.
-          throw Object.assign(
-            new Halt('output_limit', `${agents[agent].name} 응답이 출력 토큰 한도에 도달했습니다.`),
-            { outputLimitReached: true, limit: limits.outputTokens, progress: progress() },
-          );
-        let text;
-        let remember;
-        if (isCodex) {
-          const output = data.output ?? [];
-          if (data.status !== 'completed') throw new Error('Codex 응답이 완료되지 않았습니다.');
-          const calls = output.filter(({ type }) => type === 'function_call');
-          if (calls.length) {
-            if (finalOutput) throw new Error('최종 요청에서 도구를 호출했습니다.');
-            meter.response(output);
-            input.push(
-              ...output,
-              ...calls.map(({ name, arguments: args, call_id }) => ({
-                type: 'function_call_output',
-                call_id,
-                output: invokeTool(meter, inspect, name, parseJSON(args), false),
-              })),
+          if (
+            data.incomplete_details?.reason === 'max_output_tokens' ||
+            data.stop_reason === 'max_tokens'
+          )
+            // A truncated response is never parsed, applied or counted as a submission.
+            throw Object.assign(
+              new Halt(
+                'output_limit',
+                `${agents[agent].name} 응답이 출력 토큰 한도에 도달했습니다.`,
+              ),
+              { outputLimitReached: true, limit: limits.outputTokens, progress: progress() },
             );
-            continue;
-          }
-          text = output
-            .flatMap(({ content }) => content ?? [])
-            .filter(({ type }) => type === 'output_text')
-            .map(({ text }) => text)
-            .join('');
-          remember = () => {
-            meter.response(output);
-            input.push(...output);
-          };
-        } else {
-          const output = data.content ?? [];
-          remember = () => {
-            const content = claudeAssistantContent(output);
-            meter.response(content);
-            input.push({
-              role: 'assistant',
-              content,
-            });
-          };
-          if (data.stop_reason === 'tool_use') {
-            if (finalOutput) throw new Error('최종 요청에서 도구를 호출했습니다.');
-            const calls = output.filter(({ type }) => type === 'tool_use');
-            if (!calls.length) throw new Error('Claude 도구 호출 응답에 실행할 도구가 없습니다.');
-            remember();
-            input.push({
-              role: 'user',
-              content: calls.map(({ name, input: args, id }) => ({
-                type: 'tool_result',
-                tool_use_id: id,
-                content: invokeTool(meter, inspect, name, args, true),
-              })),
-            });
-            continue;
-          }
-          if (data.stop_reason !== 'end_turn')
-            throw new Error('Claude 응답이 완료되지 않았습니다.');
-          text = output
-            .filter(({ type }) => type === 'text')
-            .map(({ text }) => text)
-            .join('');
-        }
-
-        let value;
-        try {
-          value = parseJSON(text);
-          const result = verifyResult(value);
-          if (
-            (requiredStatus && result.status !== requiredStatus) ||
-            originalFindings.some(
-              (finding) =>
-                !result.findings?.some(
-                  ({ path, defect, level }) =>
-                    (!finding.level || level === finding.level) &&
-                    path === finding.path &&
-                    defect.trim() === finding.defect.trim(),
-                ),
-            )
-          )
-            throw new Error('형식 교정에서 기존 중단 결정과 리뷰 지적을 보존해야 합니다.');
-          if (mode === 'development' && result.status !== 'needs_human') {
-            const total = submitted.length + result.edits.length;
-            if (total > limits.edits)
-              throw new Error(
-                `누적 edits ${total}개 제출(이전 중간 제출 ${submitted.length}개 포함), 최대 ${limits.edits}개입니다. 이번 응답의 편집만 다시 제출하세요.`,
+          let text;
+          let remember;
+          if (isCodex) {
+            const output = data.output ?? [];
+            if (data.status !== 'completed')
+              throw new FormatError('Codex 응답이 완료되지 않았습니다.');
+            const calls = output.filter(({ type }) => type === 'function_call');
+            if (calls.length) {
+              if (finalOutput) throw new FormatError('최종 요청에서 도구를 호출했습니다.');
+              meter.response(output);
+              input.push(
+                ...output,
+                ...calls.map(({ name, arguments: args, call_id }) => ({
+                  type: 'function_call_output',
+                  call_id,
+                  output: invokeTool(meter, inspect, name, parseJSON(args), false),
+                })),
               );
+              continue;
+            }
+            text = output
+              .flatMap(({ content }) => content ?? [])
+              .filter(({ type }) => type === 'output_text')
+              .map(({ text }) => text)
+              .join('');
+            remember = () => {
+              meter.response(output);
+              input.push(...output);
+            };
+          } else {
+            const output = data.content ?? [];
+            remember = () => {
+              const content = claudeAssistantContent(output);
+              meter.response(content);
+              input.push({
+                role: 'assistant',
+                content,
+              });
+            };
+            if (data.stop_reason === 'tool_use') {
+              if (finalOutput) throw new FormatError('최종 요청에서 도구를 호출했습니다.');
+              const calls = output.filter(({ type }) => type === 'tool_use');
+              if (!calls.length)
+                throw new FormatError('Claude 도구 호출 응답에 실행할 도구가 없습니다.');
+              remember();
+              input.push({
+                role: 'user',
+                content: calls.map(({ name, input: args, id }) => ({
+                  type: 'tool_result',
+                  tool_use_id: id,
+                  content: invokeTool(meter, inspect, name, args, true),
+                })),
+              });
+              continue;
+            }
+            if (data.stop_reason !== 'end_turn')
+              throw new FormatError('Claude 응답이 완료되지 않았습니다.');
+            text = output
+              .filter(({ type }) => type === 'text')
+              .map(({ text }) => text)
+              .join('');
           }
-          if (result.status === 'completed' && submitted.length)
-            return { ...result, edits: [...submitted, ...result.edits] };
-          if (result.status !== 'in_progress') return result;
-        } catch (error) {
-          if (
-            error instanceof Halt ||
-            corrected ||
-            finalTurn ||
-            (mode === 'review' &&
-              !['pass', 'changes_requested', 'needs_human'].includes(value?.status))
-          )
-            throw error;
-          corrected = true;
-          correcting = true;
-          if (value?.status === 'needs_human' || value?.status === 'changes_requested')
-            requiredStatus = value.status;
-          const findings = Array.isArray(value?.findings) ? value.findings : [];
-          originalFindings = findings.filter(
-            (finding) =>
-              typeof finding?.path === 'string' &&
-              typeof finding.defect === 'string' &&
-              finding.defect.trim(),
-          );
-          // A formatting retry must never turn a blocking or unclassified finding into a pass.
-          if (findings.some((f) => f?.level === 'operational') || value?.verdict === 'hold')
-            requiredStatus = 'needs_human';
-          else if (
-            !requiredStatus &&
-            (findings.some((f) => !['improvement', 'suggestion'].includes(f?.level)) ||
-              ['minor', 'major'].includes(value?.verdict))
-          )
-            requiredStatus = 'changes_requested';
-          const correction = requiredStatus ? ` 상태는 ${requiredStatus}로 유지하세요.` : '';
-          nextMessage = `출력 형식만 수정하세요. ${error.message}${correction} 기존 리뷰 지적은 모두 유지하세요.`;
-          meter.correction(nextMessage);
+
+          let value;
+          try {
+            value = parseJSON(text);
+            const result = verifyResult(value);
+            if (
+              (requiredStatus && result.status !== requiredStatus) ||
+              originalFindings.some(
+                (finding) =>
+                  !result.findings?.some(
+                    ({ path, defect, level }) =>
+                      (!finding.level || level === finding.level) &&
+                      path === finding.path &&
+                      defect.trim() === finding.defect.trim(),
+                  ),
+              )
+            )
+              throw new FormatError('형식 교정에서 기존 중단 결정과 리뷰 지적을 보존해야 합니다.');
+            if (mode === 'development' && result.status !== 'needs_human') {
+              const total = submitted.length + result.edits.length;
+              if (total > limits.edits)
+                throw new FormatError(
+                  `누적 edits ${total}개 제출(이전 중간 제출 ${submitted.length}개 포함), 최대 ${limits.edits}개입니다. 이번 응답의 편집만 다시 제출하세요.`,
+                );
+            }
+            if (result.status === 'completed' && submitted.length)
+              return { ...result, edits: [...submitted, ...result.edits] };
+            if (result.status !== 'in_progress') return result;
+          } catch (error) {
+            if (error instanceof Halt || !(error instanceof FormatError)) throw error;
+            if (
+              corrected ||
+              finalTurn ||
+              (mode === 'review' &&
+                !['pass', 'changes_requested', 'needs_human'].includes(value?.status))
+            )
+              throw invalidResult(error.message);
+            corrected = true;
+            correcting = true;
+            if (value?.status === 'needs_human' || value?.status === 'changes_requested')
+              requiredStatus = value.status;
+            const findings = Array.isArray(value?.findings) ? value.findings : [];
+            originalFindings = findings.filter(
+              (finding) =>
+                typeof finding?.path === 'string' &&
+                typeof finding.defect === 'string' &&
+                finding.defect.trim(),
+            );
+            // A formatting retry must never turn a blocking or unclassified finding into a pass.
+            if (findings.some((f) => f?.level === 'operational') || value?.verdict === 'hold')
+              requiredStatus = 'needs_human';
+            else if (
+              !requiredStatus &&
+              (findings.some((f) => !['improvement', 'suggestion'].includes(f?.level)) ||
+                ['minor', 'major'].includes(value?.verdict))
+            )
+              requiredStatus = 'changes_requested';
+            const correction = requiredStatus ? ` 상태는 ${requiredStatus}로 유지하세요.` : '';
+            nextMessage = `출력 형식만 수정하세요. ${error.message}${correction} 기존 리뷰 지적은 모두 유지하세요.`;
+            meter.correction(nextMessage);
+            remember();
+            continue;
+          }
+          // Only in_progress reaches here. A model's explicit needs_human stays distinct.
+          if (finalTurn)
+            throw Object.assign(
+              new Halt(
+                'budget_exhausted',
+                '개발 에이전트가 호출 한도 안에 수정안을 완성하지 못했습니다.',
+              ),
+              { progress: progress() },
+            );
+          if (value.edits.length) {
+            submitted.push(...value.edits);
+            submissions++;
+          }
           remember();
-          continue;
+          nextMessage = submitted.length
+            ? `같은 작업을 이어가세요. 지금까지 in_progress로 제출한 편집 ${submitted.length}개는 순서대로 누적됐습니다. 다시 보내지 말고 그 결과를 기준으로 남은 편집만 제출하세요. 누적 편집은 합쳐서 최대 ${limits.edits}개이며 completed를 제출할 때 한 번에 적용·검증됩니다.`
+            : '같은 작업을 이어가세요. 아직 제출된 편집이 없습니다. 완성된 단위의 편집은 in_progress로 먼저 제출할 수 있고, 모두 끝나면 completed로 남은 편집을 제출하세요.';
         }
-        // Only in_progress reaches here. A model's explicit needs_human stays distinct.
-        if (finalTurn)
-          throw Object.assign(
-            new Halt(
-              'budget_exhausted',
-              '개발 에이전트가 호출 한도 안에 수정안을 완성하지 못했습니다.',
-            ),
-            { progress: progress() },
-          );
-        if (value.edits.length) {
-          submitted.push(...value.edits);
-          submissions++;
-        }
-        remember();
-        nextMessage = submitted.length
-          ? `같은 작업을 이어가세요. 지금까지 in_progress로 제출한 편집 ${submitted.length}개는 순서대로 누적됐습니다. 다시 보내지 말고 그 결과를 기준으로 남은 편집만 제출하세요. 누적 편집은 합쳐서 최대 ${limits.edits}개이며 completed를 제출할 때 한 번에 적용·검증됩니다.`
-          : '같은 작업을 이어가세요. 아직 제출된 편집이 없습니다. 완성된 단위의 편집은 in_progress로 먼저 제출할 수 있고, 모두 끝나면 completed로 남은 편집을 제출하세요.';
+        throw Object.assign(
+          new Halt(
+            'budget_exhausted',
+            'AI의 저장소 탐색 최대 횟수에 도달했습니다. Issue 범위를 좁힌 뒤 수동 재개하세요.',
+          ),
+          mode === 'development' ? { progress: progress() } : {},
+        );
+      } catch (error) {
+        if (error instanceof FormatError) throw invalidResult(error.message);
+        throw error;
       }
-      throw new Error(
-        'AI의 저장소 탐색 최대 횟수에 도달했습니다. Issue 범위를 좁힌 뒤 수동 재개하세요.',
-      );
     },
   };
 }
@@ -604,7 +624,7 @@ function parseJSON(text) {
   try {
     return JSON.parse(text);
   } catch {
-    throw new Error('AI가 유효한 JSON을 반환하지 않았습니다.');
+    throw new FormatError('AI가 유효한 JSON을 반환하지 않았습니다.');
   }
 }
 
