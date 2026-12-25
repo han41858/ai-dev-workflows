@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { reconcile } from '../src/reconcile.ts';
+import { reconcile } from './v2-reconcile.ts';
 import { encode } from '../src/github/journal.ts';
 import { GitHub } from '../src/github/client.ts';
 import { planFor, scope } from '../src/session.ts';

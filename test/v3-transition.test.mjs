@@ -1,38 +1,26 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture } from './v3-fixture.mjs';
-import { run } from '../src/pipeline.ts';
-import { selectEngine } from '../src/v3/route.ts';
+import { run } from './v2-pipeline.ts';
 import { decode } from '../src/github/journal.ts';
 
-const select = (f, enabled = 'true', list = '7', grant = true) =>
-  selectEngine(f.rt.repo, f.rt.issue, f.rt.key, enabled, list, grant);
-test('신규 승인과 정확한 선택이 모두 필요하며 진입 중단은 v2 대체 실행을 막는다', async (t) => {
+test('선택 변수 없이 신규 승인만 시작하고 미승인 요청은 모델을 호출하지 않는다', async (t) => {
   const f = fixture(t);
-  assert.equal(await select(f, 'true', '17,70'), 'v2');
-  assert.equal(await select(f, 'true', '7', false), undefined);
-  assert.equal(await select(f, 'true', '17, 7'), 'v3');
-  await assert.rejects(select(f, 'false'), { code: 'admission_closed' });
-  await assert.rejects(select(f, 'true', '*'), { code: 'selection' });
+  await f.run('issue', { triggerLabel: undefined });
   assert.equal(f.local.modelCalls, 0);
+  assert.equal((await f.run()).action, 'queue_merge');
 });
-test('선택 설치 전 개발을 시작한 v2는 기존 기록으로 한 번만 완료한다', async (t) => {
+test('기존 v2는 서명과 사용량을 바꾸지 않고 실행을 거절한다', async (t) => {
   const f = fixture(t);
   const s = await run(f.rt, 'develop', f.hooks);
   const before = f.local.comment.body;
-  assert.equal(await select(f), 'v2');
-  assert.equal(before, f.local.comment.body);
   await assert.rejects(f.run(), { code: 'checkpoint_legacy' });
   assert.equal(before, f.local.comment.body);
-  const done = await run(f.rt, 'complete', f.hooks);
-  assert.equal(done.status, 'completed');
-  assert.equal(done.counts.requests, s.counts.requests);
-  assert.equal(f.local.mergeCount, 1);
-  assert.equal(f.local.closeCount, 1);
+  assert.equal(f.local.modelCalls, s.counts.requests);
+  assert.equal(f.local.mergeCount, 0);
 });
-test('신규 진입 중단 뒤 v3의 미확정 머지만 대조하고 v2로 재실행하지 않는다', async (t) => {
+test('응답 유실 뒤 v3의 미확정 머지만 대조하고 v2로 재실행하지 않는다', async (t) => {
   const f = fixture(t);
-  assert.equal(await select(f), 'v3');
   await f.run();
   const { repo, key } = f.rt,
     call = repo.call;
@@ -50,7 +38,6 @@ test('신규 진입 중단 뒤 v3의 미확정 머지만 대조하고 v2로 재�
   lost = false;
   const pending = await f.read();
   assert.equal(pending.execution.pending.kind, 'merge');
-  assert.equal(await select(f, 'false', '', false), 'v3');
   await f.run('followup');
   const c = await f.read();
   assert.equal(c.execution.status, 'completed');
@@ -61,9 +48,6 @@ test('신규 진입 중단 뒤 v3의 미확정 머지만 대조하고 v2로 재�
   assert.equal(f.local.closeCount, 1);
   const before = f.local.comment.body;
   assert.throws(() => decode(before, repo.repo, 7, key), { code: 'state_incompatible' });
-  await assert.rejects(selectEngine(repo, 7, '?'.repeat(32), 'true', '7', true), {
-    code: 'state_incompatible',
-  });
   assert.equal(f.local.comment.body, before);
 });
 for (const moved of [false, true])
@@ -85,7 +69,6 @@ for (const moved of [false, true])
         };
         if (engine === 'v2') await run(f.rt, 'develop', f.hooks);
         else {
-          await select(f);
           await f.run();
         }
         if (moved) f.local.advance();
@@ -126,7 +109,7 @@ for (const moved of [false, true])
       },
     );
 
-test('혼합 대조는 기존 v2 실행을 원래 체크포인트로 한 번만 인계한다', async (t) => {
+test('대조에서 기존 v2를 다시 실행하지 않는다', async (t) => {
   const { handoff } = await import('./reconciliation-fixtures.mjs');
   const { reconcileV3 } = await import('../src/reconcile.ts');
   const f = fixture(t);
@@ -140,9 +123,7 @@ test('혼합 대조는 기존 v2 실행을 원래 체크포인트로 한 번만 
     reconcileV3(repo, config, key, policySHA, () => {}, Date.now(), { automatic: true });
   await scan();
   await scan();
-  assert.equal(posted.length, 1);
-  assert.equal(posted[0].inputs.issue, '7');
-  assert.equal(await select(f), 'v2');
+  assert.equal(posted.length, 0);
 });
 
 test('기존 v2 후속은 v3 인계 증빙만 읽고 실패한 최종 검사는 거부한다', async (t) => {
@@ -170,7 +151,7 @@ test('기존 v2 후속은 v3 인계 증빙만 읽고 실패한 최종 검사는 
 });
 
 test('v2 복귀 후 최근 종료된 v3만 건너뛰며 미결·손상 기록과 별개로 v2를 대조한다', async (t) => {
-  const { reconcile } = await import('../src/reconcile.ts');
+  const { reconcile } = await import('./v2-reconcile.ts');
   const { comment, state } = await import('./reconciliation-fixtures.mjs');
   const f = fixture(t);
   const { repo, key, config, policySHA } = f.rt;

@@ -6,7 +6,7 @@
 
 한 프로젝트에서 발견한 자동 개발 장애를 한 번 고치고, 여러 저장소가 [고정 SHA와 필요한 호출부를 갱신해](docs/updates.md) 같은 수정과 회귀 검사를 받아 쓰는 GitHub Action입니다. 공통 운영 기준은 [ai-native](https://github.com/han41858/ai-native/blob/main/docs/ai-automation.md), 설계 근거는 [이슈 31](https://github.com/han41858/ai-native/issues/31)에 있습니다.
 
-**설정 v2에서는 개발 승인이 검증 후 기본 브랜치로의 자동 머지와 이슈 종료를 포함합니다.** 수동 머지가 필요하면 개발 승인 전에 `ai:manual-merge`를 붙입니다. 기존 설치는 [전환 절차](docs/updates.md)를 확인하세요.
+**v3 엔진에서 개발 승인이 검증 후 기본 브랜치로의 자동 머지와 이슈 종료를 포함합니다.** 수동 머지가 필요하면 개발 승인 전에 `ai:manual-merge`를 붙입니다. 설정 버전 2는 유지합니다. 기존 설치는 [전환 절차](docs/v3-transition.md)를 확인하세요.
 
 [공통 모델 실행 모듈](docs/model-runtime.md)은 단일 공급자로 구조화 분석을 수행합니다. xAI 지원은 이 모듈에 한정하며 자동 개발 설정은 그대로 유지합니다.
 
@@ -27,7 +27,7 @@
 ## 시작하기
 
 - [도입과 권한 설정](docs/adoption.md) · [설정 참고](docs/configuration.md) · [운영](docs/operations.md) · [장애 대응](docs/troubleshooting.md) · [버전 갱신과 복귀](docs/updates.md) · [공통 동기화](docs/sync.md)
-- 엔진 기여자용 [검토 지침](docs/engine-review.md) · [v3 설계 제안](docs/v3-design.md) · [v3 신규 작업 선택과 복귀](docs/v3-transition.md)
+- 엔진 기여자용 [검토 지침](docs/engine-review.md) · [v3 설계 제안](docs/v3-design.md) · [v3 일괄 전환과 복귀](docs/v3-transition.md)
 - [수동 머지 예제](examples/manual/ai-development.json)는 `ai:manual-merge`와 `ai:develop:claude`를 함께 사용하는 시나리오입니다. [자동 머지 예제](examples/automatic/ai-development.json)는 `ai:develop`을 사용합니다. 두 예제 모두 실제 역할과 보류 여부는 이슈 라벨로 결정합니다.
 - 자동화 코드는 이 저장소에서 관리합니다. 소비 저장소에는 프로젝트 정책과 CI, [호출부](templates)만 둡니다.
 

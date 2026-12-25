@@ -34,23 +34,6 @@ function recovery(s: State, limits?: Limits) {
     '을 입력하면 개발을 한 번 더 승인할 수 있습니다.';
   const sequence = s.reasonCode === 'sequence_changed';
   const restore = sequence ? '원래 순서와 선행 관계를 복원하세요. ' : '';
-  if (
-    sequence &&
-    !s.base &&
-    !s.head &&
-    !s.pullNumber &&
-    !s.pending &&
-    s.status === 'needs_human' &&
-    (!limits ||
-      ((s.counts.development_runs ?? 0) < limits.attempts &&
-        (s.counts.requests ?? 0) < limits.requests))
-  )
-    return {
-      resumable: true,
-      text:
-        restore +
-        '시작 전인 다음 순차 작업은 resume과 confirm_sequence로 전체 순서를 재확정할 수도 있습니다.',
-    };
   if (['scope_changed', 'policy_changed', 'head_changed'].includes(s.reasonCode ?? ''))
     return {
       resumable: false,

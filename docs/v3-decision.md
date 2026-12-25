@@ -1,6 +1,6 @@
 # v3 다음 행동 판정
 
-[decide](../src/v3/decide.ts)는 [판정 순서](v3-design.md#다음-행동을-고르는-순서)에 따라 행동 하나와 대상 버전, 사유 코드, 재평가 계기를 반환합니다. 기본 v2 설치는 기존 실행 흐름을 유지하며, `--mixed` 선택 설치로 진입한 v3 이슈는 [live.ts](../src/v3/live.ts)와 [execute.ts](../src/v3/execute.ts)를 통해 이 함수를 사용합니다([전환 절차](v3-transition.md)).
+[decide](../src/v3/decide.ts)는 [판정 순서](v3-design.md#다음-행동을-고르는-순서)에 따라 행동 하나와 대상 버전, 사유 코드, 재평가 계기를 반환합니다. [전환 절차](v3-transition.md)를 참고하세요.
 
 ## 입력 경계
 

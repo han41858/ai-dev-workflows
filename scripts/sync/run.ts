@@ -83,6 +83,7 @@ export async function run(
         adopted,
         config,
         guidanceOnly,
+        cutover,
         rollout: version,
       } = await snapshot(get, repo, base, src);
       if (!adopted || (metadata.fork && !config)) {
@@ -105,6 +106,11 @@ export async function run(
       }
       changed++;
       if (mode === 'preview') continue;
+      if (apply && cutover) {
+        row.pr = 'v3 수동 전환 필요';
+        waiting++;
+        continue;
+      }
       stage = mode === 'merge' ? 'inspect' : 'publish';
       const pr = await publish(
         get,

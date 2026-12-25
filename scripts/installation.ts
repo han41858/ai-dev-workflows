@@ -5,6 +5,14 @@ import { hash, isSha, parsePolicy, positive, publisherEvents, requireThat } from
 
 // SHA-256 of each supported caller after normalizing the engine pin.
 const priorDevelopmentCallers = new Map([
+  // Last standard and mixed callers, including private GHCR variants.
+  ['b45f9d48825d933f8563800fae84de45b4ff3661cc1248f5f57538c666d88c3d', 'standard'],
+  ['67a0ecbe55974e402156bd3cc5485b1c928c65319844b48e3dd01478cc92a807', 'private-ghcr'],
+  ['cd71acd598fa6f1b99aa95bb0bceb6b15fc139004691c64d9cb9ede7af047e0f', 'standard'],
+  ['ff60fa48076cd36a1c5f15af779ebdb34643731ff3aa2481ed8f70c7388af554', 'private-ghcr'],
+  ['1b3e305aa5a68e253b94486ff5680814639bb75a22ab9427435033cf9c8ac82b', 'standard'],
+  ['846a46a51774b34c8bfcdcd61fcbe56e114266ea59ac21242c14c0e1eba8c078', 'private-ghcr'],
+
   ['3e6e38995ac91f6174bb5445c7d2b56cebdbbc9dc97b9712007c75499791a929', 'standard'],
   ['3eee6d165b7079e000b361a2f55eb6e59c22448aa2bcfff22829e3fc608439bf', 'private-ghcr'],
   ['2c3159bee4c0de2bdb1123430a5d4975a031fb007477a3d01565cc00795af905', 'standard'],
@@ -24,23 +32,10 @@ const callers = ['ai-development.yml', 'ai-reconcile.yml', 'ai-compatibility.yml
 const engine = /han41858\/ai-dev-workflows@([0-9a-f]{40,64})\b/g;
 const template = (name: string) =>
   readFileSync(join(import.meta.dirname, '../templates', name), 'utf8');
-type Mode = 'v2' | 'mixed';
-function installedMode(root: string): Mode {
-  const paths = callers.slice(0, 2).map((name) => pathFor(root, 'workflows', name));
-  const mixed = paths.map(
-    (path) =>
-      existsSync(path) &&
-      /^          stage: (select|mixed-reconcile)$/m.test(readFileSync(path, 'utf8')),
-  );
-  requireThat(mixed[0] === mixed[1], 'caller', '개발과 대조 호출부의 설치 방식이 다릅니다.');
-  return mixed[0] ? 'mixed' : 'v2';
-}
-function callerTemplates(name: string, image: string, names: string[], base: string, mode: Mode) {
+function callerTemplates(name: string, image: string, names: string[], base: string) {
   // workflow_run matches the CI workflow by its display name, so the caller must carry it.
   // A replacer function keeps `$&` and similar patterns in the name literal.
-  const source = template(
-    mode === 'mixed' && callers.slice(0, 2).includes(name) ? 'v3/' + name : name,
-  ).replace(/BASE_BRANCH|CI_WORKFLOW_NAME/g, (field) =>
+  const source = template(name).replace(/BASE_BRANCH|CI_WORKFLOW_NAME/g, (field) =>
     field === 'BASE_BRANCH'
       ? base
       : names.map((name) => "'" + name.replaceAll("'", "''") + "'").join(', '),
@@ -49,7 +44,7 @@ function callerTemplates(name: string, image: string, names: string[], base: str
   const authenticated = source
     .replaceAll('      deployments: read\n', '      deployments: read\n      packages: read\n')
     .replace(
-      /^(          stage: (?:develop|complete|select|v3-followup))$/gm,
+      /^(          stage: (?:v3-issue|v3-followup))$/gm,
       "$1\n          private-ghcr: 'true'",
     );
   return [source, authenticated];
@@ -124,14 +119,10 @@ function configuration(root: string) {
     );
   }
   const caller = parse(template('ai-development.yml'));
-  const mixedCaller = parse(template('v3/ai-development.yml'));
   requireThat(
-    ['develop', 'complete'].every(
+    ['develop', 'complete', 'followup'].every(
       (id) => caller.jobs[id]['timeout-minutes'] >= c.limits.minutes + 5,
-    ) &&
-      ['develop', 'complete', 'followup', 'legacy'].every(
-        (id) => mixedCaller.jobs[id]['timeout-minutes'] >= c.limits.minutes + 5,
-      ),
+    ),
     'timeout',
     'Job 시간 안에 정리 시간을 5분 이상 남기세요.',
   );
@@ -144,27 +135,23 @@ function configuration(root: string) {
   return { config: c, names };
 }
 // Only migrate known callers or published event blocks. The complete caller must still match a template.
-function migrateCaller(
-  name: string,
-  text: string,
-  [standard, authenticated]: string[],
-  mode: Mode = 'v2',
-) {
+function migrateCaller(name: string, text: string, [standard, authenticated]: string[]) {
   if (name === 'ai-development.yml') {
-    if (mode === 'mixed') {
-      const stripHandoff = (source: string) =>
-        source.replace(/      - name: 자동 대조 인계 수신[\s\S]*?\n  complete:/, '  complete:');
-      if (text === stripHandoff(standard)) return standard;
-      if (authenticated && text === stripHandoff(authenticated)) return authenticated;
-      return text;
-    }
     const previous = priorDevelopmentCallers.get(hash(text));
     if (previous === 'standard') return standard;
     if (previous === 'private-ghcr' && authenticated) return authenticated;
   }
   if (name === 'ai-reconcile.yml') {
     // Accept the exact previous push caller, preserving the configured base and publishers.
-    const beforeHandover = standard
+    if (text === standard.replace('stage: v3-reconcile', 'stage: mixed-reconcile')) return standard;
+    const priorPush = standard
+      .replace('stage: v3-reconcile', 'stage: reconcile')
+      .replace(
+        "          (github.event.workflow_run.conclusion == 'success' ||\n           github.event.workflow_run.conclusion == 'failure')))))",
+        "          github.event.workflow_run.conclusion == 'success'))))",
+      );
+    if (text === priorPush) return standard;
+    const beforeHandover = priorPush
       .replace('closed, reopened, edited, unlabeled]', 'closed, reopened, edited]')
       .replace(
         "      (github.event_name != 'issues' || github.event.action != 'unlabeled' || github.event.label.name == 'ai:stop') &&\n",
@@ -221,23 +208,16 @@ export function checkForUpdate(root: string) {
 }
 function inspect(root: string, migrations?: Map<string, string>) {
   const { config: c, names } = configuration(root);
-  const mode = installedMode(root);
   const refs = new Set<string>();
   for (const name of callers) {
     const content = readWorkflow(root, name);
-    const templates = callerTemplates(name, c.image, names, c.base, mode);
+    const templates = callerTemplates(name, c.image, names, c.base);
     const normalized = content.replace(engine, (_m, ref) => {
       requireThat(isSha(ref), 'pin', '전체 커밋 SHA를 지정하세요.');
       refs.add(ref);
       return 'han41858/ai-dev-workflows@ENGINE_SHA';
     });
-    const target =
-      migrations &&
-      (mode === 'v2' ||
-        (mode === 'mixed' && name === 'ai-development.yml') ||
-        name === 'ai-compatibility.yml')
-        ? migrateCaller(name, normalized, templates, mode)
-        : normalized;
+    const target = migrations ? migrateCaller(name, normalized, templates) : normalized;
     requireThat(
       templates.includes(target) &&
         content !== normalized &&
@@ -249,26 +229,21 @@ function inspect(root: string, migrations?: Map<string, string>) {
       migrations?.set('.github/workflows/' + name, withPin(target, [...refs][0]));
   }
   requireThat(refs.size === 1, 'version', '모든 호출부를 같은 SHA로 갱신하세요.');
-  return { mode, config: c, pin: [...refs][0] };
+  return { mode: 'v3', config: c, pin: [...refs][0] };
 }
-export function install(root: string, pin: string, updates = false, requested?: Mode) {
+export function install(root: string, pin: string, updates = false) {
   requireThat(isSha(pin), 'pin', '전체 SHA가 필요합니다.');
   const { config: c, names } = configuration(root);
-  const mode = installedMode(root);
-  const nextMode = requested ?? mode;
+
   const changes = new Map<string, string>();
   for (const name of [...callers, ...(updates ? ['dependabot.yml'] : [])]) {
     const path = name === 'dependabot.yml' ? pathFor(root, name) : pathFor(root, 'workflows', name);
     const original = existsSync(path) ? readFileSync(path, 'utf8') : undefined;
-    const templates = callerTemplates(name, c.image, names, c.base, mode);
+    const templates = callerTemplates(name, c.image, names, c.base);
     const unpinned = original?.replace(engine, 'han41858/ai-dev-workflows@ENGINE_SHA');
-    const normalized =
-      unpinned && (mode === 'v2' || (mode === 'mixed' && name === 'ai-development.yml'))
-        ? migrateCaller(name, unpinned, templates, mode)
-        : unpinned;
+    const normalized = unpinned && migrateCaller(name, unpinned, templates);
     const source = templates.find((text) => text === normalized) ?? templates[0];
-    const variant = templates.indexOf(source);
-    const next = withPin(callerTemplates(name, c.image, names, c.base, nextMode)[variant], pin);
+    const next = withPin(source, pin);
     if (original === next) continue;
     // Only the generated single CI name may differ after the required CI workflow is renamed.
     // A list the project extended is its own change and is kept as a conflict.

@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import https from 'node:https';
 import { Readable } from 'node:stream';
 import { GitHub } from '../src/github/client.ts';
-import { run } from '../src/pipeline.ts';
+import { run } from './v2-pipeline.ts';
 import { decode } from '../src/github/journal.ts';
 import { project } from './fixtures.mjs';
 

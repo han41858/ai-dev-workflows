@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { run } from '../src/pipeline.ts';
+import { run } from './v2-pipeline.ts';
 import { decode } from '../src/github/journal.ts';
 import { hash } from '../src/policy.ts';
 import { relationHash } from '../src/v3/decide.ts';

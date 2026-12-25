@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { reconcile, resumeReason, reconcileSignal } from '../src/reconcile.ts';
+import { reconcile, resumeReason, reconcileSignal } from './v2-reconcile.ts';
 import { Journal, encode, decode } from '../src/github/journal.ts';
 import { GitHub } from '../src/github/client.ts';
 import { planFor, scope } from '../src/session.ts';
-import { run } from '../src/pipeline.ts';
+import { run } from './v2-pipeline.ts';
 import { Halt, hash } from '../src/policy.ts';
 import { project } from './fixtures.mjs';
 import {
@@ -227,7 +227,7 @@ test('같은 PR·저장소·HEAD의 최신 CI 시도와 모든 필수 Job 결과
 });
 
 test('상위 조율은 개별 승인과 동일한 순서·머지 증빙이 있는 작업만 완료로 집계한다', async (t) => {
-  const { summarize } = await import('../src/reconcile.ts');
+  const { summarize } = await import('./v2-reconcile.ts');
   const { hash } = await import('../src/policy.ts');
   const parent = {
     number: 11,
@@ -556,7 +556,7 @@ for (const handover of [false, true])
     (handover ? '수동 인계' : '별도 PR') +
       ' · 순차 선행 직접 완료는 다음 작업과 진행표에만 반영하고 재확정·부모 종료를 허용하지 않는다',
     async () => {
-      const { summarize } = await import('../src/reconcile.ts');
+      const { summarize } = await import('./v2-reconcile.ts');
       const { hash } = await import('../src/policy.ts');
       const { api, policy, child, prev, next } = handover ? handoverFixture() : directFixture();
       const parent = { ...issue, number: 11, labels: [{ name: 'ai:sequential' }] };

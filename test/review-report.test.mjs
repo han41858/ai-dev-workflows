@@ -4,7 +4,7 @@ import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { encode } from '../src/github/journal.ts';
 import { recordReview, reviewBody } from '../src/review-report.ts';
-import { run } from '../src/pipeline.ts';
+import { run } from './v2-pipeline.ts';
 import { project } from './fixtures.mjs';
 import { validateReview } from '../src/model/models.mjs';
 

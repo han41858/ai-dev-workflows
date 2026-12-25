@@ -1,4 +1,3 @@
-import { targetPreview } from './outcome.ts';
 import { CheckpointJournal } from './github/checkpoint.ts';
 import { completion } from './v3/completion.ts';
 import {
@@ -11,7 +10,6 @@ import {
 } from './dependencies.ts';
 import {
   charge,
-  canExtendDevelopment,
   hash,
   positive,
   proof,
@@ -53,141 +51,6 @@ export interface Runtime {
   triggerLabel?: string;
   policySHA: string;
 }
-export async function start(rt: Runtime, mode: 'develop' | 'complete') {
-  const { config: c, repo, issue: n, key, runId, attempt } = rt;
-  requireThat(
-    positive(n) && positive(runId) && positive(attempt),
-    'identity',
-    '이슈와 실행 번호가 필요합니다.',
-  );
-  const journal = new Journal(repo, n, key);
-  const prior = await journal.load();
-  // The issue queue may deliver a second wake-up after an earlier one made progress.
-  if (
-    mode === 'develop' &&
-    rt.checkpoint &&
-    (!prior || hash(JSON.stringify(prior)) !== rt.checkpoint)
-  )
-    return;
-  if (rt.developmentAttempt)
-    requireThat(
-      mode === 'develop' &&
-        rt.resume &&
-        attempt === 1 &&
-        !rt.reviewHead &&
-        !rt.ciAttempt &&
-        !rt.sequence &&
-        prior &&
-        rt.developmentAttempt === prior.runId + '/' + prior.attempt &&
-        canExtendDevelopment(prior, c.limits),
-      'manual_input',
-      '미게시 개발 한도를 소진한 최신 실행 ID와 시도 번호를 확인하세요.',
-    );
-  if (rt.reviewHead || rt.note || rt.ciAttempt || rt.sequence)
-    requireThat(
-      mode === 'develop' && rt.resume && prior && !prior.pending,
-      'manual_input',
-      '기존 실행의 상태와 승인 범위를 확인하세요.',
-    );
-  if (rt.followUp && !prior?.pullNumber) return;
-  const issue = await repo.call('/issues/' + n);
-  targetPreview(repo, n, Array.isArray(issue.labels) && has(issue, 'preview'));
-  requireThat(!issue.pull_request, 'not_issue', 'PR은 개발 대상이 아닙니다.');
-  if (
-    prior?.status === 'completed' ||
-    (!prior && (issue.state !== 'open' || !developmentLabel(issue) || has(issue, 'ai:stop')))
-  )
-    return;
-  // Existing labels are not evidence of a new grant under this workflow version.
-  if (
-    !prior &&
-    (mode !== 'develop' || attempt !== 1 || rt.triggerLabel !== developmentLabel(issue))
-  )
-    return;
-  if (
-    prior &&
-    !rt.resume &&
-    ['needs_human', 'failed', 'stopped', 'ci_failed'].includes(prior.status)
-  )
-    return;
-  // v2 uses the signed interruption's updatedAt as its time evidence. Keep a late
-  // resume out of the saving/error path, even when GitHub evidence is still settling.
-  // Only the original merged candidate can need engine completion here. Pending writes
-  // always go through reconcile. Dependency verification stays in assessCompletion.
-  if (
-    prior &&
-    c.dependencies?.githubCompletion &&
-    issue.state === 'closed' &&
-    issue.state_reason === 'completed' &&
-    ['needs_human', 'failed', 'ci_failed'].includes(prior.status) &&
-    !prior.pending &&
-    !prior.mergedSha
-  ) {
-    const pr =
-      prior.pullNumber && prior.head ? await repo.call('/pulls/' + prior.pullNumber) : undefined;
-    if (
-      !pr ||
-      pr.number !== prior.pullNumber ||
-      pr.merged !== true ||
-      pr.head?.sha !== prior.head
-    ) {
-      if (process.env.GITHUB_STEP_SUMMARY)
-        appendFileSync(
-          process.env.GITHUB_STEP_SUMMARY,
-          '이슈 #' +
-            n +
-            ' · 완료로 닫힌 이슈의 중단 기록과 사용량을 보존했습니다. 선행 조건 충족 여부는 후속 작업 대조에서 확인하세요.\n',
-        );
-      return;
-    }
-  }
-  const label = developmentLabel(issue);
-  const grant = label && (await approval(repo, issue, label));
-  requireThat(prior || grant, 'unapproved', '개발 승인자를 확인할 수 없습니다.');
-  const s: State = prior ?? {
-    version: 1,
-    repo: c.repository,
-    issue: n,
-    runId,
-    attempt,
-    scope: scope(issue),
-    approval: grant!.id,
-    policy: rt.policySHA,
-    developer: label === 'ai:develop' ? 'codex' : 'claude',
-    status: 'queued',
-    phase: 'preflight',
-    counts: {},
-    updatedAt: '',
-  };
-  if (
-    mode === 'develop' &&
-    rt.resume &&
-    prior?.status === 'stopped' &&
-    !has(issue, 'ai:stop') &&
-    grant?.stopId
-  ) {
-    s.confirmedStop = grant.stopId;
-  }
-  // Remove old free-form hold text only after verifying the signed checkpoint.
-  if (
-    !s.reasonDetailCode &&
-    (s.reasonCode === 'developer_blocked' || s.reasonCode === 'review_blocked')
-  )
-    s.reason = s.reason?.replace(/^((?:개발자|리뷰어)가 사람 확인을 요청했습니다\.).*$/s, '$1');
-  if (s.reviewReport && !s.reviewReport.structuredHolds) {
-    if (s.reviewReport.body.startsWith('## ⚪ 판단 보류')) delete s.reviewReport;
-    else
-      s.reviewReport.history = s.reviewReport.history.filter(
-        (line) => !line.includes(' · ⚪ 판단 보류 · '),
-      );
-  }
-  const session = new Session(rt, journal, s);
-  s.runId = runId;
-  s.attempt = attempt;
-  delete s.model;
-  return session;
-}
-
 export class Session {
   manualStarted = false;
   reviewChanged = false;

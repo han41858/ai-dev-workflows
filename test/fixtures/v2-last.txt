@@ -1,0 +1,112 @@
+name: AI 자동 개발
+run-name: 'AI 자동 개발 · 이슈 #${{ github.event.issue.number || inputs.issue }}'
+
+on:
+  issues:
+    types: [labeled, unlabeled]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: 이슈 번호
+        type: number
+        required: true
+      resume:
+        description: 사람 확인 후 수동 재개
+        type: boolean
+        default: false
+      checkpoint:
+        description: 자동 대조 전용 상태 식별자 (수동 실행 시 비움)
+        type: string
+      development_note:
+        description: 수동 재개 시 개발자가 참고할 메모
+        type: string
+      manual_development_attempt:
+        description: 미게시 개발 한도 소진 후 1회 추가 승인할 실행 ID/시도 번호
+        type: string
+      review_head:
+        description: 실행 한도 소진 후 독립 리뷰를 한 번 더 요청할 전체 HEAD SHA
+        type: string
+      manual_ci_attempt:
+        description: 추가 수정할 최신 실패 CI의 실행 ID/시도 번호
+        type: string
+      confirm_sequence:
+        description: 다음 하위 작업의 순서 재확정 (상위번호/쉼표로 구분한 전체 하위 번호)
+        type: string
+
+permissions: {}
+concurrency:
+  group: ai-issue-${{ github.event.issue.number || inputs.issue }}
+  queue: max
+
+jobs:
+  develop:
+    name: 개발 및 독립 리뷰
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.action == 'labeled' && (github.event.label.name == 'ai:develop' || github.event.label.name == 'ai:develop:claude')) ||
+       (github.event.action == 'unlabeled' &&
+        (github.event.label.name == 'preview' || github.event.label.name == 'ai:manual-merge') &&
+        (contains(github.event.issue.labels.*.name, 'ai:develop') || contains(github.event.issue.labels.*.name, 'ai:develop:claude'))))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment: ai-development
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+      actions: read
+      deployments: read
+    outputs:
+      ready: ${{ steps.develop.outputs.ready }}
+    steps:
+      - name: 승인된 이슈 개발
+        id: develop
+        uses: han41858/ai-dev-workflows@ENGINE_SHA
+        with:
+          stage: develop
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AI_STATE_KEY: ${{ secrets.AI_STATE_KEY }}
+          AI_GITHUB_TOKEN: ${{ secrets.AI_GITHUB_TOKEN }}
+          AI_CODEX_MODEL: ${{ vars.AI_CODEX_MODEL }}
+          AI_CLAUDE_MODEL: ${{ vars.AI_CLAUDE_MODEL }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - name: 자동 대조 인계 수신
+        if: >-
+          github.event_name == 'workflow_dispatch' &&
+          github.actor == 'github-actions[bot]' &&
+          github.triggering_actor == 'github-actions[bot]' &&
+          inputs.checkpoint != '' &&
+          steps.develop.outputs.ready == 'true'
+        run: echo '자동 대조 인계를 확인했습니다.'
+  complete:
+    name: 기준 확인 및 머지
+    needs: develop
+    if: needs.develop.outputs.ready == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment: ai-development
+    concurrency:
+      group: ai-merge-${{ github.event.repository.default_branch }}
+      queue: max
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+      actions: read
+      deployments: read
+    steps:
+      - name: 현재 HEAD의 검증과 승인 재확인
+        uses: han41858/ai-dev-workflows@ENGINE_SHA
+        with:
+          stage: complete
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AI_STATE_KEY: ${{ secrets.AI_STATE_KEY }}
+          AI_GITHUB_TOKEN: ${{ secrets.AI_GITHUB_TOKEN }}
+          AI_CODEX_MODEL: ${{ vars.AI_CODEX_MODEL }}
+          AI_CLAUDE_MODEL: ${{ vars.AI_CLAUDE_MODEL }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

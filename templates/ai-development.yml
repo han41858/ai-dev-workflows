@@ -10,13 +10,13 @@ on:
         description: 이슈 번호
         type: number
         required: true
+      checkpoint:
+        description: 후속 대조 전용 요청 식별자 (수동 실행 시 비워 두세요)
+        type: string
       resume:
         description: 사람 확인 후 수동 재개
         type: boolean
         default: false
-      checkpoint:
-        description: 자동 대조 전용 상태 식별자 (수동 실행 시 비움)
-        type: string
       development_note:
         description: 수동 재개 시 개발자가 참고할 메모
         type: string
@@ -29,8 +29,8 @@ on:
       manual_ci_attempt:
         description: 추가 수정할 최신 실패 CI의 실행 ID/시도 번호
         type: string
-      confirm_sequence:
-        description: 다음 하위 작업의 순서 재확정 (상위번호/쉼표로 구분한 전체 하위 번호)
+      abandon_reservation:
+        description: 미확정 예약을 포기할 전체 ID
         type: string
 
 permissions: {}
@@ -64,7 +64,7 @@ jobs:
         id: develop
         uses: han41858/ai-dev-workflows@ENGINE_SHA
         with:
-          stage: develop
+          stage: v3-issue
         env:
           GH_TOKEN: ${{ github.token }}
           AI_STATE_KEY: ${{ secrets.AI_STATE_KEY }}
@@ -101,7 +101,29 @@ jobs:
       - name: 현재 HEAD의 검증과 승인 재확인
         uses: han41858/ai-dev-workflows@ENGINE_SHA
         with:
-          stage: complete
+          stage: v3-merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AI_STATE_KEY: ${{ secrets.AI_STATE_KEY }}
+          AI_GITHUB_TOKEN: ${{ secrets.AI_GITHUB_TOKEN }}
+  followup:
+    name: 머지 결과 대조 및 기준 갱신
+    needs: complete
+    if: "!cancelled() && (needs.complete.result == 'success' || needs.complete.result == 'failure')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment: ai-development
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+      actions: read
+      deployments: read
+    steps:
+      - name: 머지 차례 반환 후 이슈 처리
+        uses: han41858/ai-dev-workflows@ENGINE_SHA
+        with:
+          stage: v3-followup
         env:
           GH_TOKEN: ${{ github.token }}
           AI_STATE_KEY: ${{ secrets.AI_STATE_KEY }}
