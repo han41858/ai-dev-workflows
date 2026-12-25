@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { encode, decode } from '../src/github/journal.ts';
 import { CheckpointJournal } from '../src/github/checkpoint.ts';
-import { hash, proof } from '../src/policy.ts';
+import { hash, parsePolicy, proof } from '../src/policy.ts';
+import { readConfig } from './fixtures.mjs';
 import { state, key, config, merged } from './reconciliation-fixtures.mjs';
 
 const issue = state.issue;
@@ -183,10 +184,31 @@ test('기존 배지 필드는 유지하고 공개 댓글과 내부 표식에서 
   for (const invalidRepair of [
     { phase: 'ci_repair', reason: 'arbitrary', result: 'interrupted' },
     { phase: 'validation', reason: 'check_test', result: 'unknown' },
+    { phase: 'validation', reason: 'check_', result: 'pending' },
+    { phase: 'validation', reason: 'check_1bad', result: 'pending' },
+    { phase: 'validation', reason: 'check_ghp_example', result: 'pending' },
   ]) {
     await assert.rejects(f2.open().save({ ...sample(), lastRepair: invalidRepair }), {
       code: 'checkpoint_invalid',
     });
+  }
+  const baseConfig = JSON.parse(readConfig('automatic'));
+  for (const len of [64, 65]) {
+    const name = 'a'.repeat(len);
+    const parsed = parsePolicy(
+      JSON.stringify({
+        ...baseConfig,
+        checks: [{ ...baseConfig.checks[0], name }],
+      }),
+    );
+    assert.equal(parsed.checks[0].name, name);
+    const store = setup();
+    const longRepair = { phase: 'validation', reason: 'check_' + name, result: 'pending' };
+    await store.open().save({ ...sample(), phase: 'validation', lastRepair: longRepair });
+    assert.ok(
+      store.rows()[0].body.includes('최근 보완 · validation · check_' + name + ' · pending'),
+    );
+    assert.deepEqual((await store.open().load()).execution.lastRepair, longRepair);
   }
 });
 

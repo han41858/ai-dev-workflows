@@ -18,6 +18,7 @@ import {
   positive,
   proof,
   requireThat,
+  stageNamePattern,
   summaryStatus,
   type Intent,
   type Policy,
@@ -118,16 +119,16 @@ function validRepair(value: State['lastRepair']) {
       repairPhases.has(value.phase) &&
       repairResults.has(value.result),
   );
-  code(
-    value.reason,
-    /^(?:required_ci_failed|changes_requested|anchor|check_[a-z][a-z0-9_-]{0,63})$/,
-  );
-  valid(
-    (value.phase === 'ci_repair' && value.reason === 'required_ci_failed') ||
-      (value.phase === 'review' && value.reason === 'changes_requested') ||
-      (value.phase === 'validation' &&
-        (value.reason === 'anchor' || value.reason.startsWith('check_'))),
-  );
+  if (value.phase === 'ci_repair') valid(value.reason === 'required_ci_failed');
+  else if (value.phase === 'review') valid(value.reason === 'changes_requested');
+  else if (value.reason !== 'anchor') {
+    valid(
+      typeof value.reason === 'string' &&
+        value.reason.startsWith('check_') &&
+        stageNamePattern.test(value.reason.slice('check_'.length)),
+    );
+    code(value.reason, stageNamePattern);
+  }
   return { phase: value.phase, reason: value.reason, result: value.result };
 }
 function timestamp(value: string) {

@@ -79,11 +79,12 @@ const validList = (xs: unknown, min = 1): xs is string[] =>
   xs.length >= min &&
   xs.every((x) => typeof x === 'string' && x.trim().length > 0 && !/[\r\n]/.test(x)) &&
   new Set(xs).size === xs.length;
+export const stageNamePattern = /^[a-z][a-z0-9_-]*$/;
 function stage(s: Stage) {
   return (
     s &&
     typeof s.name === 'string' &&
-    /^[a-z][a-z0-9_-]*$/.test(s.name) &&
+    stageNamePattern.test(s.name) &&
     typeof s.command === 'string' &&
     !!s.command.trim() &&
     positive(s.timeoutSeconds) &&
