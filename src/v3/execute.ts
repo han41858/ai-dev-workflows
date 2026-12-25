@@ -68,7 +68,7 @@ class IssueSession extends Session {
     // Check the live consumer’s dependencies without clearing its durable reservation.
     if (this.book.received(c)) delete c.execution.reservation;
     const { decision } = await current({ ...this.rt, resume: false }, c, false, {
-      relationsOnly: true,
+      relationsOnly: !c.evidence.mergedSha && c.execution.status !== 'merged',
     });
     return {
       plan: this.s.plan!,

@@ -189,3 +189,86 @@ test('v3 relationsOnly 관측은 PR·규칙 조회를 건너뛰고 선행 미충
   assert.equal(blocked.decision.reason, 'waiting_dependency');
   assert.deepEqual(blocked.decision.missing?.issues, [5]);
 });
+
+test('v3 CI 보완 중 중단되면 lastRepair가 interrupted로 서명 체크포인트에 저장된다', async (t) => {
+  const f = fixture(t);
+  assert.equal((await f.run()).action, 'queue_merge');
+  f.local.ci = 'fail';
+  assert.equal((await f.run('followup')).reason, 'ci_failed');
+  mockFailedJobs(f, true);
+  f.local.respond = (dev, result) =>
+    dev
+      ? {
+          ...result,
+          edits: [
+            {
+              path: 'src/sum.mjs',
+              before: 'export const subtract = (a, b) => a - b;',
+              after:
+                'export const subtract = (a, b) => a - b;\nexport const multiply = (a, b) => a * b;',
+            },
+          ],
+        }
+      : result;
+  f.hooks.runner = () => {
+    throw new TypeError('mid-repair-boom');
+  };
+  const halted = await f.run('issue', {
+    resume: true,
+    actor: 'maintainer',
+    ciAttempt: '91/1',
+    runId: 126,
+  });
+  assert.equal(halted.action, 'human');
+  const saved = await f.read();
+  assert.deepEqual(saved.execution.lastRepair, {
+    phase: 'ci_repair',
+    reason: 'required_ci_failed',
+    result: 'interrupted',
+  });
+  assert.ok(
+    f.local.comment.body.includes('최근 보완 · ci_repair · required_ci_failed · interrupted'),
+  );
+});
+
+test('v3 머지 후 선행 PR 증빙이 사라져도 이슈 종료와 완료 기록을 마무리한다', async (t) => {
+  const { hash } = await import('../src/policy.ts');
+  const f = fixture(t);
+  const api = f.rt.repo;
+  const origCall = api.call;
+  const baseSha = await api.head(f.rt.config.base);
+  const nextConfig = {
+    ...f.rt.config,
+    dependencies: { ...f.rt.config.dependencies, body: true },
+  };
+  const raw = JSON.stringify(nextConfig);
+  f.rt.config = nextConfig;
+  f.rt.policySHA = hash(raw);
+  f.local.issue.body = '선행 PR: #3';
+  let pull3Merged = true;
+  api.call = async (path, ...args) => {
+    if (path.startsWith('/contents/.github/ai-development.json'))
+      return { type: 'file', content: Buffer.from(raw).toString('base64') };
+    if (path === '/pulls/3')
+      return {
+        number: 3,
+        state: 'closed',
+        merged: pull3Merged,
+        merge_commit_sha: pull3Merged ? baseSha : null,
+        merged_at: pull3Merged ? '2026-01-01T00:00:00Z' : null,
+        head: { sha: '3'.repeat(40), ref: 'feat/3', repo: { full_name: api.repo } },
+        base: { sha: baseSha, ref: f.rt.config.base, repo: { full_name: api.repo } },
+      };
+    if (path.startsWith('/compare/' + baseSha + '...'))
+      return { status: 'ahead', merge_base_commit: { sha: baseSha } };
+    return origCall(path, ...args);
+  };
+  assert.equal((await f.run()).action, 'queue_merge');
+  await f.run('merge');
+  assert.equal(f.local.mergeCount, 1);
+  assert.equal(f.local.closeCount, 0);
+  pull3Merged = false;
+  await f.run('followup');
+  assert.equal(f.local.closeCount, 1);
+  assert.equal((await f.read()).execution.status, 'completed');
+});

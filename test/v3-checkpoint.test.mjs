@@ -154,26 +154,40 @@ test('기존 배지 필드는 유지하고 공개 댓글과 내부 표식에서 
   assert.equal(typeof common.resumable, 'boolean');
   assert.equal(engine.version, 3);
   assert.ok(!body.includes(secret) && !JSON.stringify(marker(body)).includes(secret));
+  assert.equal((await f.open().load()).execution.lastRepair, undefined);
   const f2 = setup();
+  const repair = { phase: 'ci_repair', reason: 'required_ci_failed', result: 'interrupted' };
   await f2.open().save({
     ...sample(),
     status: 'failed',
-    phase: 'development',
+    phase: 'ci_repair',
     reasonCode: 'execution_error',
     failureKind: 'model_step',
+    lastRepair: repair,
     reason: secret,
   });
   const body2 = f2.rows()[0].body;
   const second = marker(body2);
   assert.equal(second.common.reason, '실행 중 예기치 않은 오류가 발생했습니다.');
   assert.ok(body2.includes('오류 분류 · model_step'));
+  assert.ok(body2.includes('최근 보완 · ci_repair · required_ci_failed · interrupted'));
   assert.equal(second.engine.execution.failureKind, 'model_step');
+  assert.deepEqual(second.engine.execution.lastRepair, repair);
   assert.ok(!body2.includes(secret) && !JSON.stringify(second).includes(secret));
   const loaded = await f2.open().load();
   assert.equal(loaded.execution.failureKind, 'model_step');
+  assert.deepEqual(loaded.execution.lastRepair, repair);
   await assert.rejects(f2.open().save({ ...sample(), failureKind: 'arbitrary' }), {
     code: 'checkpoint_invalid',
   });
+  for (const invalidRepair of [
+    { phase: 'ci_repair', reason: 'arbitrary', result: 'interrupted' },
+    { phase: 'validation', reason: 'check_test', result: 'unknown' },
+  ]) {
+    await assert.rejects(f2.open().save({ ...sample(), lastRepair: invalidRepair }), {
+      code: 'checkpoint_invalid',
+    });
+  }
 });
 
 test('변조·중복·동시 수정·사용량 감소와 승인 변경을 저장 전에 거부한다', async () => {

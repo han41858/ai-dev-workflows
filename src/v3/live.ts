@@ -61,7 +61,10 @@ export async function current(
 ) {
   const { config: c, issue: n } = rt;
   const repo = observationReader(rt.repo);
-  const relationsOnly = options?.relationsOnly === true;
+  const relationsOnly =
+    options?.relationsOnly === true &&
+    !record?.evidence.mergedSha &&
+    record?.execution.status !== 'merged';
   const o = await observe(repo, c, n, relationsOnly ? undefined : record?.evidence.pullNumber);
   requireThat(o.kind === 'observed', 'observation', 'GitHub 관측을 다시 확인하세요.');
   const data = await repo.call(
@@ -122,19 +125,7 @@ export async function current(
     policy: rt.policySHA,
     checkpoint:
       relationsOnly && record
-        ? {
-            ...record,
-            execution: {
-              ...record.execution,
-              status:
-                record.execution.status === 'merged' ? 'waiting_merge' : record.execution.status,
-            },
-            evidence: {
-              ...record.evidence,
-              pullNumber: undefined,
-              mergedSha: undefined,
-            },
-          }
+        ? { ...record, evidence: { ...record.evidence, pullNumber: undefined } }
         : record,
     owned: true,
     turn,

@@ -42,6 +42,7 @@ type Snapshot = {
     | 'reasonCode'
     | 'reasonDetailCode'
     | 'failureKind'
+    | 'lastRepair'
     | 'runId'
     | 'attempt'
     | 'updatedAt'
@@ -68,6 +69,8 @@ type Legacy = Snapshot & { version: 1 };
 const interrupted = (status: State['status']) =>
   ['failed', 'ci_failed', 'stopped', 'needs_human'].includes(status);
 const failureKinds = new Set(['environment', 'timeout', 'validation', 'model_step', 'unknown']);
+const repairPhases = new Set(['ci_repair', 'validation', 'review']);
+const repairResults = new Set(['pending', 'passed', 'failed', 'repeated', 'interrupted']);
 // Static engine-owned reason text only. Free-form caller reasons never enter signed checkpoints.
 const fixedReasons: Record<string, string> = {
   protected_path: '보호된 경로 또는 허용 범위 밖의 편집을 차단했습니다.',
@@ -104,6 +107,28 @@ function compatible(ok: unknown): asserts ok {
 }
 function code(value: string, pattern: RegExp) {
   valid(typeof value === 'string' && pattern.test(value) && publicModelText(value) === value);
+}
+function validRepair(value: State['lastRepair']) {
+  if (value === undefined) return undefined;
+  valid(
+    value &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      Object.keys(value).every((k) => ['phase', 'reason', 'result'].includes(k)) &&
+      repairPhases.has(value.phase) &&
+      repairResults.has(value.result),
+  );
+  code(
+    value.reason,
+    /^(?:required_ci_failed|changes_requested|anchor|check_[a-z][a-z0-9_-]{0,63})$/,
+  );
+  valid(
+    (value.phase === 'ci_repair' && value.reason === 'required_ci_failed') ||
+      (value.phase === 'review' && value.reason === 'changes_requested') ||
+      (value.phase === 'validation' &&
+        (value.reason === 'anchor' || value.reason.startsWith('check_'))),
+  );
+  return { phase: value.phase, reason: value.reason, result: value.result };
 }
 function timestamp(value: string) {
   valid(typeof value === 'string' && Number.isFinite(Date.parse(value)) && value.endsWith('Z'));
@@ -183,6 +208,7 @@ function project(s: State): Snapshot {
       ? reasonDetail(s.reasonDetailCode)
       : undefined;
   if (s.failureKind !== undefined) valid(failureKinds.has(s.failureKind));
+  const lastRepair = validRepair(s.lastRepair);
   if (s.model !== undefined) code(s.model, /^[\w.:-]{1,128}$/);
   return {
     request: { repo, issue, scope, plan, parentOrder },
@@ -196,6 +222,7 @@ function project(s: State): Snapshot {
       reasonCode,
       reasonDetailCode,
       failureKind: interrupted(status) ? s.failureKind : undefined,
+      lastRepair,
       model: s.model,
       queueAt: s.queueAt === undefined ? undefined : timestamp(s.queueAt),
       manualDevelopment: manualDevelopment && {
