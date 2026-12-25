@@ -66,7 +66,7 @@ export function reportError(error: unknown, stage: string, phase?: string) {
   const location =
     error instanceof Error && typeof error.stack === 'string'
       ? error.stack.match(
-          /^ +at .*\/src\/((?:github\/client|development|pipeline|session|workspace|providers|reconcile|cli)\.ts:\d{1,6}:\d{1,5})\)?$/m,
+          /^ +at .*\/src\/((?:(?:github|model|v3)\/)?[a-z][a-z0-9-]*\.(?:ts|mjs):\d{1,6}:\d{1,5})\)?$/m,
         )?.[1]
       : undefined;
   console.error(
@@ -103,7 +103,7 @@ export function failureKind(error: unknown, code: string, phase: string) {
     return 'environment';
   if (code === 'repeated_validation' || code === 'baseline_failed' || code.startsWith('check_'))
     return 'validation';
-  if (code === 'provider_transport') return 'model_step';
+  if (code === 'provider_transport' || code === 'invalid_result') return 'model_step';
   if (code === 'execution_error')
     return ['development', 'review', 'revision', 'ci_repair'].includes(phase)
       ? 'model_step'

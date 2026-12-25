@@ -189,6 +189,71 @@ test('형식 교정에서 운영 차단을 개선 권고로 낮추거나 판단 
       codex(broken),
       codex({ ...pass, findings: [{ ...f, level: 'improvement' }] }),
     ]);
-    await assert.rejects(go(), /보존/);
+    await assert.rejects(
+      go(),
+      (error) => error.code === 'invalid_result' && /보존/.test(error.message),
+    );
   }
+});
+
+test('반복된 형식 오류는 invalid_result로 중단하고 일반 런타임 오류는 가리지 않는다', async () => {
+  const bad = harness('codex', [
+    Response.json({
+      status: 'completed',
+      output: [{ type: 'message', content: [{ type: 'output_text', text: '{invalid' }] }],
+    }),
+    Response.json({
+      status: 'completed',
+      output: [{ type: 'message', content: [{ type: 'output_text', text: '{still-invalid' }] }],
+    }),
+  ]);
+  await assert.rejects(bad.go(), { code: 'invalid_result' });
+
+  const boom = harness(
+    'codex',
+    [
+      Response.json({
+        status: 'completed',
+        output: [
+          { type: 'function_call', name: 'read_diff', arguments: '{"line":1}', call_id: 'r1' },
+        ],
+      }),
+    ],
+    {},
+    {
+      request: async () => {
+        throw new TypeError('bug');
+      },
+    },
+  );
+  await assert.rejects(boom.go(), { code: 'provider_transport' });
+
+  // Also confirm a non-FormatError thrown by usage tracking bypasses format correction and invalid_result.
+  const runtimeModels = createModels({
+    keys: { codex: 'test', claude: 'test' },
+    modelNames: { codex: 'openai-test', claude: 'anthropic-test' },
+    limits: { ...JSON.parse(readConfig('manual')).limits, codexEffort: 'medium', reviewTurns: 3 },
+    log: () => {},
+    sleep: async () => {},
+    request: async () =>
+      Response.json({
+        status: 'completed',
+        output: [{ type: 'message', content: [{ type: 'output_text', text: '{}' }] }],
+      }),
+    usageTracker: {
+      record: () => {
+        throw new TypeError('tracker-bug');
+      },
+    },
+  });
+  await assert.rejects(
+    runtimeModels.run({
+      mode: 'review',
+      agent: 'codex',
+      instructions: '규칙',
+      context: '요청',
+      inspect: () => '확인',
+    }),
+    (error) => error instanceof TypeError && error.message === 'tracker-bug',
+  );
 });

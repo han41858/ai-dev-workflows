@@ -178,7 +178,7 @@ export class Development {
   handover(mode: 'development' | 'review', error: unknown) {
     if (
       !(error instanceof Halt) ||
-      !['output_limit', 'input_limit', 'budget_exhausted'].includes(error.code)
+      !['output_limit', 'input_limit', 'budget_exhausted', 'invalid_result'].includes(error.code)
     )
       return error;
     const cut = error.code === 'output_limit';

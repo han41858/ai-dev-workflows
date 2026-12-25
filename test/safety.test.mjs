@@ -12,7 +12,7 @@ import {
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { allowed, charge, parsePolicy, decide, proof, Halt } from '../src/policy.ts';
-import { edit, validate, docker, diagnosticCodes } from '../src/workspace.ts';
+import { edit, validate, docker, diagnosticCodes, diagnosticLocations } from '../src/workspace.ts';
 import { run } from '../src/pipeline.ts';
 import { project, readConfig } from './fixtures.mjs';
 const policy = parsePolicy(readConfig('automatic'));
@@ -283,6 +283,10 @@ test('실행 오류 분류는 정해진 범주만 사용한다', async () => {
     failureKind(new Halt('provider_transport', ''), 'provider_transport', 'review'),
     'model_step',
   );
+  assert.equal(
+    failureKind(new Halt('invalid_result', ''), 'invalid_result', 'development'),
+    'model_step',
+  );
 });
 test('CI 후속 검사를 개발자에게 전달하고 후보와 기준 검사 모두 실패하면 게시를 차단한다', async (t) => {
   const { local, rt, hooks } = project(t, 'automatic');
@@ -298,12 +302,46 @@ test('CI 후속 검사를 개발자에게 전달하고 후보와 기준 검사 �
 });
 
 test('진단 코드를 추출할 때 변경 파일명과 실제 오류를 구분한다', () => {
-  const paths = ['src/TS1234.ts', 'ERR_FAKE.js'];
-  assert.deepEqual(diagnosticCodes('src/TS1234.ts ERR_FAKE.js', paths), []);
-  assert.deepEqual(diagnosticCodes('src/TS1234.ts: error TS1234 ERR_FAKE.js E1234', paths), [
-    'TS1234',
-    'E1234',
+  const paths = ['src/TS1234.ts', 'ERR_FAKE.js', 'src/TypeError.js'];
+  assert.deepEqual(diagnosticCodes('src/TS1234.ts ERR_FAKE.js src/TypeError.js', paths), []);
+  assert.deepEqual(
+    diagnosticCodes(
+      'src/TS1234.ts: error TS1234 ERR_FAKE.js E1234 ERR_HTTP2_INVALID_HEADER_VALUE AssertionError TypeError',
+      paths,
+    ),
+    ['TS1234', 'E1234', 'ERR_HTTP2_INVALID_HEADER_VALUE', 'AssertionError', 'TypeError'],
+  );
+});
+
+test('진단 위치는 변경 파일의 검증된 줄 번호만 추출한다', () => {
+  const changed = ['src/sum.mjs', 'src/sum.ts', 'src/app.py', 'src/plain.js'];
+  const lines = [
+    'at src/sum.mjs:12:4',
+    'src/sum.ts(8,3): error TS2322',
+    'File "/tmp/project/src/app.py", line 27, in main',
+    'failed inside src/plain.js without line',
+    'src/untracked.mjs:99',
+  ].join('\n');
+  assert.deepEqual(diagnosticLocations(lines, changed), [
+    'src/sum.mjs:12',
+    'src/sum.ts:8',
+    'src/app.py:27',
+    'src/plain.js',
   ]);
+});
+
+test('모델이 유효하지 않은 JSON을 반복하면 invalid_result·model_step으로 중단한다', async (t) => {
+  const { local, rt, hooks } = project(t, 'automatic');
+  hooks.request = async () =>
+    Response.json({
+      status: 'completed',
+      output: [{ type: 'message', content: [{ type: 'output_text', text: '{broken' }] }],
+    });
+  const s = await run(rt, 'develop', hooks);
+  assert.equal(s.status, 'needs_human');
+  assert.equal(s.reasonCode, 'invalid_result');
+  assert.equal(s.failureKind, 'model_step');
+  assert.equal(local.prCount, 0);
 });
 
 test(

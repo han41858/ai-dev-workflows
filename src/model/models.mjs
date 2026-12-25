@@ -6,6 +6,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { Halt } from '../policy.ts';
 const agents = { codex: { name: 'Codex' }, claude: { name: 'Claude' } };
 const modelVariables = { codex: 'AI_CODEX_MODEL', claude: 'AI_CLAUDE_MODEL' };
+class FormatError extends Error {}
 
 const object = (properties) => ({
   type: 'object',
@@ -110,7 +111,7 @@ function validate(value, schema, label) {
   ) {
     return;
   }
-  throw new Error(`AI 결과의 JSON 형식이 올바르지 않습니다 (${label}).`);
+  throw new FormatError(`AI 결과의 JSON 형식이 올바르지 않습니다 (${label}).`);
 }
 
 function claudeAssistantContent(blocks) {
@@ -129,7 +130,7 @@ function claudeAssistantContent(blocks) {
       case 'redacted_thinking':
         return [block];
       default:
-        throw new Error('Claude 도구 호출에 지원하지 않는 응답 블록이 있습니다.');
+        throw new FormatError('Claude 도구 호출에 지원하지 않는 응답 블록이 있습니다.');
     }
   });
 }
@@ -159,11 +160,11 @@ export function validateReview(value) {
       (!['minor', 'major'].includes(value.verdict) || !blocking || operational)) ||
     (value.status === 'needs_human' && value.verdict !== 'hold')
   ) {
-    throw new Error('리뷰 상태와 지적 사항이 일치하지 않거나 결과가 너무 깁니다.');
+    throw new FormatError('리뷰 상태와 지적 사항이 일치하지 않거나 결과가 너무 깁니다.');
   }
   for (const { line, ...fields } of value.findings) {
     if (line < 1 || Object.values(fields).some((field) => !field.trim() || field.length > 350))
-      throw new Error('리뷰 지적에 유효한 파일·줄·결함·영향·근거·수정 방향이 필요합니다.');
+      throw new FormatError('리뷰 지적에 유효한 파일·줄·결함·영향·근거·수정 방향이 필요합니다.');
   }
   return value;
 }
@@ -176,14 +177,14 @@ export function validateDevelopment(value, maxEdits) {
     errors.push(`요약 ${value.summary.length}자 제출, 최대 ${maxDevelopmentSummary}자입니다.`);
   if (value.edits.length > maxEdits)
     errors.push(`edits ${value.edits.length}개 제출, 최대 ${maxEdits}개입니다.`);
-  if (errors.length) throw new Error(errors.join(' '));
+  if (errors.length) throw new FormatError(errors.join(' '));
   if (
     value.status === 'completed' &&
     (value.title.length > 100 ||
       /[\r\n<>@\u202a-\u202e]/.test(value.title) ||
       !/^\p{Extended_Pictographic}.*? [^\n:]+: .*[가-힣]/u.test(value.title))
   )
-    throw new Error('개발 결과의 제목은 GitMoji와 한국어를 포함한 저장소 형식이어야 합니다.');
+    throw new FormatError('개발 결과의 제목은 GitMoji와 한국어를 포함한 저장소 형식이어야 합니다.');
   return value;
 }
 
@@ -456,10 +457,11 @@ export function createModels({
         let remember;
         if (isCodex) {
           const output = data.output ?? [];
-          if (data.status !== 'completed') throw new Error('Codex 응답이 완료되지 않았습니다.');
+          if (data.status !== 'completed')
+            throw new FormatError('Codex 응답이 완료되지 않았습니다.');
           const calls = output.filter(({ type }) => type === 'function_call');
           if (calls.length) {
-            if (finalOutput) throw new Error('최종 요청에서 도구를 호출했습니다.');
+            if (finalOutput) throw new FormatError('최종 요청에서 도구를 호출했습니다.');
             meter.response(output);
             input.push(
               ...output,
@@ -491,9 +493,10 @@ export function createModels({
             });
           };
           if (data.stop_reason === 'tool_use') {
-            if (finalOutput) throw new Error('최종 요청에서 도구를 호출했습니다.');
+            if (finalOutput) throw new FormatError('최종 요청에서 도구를 호출했습니다.');
             const calls = output.filter(({ type }) => type === 'tool_use');
-            if (!calls.length) throw new Error('Claude 도구 호출 응답에 실행할 도구가 없습니다.');
+            if (!calls.length)
+              throw new FormatError('Claude 도구 호출 응답에 실행할 도구가 없습니다.');
             remember();
             input.push({
               role: 'user',
@@ -506,7 +509,7 @@ export function createModels({
             continue;
           }
           if (data.stop_reason !== 'end_turn')
-            throw new Error('Claude 응답이 완료되지 않았습니다.');
+            throw new FormatError('Claude 응답이 완료되지 않았습니다.');
           text = output
             .filter(({ type }) => type === 'text')
             .map(({ text }) => text)
@@ -529,11 +532,11 @@ export function createModels({
                 ),
             )
           )
-            throw new Error('형식 교정에서 기존 중단 결정과 리뷰 지적을 보존해야 합니다.');
+            throw new FormatError('형식 교정에서 기존 중단 결정과 리뷰 지적을 보존해야 합니다.');
           if (mode === 'development' && result.status !== 'needs_human') {
             const total = submitted.length + result.edits.length;
             if (total > limits.edits)
-              throw new Error(
+              throw new FormatError(
                 `누적 edits ${total}개 제출(이전 중간 제출 ${submitted.length}개 포함), 최대 ${limits.edits}개입니다. 이번 응답의 편집만 다시 제출하세요.`,
               );
           }
@@ -541,14 +544,17 @@ export function createModels({
             return { ...result, edits: [...submitted, ...result.edits] };
           if (result.status !== 'in_progress') return result;
         } catch (error) {
+          if (error instanceof Halt || !(error instanceof FormatError)) throw error;
           if (
-            error instanceof Halt ||
             corrected ||
             finalTurn ||
             (mode === 'review' &&
               !['pass', 'changes_requested', 'needs_human'].includes(value?.status))
           )
-            throw error;
+            throw Object.assign(
+              new Halt('invalid_result', error.message),
+              mode === 'development' ? { progress: progress() } : {},
+            );
           corrected = true;
           correcting = true;
           if (value?.status === 'needs_human' || value?.status === 'changes_requested')
@@ -593,8 +599,12 @@ export function createModels({
           ? `같은 작업을 이어가세요. 지금까지 in_progress로 제출한 편집 ${submitted.length}개는 순서대로 누적됐습니다. 다시 보내지 말고 그 결과를 기준으로 남은 편집만 제출하세요. 누적 편집은 합쳐서 최대 ${limits.edits}개이며 completed를 제출할 때 한 번에 적용·검증됩니다.`
           : '같은 작업을 이어가세요. 아직 제출된 편집이 없습니다. 완성된 단위의 편집은 in_progress로 먼저 제출할 수 있고, 모두 끝나면 completed로 남은 편집을 제출하세요.';
       }
-      throw new Error(
-        'AI의 저장소 탐색 최대 횟수에 도달했습니다. Issue 범위를 좁힌 뒤 수동 재개하세요.',
+      throw Object.assign(
+        new Halt(
+          'budget_exhausted',
+          'AI의 저장소 탐색 최대 횟수에 도달했습니다. Issue 범위를 좁힌 뒤 수동 재개하세요.',
+        ),
+        mode === 'development' ? { progress: progress() } : {},
       );
     },
   };
@@ -604,7 +614,7 @@ function parseJSON(text) {
   try {
     return JSON.parse(text);
   } catch {
-    throw new Error('AI가 유효한 JSON을 반환하지 않았습니다.');
+    throw new FormatError('AI가 유효한 JSON을 반환하지 않았습니다.');
   }
 }
 
