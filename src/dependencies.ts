@@ -76,13 +76,12 @@ export async function mergedOnBase(
   c: Policy,
   n: number,
   interrupted?: CompletionRecord,
-  version: 'v2' | 'v3' = 'v2',
 ) {
   const pr = await repo.call('/pulls/' + n, 'GET', undefined, true);
   if (
     !pr ||
     pr.number !== n ||
-    (version === 'v3' && pr.state !== 'closed') ||
+    pr.state !== 'closed' ||
     (interrupted !== undefined &&
       // Reopened issues can have older closing references. Require positive time evidence.
       (!(Date.parse(pr.merged_at) > Date.parse(interrupted.updatedAt)) ||
@@ -118,7 +117,6 @@ export async function completedOnGitHub(
   c: Policy,
   issue: Json,
   interrupted?: CompletionRecord,
-  version: 'v2' | 'v3' = 'v2',
 ) {
   if (
     !issue.node_id ||
@@ -128,10 +126,7 @@ export async function completedOnGitHub(
   )
     return false;
   for (const number of await repo.closingPulls(issue.node_id)) {
-    if (
-      number !== interrupted?.pullNumber &&
-      (await mergedOnBase(repo, c, number, interrupted, version))
-    )
+    if (number !== interrupted?.pullNumber && (await mergedOnBase(repo, c, number, interrupted)))
       return true;
   }
   return false;
@@ -244,7 +239,6 @@ export async function assessCompletion<T extends CompletionRecord>(
   order: string | undefined,
   githubCompletion: boolean,
   predecessor: T | undefined,
-  version: 'v2' | 'v3',
 ): Promise<ChildEvidence<T>> {
   const wait = (detail: string): ChildEvidence<T> => ({
     source: undefined,
@@ -306,7 +300,7 @@ export async function assessCompletion<T extends CompletionRecord>(
             '의 인계 머지 또는 별도 PR을 위한 미머지 종료를 확인하세요.',
         );
     }
-    if (!(await completedOnGitHub(repo, config, prevIssue, predecessor, version)))
+    if (!(await completedOnGitHub(repo, config, prevIssue, predecessor)))
       return wait(
         predecessor
           ? '중단 후 이슈를 종료한 별도 PR의 기준 브랜치 머지를 확인할 수 없습니다.'
@@ -326,17 +320,15 @@ export async function assessCompletion<T extends CompletionRecord>(
   const pr = await repo.call('/pulls/' + predecessor.pullNumber);
   if (
     pr.number !== predecessor.pullNumber ||
-    !pr.merged ||
     !pr.body?.includes('<!-- ai-dev-workflows ' + config.repository + ' issue ' + n + ' -->') ||
     pr.merge_commit_sha !== predecessor.mergedSha ||
     !matchesPull(pr, config.repository, branch(n), config.base, predecessor.head) ||
-    (version === 'v3' &&
-      (pr.merged !== true ||
-        pr.state !== 'closed' ||
-        !isSha(predecessor.base) ||
-        !isSha(predecessor.head) ||
-        !isSha(predecessor.mergedSha) ||
-        !(await reachable(repo, config, predecessor.mergedSha)))) ||
+    pr.merged !== true ||
+    pr.state !== 'closed' ||
+    !isSha(predecessor.base) ||
+    !isSha(predecessor.head) ||
+    !isSha(predecessor.mergedSha) ||
+    !(await reachable(repo, config, predecessor.mergedSha)) ||
     (await repo.ci(config, predecessor.head, pr.number)) !== 'pass'
   )
     return wait('엔진 완료 근거를 확인할 수 없습니다.');

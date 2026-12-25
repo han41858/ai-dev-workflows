@@ -876,103 +876,15 @@ test('자동 개발 설정이 일부 남아 있는 제품은 지침 전용으로
   }
 });
 
-for (const ghcr of [false, true])
-  test(
-    (ghcr ? 'GHCR' : '표준') +
-      ' 공통 전파는 이전 예약과 SHA를 함께 갱신하고 다른 일정이나 혼합 SHA는 거부한다',
-    async (t) => {
-      const { root, files } = installed(t);
-      const rec = '.github/workflows/ai-reconcile.yml';
-      const compat = '.github/workflows/ai-compatibility.yml';
-      const set = (path, text) => {
-        files.set(path, text);
-        writeFileSync(join(root, path), text);
-      };
-      const dev = '.github/workflows/ai-development.yml';
-      if (ghcr) {
-        const config = join(root, '.github/ai-development.json');
-        const c = JSON.parse(readFileSync(config, 'utf8'));
-        c.image = 'ghcr.io/example/checks@sha256:' + 'a'.repeat(64);
-        writeFileSync(config, JSON.stringify(c));
-        set(
-          dev,
-          files
-            .get(dev)
-            .replaceAll(
-              '      deployments: read\n',
-              '      deployments: read\n      packages: read\n',
-            )
-            .replace(
-              /^(          stage: (?:v3-issue|v3-followup))$/gm,
-              "$1\n          private-ghcr: 'true'",
-            ),
-        );
-      }
-      const current = new Map(files);
-      const targetCaller = readFileSync('test/fixtures/reconcile-target.yml', 'utf8')
-        .replace('ENGINE_SHA', old)
-        .replace('CI_WORKFLOW_NAME', "'예제 검사'");
-      set(rec, targetCaller);
-      const migrated = await plan(root, files, src);
-      assert.equal(migrated.changes.get(rec), current.get(rec).replaceAll(old, version));
-      assert.match(migrated.changes.get(rec), /branches: \['main'\]/);
-      set(rec, targetCaller.replace('actions: write', 'actions: read'));
-      await assert.rejects(plan(root, files, src), { code: 'caller' });
-      set(rec, current.get(rec));
-      const oldDev = readFileSync('test/fixtures/development-v2.yml', 'utf8').replaceAll(
-        'ENGINE_SHA',
-        old,
-      );
-      set(
-        dev,
-        ghcr
-          ? oldDev
-              .replaceAll(
-                '      deployments: read\n',
-                '      deployments: read\n      packages: read\n',
-              )
-              .replace(
-                /^(          stage: (?:develop|complete))$/gm,
-                "$1\n          private-ghcr: 'true'",
-              )
-          : oldDev,
-      );
-      const prior = readFileSync('test/fixtures/reconcile-05.yml', 'utf8')
-        .replace('ENGINE_SHA', old)
-        .replace('CI_WORKFLOW_NAME', "'예제 검사'")
-        .replace("'5 * * * *'", ghcr ? "'17,47 * * * *'" : "'5 * * * *'");
-      set(rec, prior);
-      set(
-        compat,
-        current
-          .get(compat)
-          .replace(
-            '  workflow_dispatch:',
-            "  schedule:\n    - cron: '23 3 * * 1'\n  workflow_dispatch:",
-          ),
-      );
-      const { changes, rollout, cutover } = await plan(root, files, src);
-      assert.equal(cutover, true);
-      assert.deepEqual(rollout, { pin: old, target: version, schedule: true, events: false });
-      assert.equal(changes.size, 3);
-      for (const [path, value] of changes)
-        assert.equal(value, current.get(path).replaceAll(old, version));
-      assert.equal(readFileSync(join(root, rec), 'utf8'), prior);
-      const repaired = await plan(root, files, { ...src, engine: { ...src.engine, sha: old } });
-      assert.deepEqual(
-        repaired.changes,
-        new Map([
-          [dev, current.get(dev)],
-          [rec, current.get(rec)],
-          [compat, current.get(compat)],
-        ]),
-      );
-      set(rec, prior.replace(/(17,47|5) \*/, '13 *'));
-      await assert.rejects(plan(root, files, src), { code: 'caller' });
-      set(rec, prior.replace(old, base));
-      await assert.rejects(plan(root, files, src), { code: 'version' });
-    },
-  );
+test('이전 개발 호출부는 자동으로 바꾸지 않고 수동 정리를 요구한다', async (t) => {
+  const { root, files } = installed(t);
+  const path = '.github/workflows/ai-development.yml';
+  const prior = readFileSync('test/fixtures/v2-last.txt', 'utf8').replaceAll('ENGINE_SHA', old);
+  files.set(path, prior);
+  writeFileSync(join(root, path), prior);
+  await assert.rejects(plan(root, files, src), { code: 'caller' });
+  assert.equal(readFileSync(join(root, path), 'utf8'), prior);
+});
 
 test('v3 설치는 공통 동기화 후에도 같은 호출부와 동일 고정을 유지한다', async (t) => {
   const { root, files } = installed(t);

@@ -12,13 +12,7 @@ import type { Json } from '../github/client.ts';
 type Stage = 'issue' | 'merge' | 'followup';
 type Live = Awaited<ReturnType<typeof current>>;
 async function load(book: CheckpointJournal) {
-  const c = await book.load();
-  requireThat(
-    !c || c.version === 3,
-    'checkpoint_legacy',
-    'v2 기록은 읽기 전용입니다. 기존 작업의 완료 여부를 확인하세요.',
-  );
-  return c?.version === 3 ? c : null;
+  return (await book.load()) ?? null;
 }
 function state(rt: Execution, c: Checkpoint | null, live: Live): State {
   const { target } = live.decision;
@@ -45,7 +39,7 @@ function state(rt: Execution, c: Checkpoint | null, live: Live): State {
   };
 }
 
-// Reuse v2's guarded workspace, validation, edit policy and independent reviewer.
+// Reuse the guarded workspace, validation, edit policy and independent reviewer.
 // The checkpoint owns the request/write counters, including transport retries.
 class IssueSession extends Session {
   book: CheckpointJournal;
@@ -150,7 +144,7 @@ async function work(ctx: IssueSession, live: Live, hooks: Hooks) {
     'base_moved',
     '기준이 변경됐습니다.',
   );
-  const dev = new Development(ctx, { ...hooks, requestBudget: 'v3' });
+  const dev = new Development(ctx, hooks);
   try {
     await dev.source();
     if (action === 'refresh') return await dev.refresh(target.base!);

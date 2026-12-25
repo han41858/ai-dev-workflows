@@ -47,7 +47,6 @@ export function safeText(value: string) {
 }
 
 export interface Hooks {
-  requestBudget?: 'v3';
   pause?: (ms: number) => Promise<unknown>;
   request?: typeof fetch;
   runner?: Runner;
@@ -91,11 +90,10 @@ export class Development {
       request: hooks.request ?? fetch,
       usageTracker: this.usage,
       log: () => {},
-      turnsLeft: (role: string) =>
-        hooks.requestBudget === 'v3' ? modelTurnsLeft(s, limits, role) : Infinity,
+      turnsLeft: (role: string) => modelTurnsLeft(s, limits, role),
       beforeCall: async (role: string, _input: string, tools: boolean) => {
         await ctx.guard();
-        if (hooks.requestBudget === 'v3') requireModelBudget(s, limits, role, tools);
+        requireModelBudget(s, limits, role, tools);
         if (!ctx.beforeModel) charge(s, 'requests', limits.requests);
         if (role === 'development' && ctx.rt.note)
           s.lastNote = { runId: s.runId, digest: hash(ctx.rt.note) };

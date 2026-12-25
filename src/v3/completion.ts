@@ -3,7 +3,7 @@ import { CheckpointJournal } from '../github/checkpoint.ts';
 import type { GitHub } from '../github/client.ts';
 import { isSha, positive, requireThat, type Policy } from '../policy.ts';
 
-type Use = 'dependency' | 'confirm_sequence' | 'close_parent';
+type Use = 'dependency' | 'close_parent';
 type Result =
   | { source: 'engine' | 'handover' | 'direct' | 'github'; allowed: boolean }
   | { source: undefined; allowed: false; reason: string };
@@ -19,7 +19,6 @@ export async function completion(
   issue: number,
   use: Use,
   order?: string,
-  requireV3 = false,
 ): Promise<Result> {
   requireThat(
     repo.repo === config.repository &&
@@ -30,8 +29,6 @@ export async function completion(
     '저장소·이슈·설정·순서를 확인하세요.',
   );
   const snapshot = await new CheckpointJournal(repo, issue, key).load();
-  if (requireV3)
-    requireThat(snapshot?.version === 3, 'state_incompatible', 'v3 서명 기록을 확인하세요.');
   let record: CompletionRecord | undefined;
   if (snapshot) {
     const { execution, request, approval, evidence } = snapshot;
@@ -52,12 +49,7 @@ export async function completion(
       pending: execution.pending,
       updatedAt: execution.updatedAt,
     };
-    // For v2 the latest save remains a conservative cutoff. Never infer
-    // an earlier stop or substitute display timestamps for v3 history.
-    if (
-      snapshot.version === 3 &&
-      ['needs_human', 'failed', 'ci_failed'].includes(execution.status)
-    ) {
+    if (['needs_human', 'failed', 'ci_failed'].includes(execution.status)) {
       const stop = snapshot.interruptions.at(-1);
       if (
         !stop ||
@@ -78,13 +70,13 @@ export async function completion(
     order,
     config.dependencies?.githubCompletion === true,
     record,
-    'v3',
   );
   if (!result.source) return wait(result.reason);
   const allowed =
     use === 'dependency' ||
     (result.source === 'engine' &&
-      (use === 'confirm_sequence' ||
-        (use === 'close_parent' && !!order && config.closeParent === true)));
+      use === 'close_parent' &&
+      !!order &&
+      config.closeParent === true);
   return { source: result.source, allowed };
 }

@@ -123,7 +123,7 @@ export async function current(
     );
     if (result.allowed) issues.push(i);
   }
-  for (const p of r.pulls) if (await mergedOnBase(repo, c, p, undefined, 'v3')) pulls.push(p);
+  for (const p of r.pulls) if (await mergedOnBase(repo, c, p)) pulls.push(p);
   const label = developmentLabel(issue);
   const grant =
     !record && label && rt.triggerLabel === label && rt.attempt === 1

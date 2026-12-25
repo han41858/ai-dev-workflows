@@ -1,3 +1,4 @@
+import { Halt } from '../../src/policy.ts';
 import type { Detail } from './check-detail.ts';
 import { record } from './summary.ts';
 import { credentials } from './auth.ts';
@@ -83,7 +84,6 @@ export async function run(
         adopted,
         config,
         guidanceOnly,
-        cutover,
         rollout: version,
       } = await snapshot(get, repo, base, src);
       if (!adopted || (metadata.fork && !config)) {
@@ -106,11 +106,6 @@ export async function run(
       }
       changed++;
       if (mode === 'preview') continue;
-      if (apply && cutover) {
-        row.pr = 'v3 수동 전환 필요';
-        waiting++;
-        continue;
-      }
       stage = mode === 'merge' ? 'inspect' : 'publish';
       const pr = await publish(
         get,
@@ -129,6 +124,13 @@ export async function run(
         else pending.push(pr);
       }
     } catch (error) {
+      if (stage === 'snapshot' && error instanceof Halt && error.code === 'caller') {
+        const row = rows.get(i + 1) ?? rollout(i + 1);
+        row.manual = true;
+        rows.set(i + 1, row);
+        waiting++;
+        continue;
+      }
       if (!rows.has(i + 1)) rows.set(i + 1, rollout(i + 1));
       guard.note(error, false);
       report(i + 1, error);

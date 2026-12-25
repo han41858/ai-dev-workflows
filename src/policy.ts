@@ -109,7 +109,7 @@ function validPublisher(p?: PreviewPublisher) {
 export function parsePolicy(raw: string): Policy {
   const c: Policy = JSON.parse(raw);
 
-  requireThat(c?.version === 2, 'policy_version', '설정 v2 전환 절차를 확인하세요.');
+  requireThat(c?.version === 2, 'policy_version', '설정 형식 version: 2를 확인하세요.');
   requireThat(
     /^[\w.-]+\/[\w.-]+$/.test(c.repository) &&
       typeof c.base === 'string' &&

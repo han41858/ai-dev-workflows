@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { reconcile, resumeReason, reconcileSignal } from './v2-reconcile.ts';
-import { Journal, encode, decode } from '../src/github/journal.ts';
+import { Journal, encode, decode } from './v2-journal.ts';
 import { GitHub } from '../src/github/client.ts';
-import { planFor, scope } from '../src/session.ts';
+import { planFor, scope } from './v2-session.ts';
 import { run } from './v2-pipeline.ts';
 import { Halt, hash } from '../src/policy.ts';
 import { project } from './fixtures.mjs';
@@ -150,6 +150,7 @@ test('선행 이슈는 완료, 동일 HEAD 리뷰, 실머지, CI를 모두 확�
     reviewed: base + ':' + head,
   };
   const api = {
+    head: async () => merged,
     repo: state.repo,
     ci: async () => 'pass',
     call: async (path) =>
@@ -249,6 +250,7 @@ test('상위 조율은 개별 승인과 동일한 순서·머지 증빙이 있�
   let summary,
     closed = 0;
   const api = {
+    head: async () => merged,
     repo: state.repo,
     writer: async () => true,
     ci: async () => 'pass',
@@ -377,6 +379,7 @@ test('순서 재확정은 다음 작업 한 건만 대상으로 하며 과거 �
   const next = { ...issue, number: 19 };
   const siblings = [child, next, { ...next, number: 20 }];
   const api = {
+    head: async () => merged,
     repo: state.repo,
     writer: async () => true,
     ci: async () => 'pass',
@@ -748,6 +751,7 @@ test('서명 완료 전후의 순차 인계는 현재 순서와 실제 머지 �
   let ci = 'pass';
   let active = false;
   const api = {
+    head: async () => merged,
     repo: state.repo,
     writer: async () => true,
     ci: async () => ci,

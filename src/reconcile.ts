@@ -232,12 +232,9 @@ export async function reconcileV3(
         continue;
       }
       const state = await new CheckpointJournal(repo, id, key).load();
-      if (state?.version === 1 && state.execution.status === 'completed') continue;
-      if (!state || state.version !== 3) {
+      if (!state) {
         note(
-          state
-            ? 'v2 기록은 읽기 전용입니다. 미결 작업을 확인하세요.'
-            : '서명된 상태가 없습니다. 기존 작업과 사용량을 확인한 뒤 필요한 경우 개발 라벨을 다시 부여하세요.',
+          '서명된 상태가 없습니다. 기존 작업과 사용량을 확인한 뒤 필요한 경우 개발 라벨을 다시 부여하세요.',
         );
         continue;
       }
@@ -297,6 +294,10 @@ export async function reconcileV3(
       sent.push(id);
       note(d.reason + ' · 재확인 요청');
     } catch (error) {
+      if (error instanceof Halt && error.code === 'checkpoint_legacy') {
+        note('이전 실행 기록을 수동으로 확인하세요.');
+        continue;
+      }
       errors++;
       note(failureCode(error) + ' · 실행 및 예약 확인 필요');
     }

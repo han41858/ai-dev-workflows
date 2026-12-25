@@ -1,9 +1,7 @@
-import { stored } from '../outcome.ts';
 import type { Checkpoint } from './checkpoint.ts';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import {
   requireThat,
-  Halt,
   positive,
   other,
   summaryStatus,
@@ -185,9 +183,6 @@ export function display(s: State, limits?: Limits) {
     guidance
   );
 }
-export function encode(s: State, key: string, limits?: Limits) {
-  return signedComment(s, key, limits, s);
-}
 export function signedComment(
   s: State,
   key: string,
@@ -216,17 +211,6 @@ export function signedComment(
   const signature = createHmac('sha256', key).update(JSON.stringify(engine)).digest('hex');
   const blob = Buffer.from(JSON.stringify({ common, engine, signature })).toString('base64');
   return display(s, limits) + '\n\n<!-- ' + s.repo.split('/')[1] + '-ai-state:' + blob + ' -->';
-}
-// Only a verified v3 signature can enter the dependency-only adapter.
-export class SignedV3Record extends Halt {
-  constructor() {
-    super('state_incompatible', 'v3 기록을 v2에서 실행할 수 없습니다.');
-  }
-}
-export function decode(body: string, repo: string, issue: number, key: string): State | undefined {
-  const record = readSigned(body, repo, issue, key);
-  if (record?.version === 3) throw new SignedV3Record();
-  return record;
 }
 export function readSigned(
   body: string,
@@ -307,53 +291,5 @@ export class CommentStore {
     );
     this.id = written.id;
     this.last = written.body;
-  }
-}
-
-export class Journal extends CommentStore {
-  // Never convert a legacy comment into resumable state. Only the dependency
-  // reader may treat this specific unsigned envelope as absent and recheck GitHub.
-  async predecessor(compatibility: boolean) {
-    if (!compatibility) return this.load();
-    const c = await this.find();
-    if (!c) return;
-    const prefix = '<!-- ' + this.api.repo.split('/')[1] + '-ai-state:';
-    const parts = c.body.split(prefix);
-    requireThat(parts.length === 2, 'duplicate_state', '중복 상태 표식을 확인하세요.');
-    const legacy = JSON.parse(Buffer.from(parts[1].split(' -->')[0], 'base64').toString('utf8'));
-    if (
-      legacy &&
-      !('engine' in legacy) &&
-      !('signature' in legacy) &&
-      legacy.issue === this.issue &&
-      legacy.common?.issue === this.issue &&
-      legacy.common?.status === legacy.status &&
-      positive(legacy.common?.pullNumber) &&
-      ((legacy.version === 1 &&
-        legacy.status === 'completed' &&
-        legacy.common.pullNumber === legacy.pr) ||
-        (legacy.schemaVersion === 1 &&
-          legacy.status === 'merged' &&
-          legacy.common.pullNumber === legacy.pullNumber))
-    )
-      return;
-    return decode(c.body, this.api.repo, this.issue, this.key);
-  }
-  async load() {
-    const c = await this.find();
-    if (!c) return;
-    this.id = c.id;
-    this.last = c.body;
-    return decode(c.body, this.api.repo, this.issue, this.key);
-  }
-  async save(s: State, limits?: Limits) {
-    const previous = this.last;
-    await this.publish(() => {
-      if (['failed', 'needs_human', 'stopped', 'ci_failed'].includes(s.status) && !s.reasonCode)
-        s.reasonCode = 'unknown';
-      s.updatedAt = new Date().toISOString();
-      return encode(s, this.key, limits);
-    });
-    stored(this.api, s, this.key, previous, this.last!);
   }
 }

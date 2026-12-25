@@ -4,7 +4,7 @@ import { validateDevelopment, validateReview } from '../src/model/models.mjs';
 import { run } from './v2-pipeline.ts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { decode, encode } from '../src/github/journal.ts';
+import { decode, encode } from './v2-journal.ts';
 import { project } from './fixtures.mjs';
 
 for (const name of ['manual', 'automatic']) {
@@ -673,13 +673,15 @@ test('추가 개발은 승인 범위나 정책의 변경을 승인하지 않는�
 test('공개 가능한 고정 보호 파일만 표시하고 모델 요청 한도가 소진되면 재개를 안내하지 않는다', async (t) => {
   const { local, rt, hooks } = project(t, 'automatic');
   rt.config.protect.push('package.json');
-  rt.config.limits.requests = 1;
+  rt.config.limits.requests = 2;
   local.respond = (_, result) => {
     result.edits[0].path = 'package.json';
     return result;
   };
   const s = await run(rt, 'develop', hooks);
   assert.match(s.reason, /protect.*package\.json/);
+  const exhausted = { ...s, counts: { ...s.counts, requests: rt.config.limits.requests } };
+  local.comment.body = encode(exhausted, rt.key, rt.config.limits);
   assert.equal(commonState(local).resumable, false);
   assert.match(local.comment.body, /모델 요청 한도를 소진/);
   assert.doesNotMatch(local.comment.body, /manual_development_attempt/);

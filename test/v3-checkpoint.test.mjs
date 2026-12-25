@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { encode, decode } from '../src/github/journal.ts';
+import { encode, decode } from './v2-journal.ts';
 import { CheckpointJournal } from '../src/github/checkpoint.ts';
 import { hash, parsePolicy, proof } from '../src/policy.ts';
 import { readConfig } from './fixtures.mjs';
@@ -37,19 +37,12 @@ function marker(body) {
   return JSON.parse(Buffer.from(body.split('-ai-state:')[1].split(' -->')[0], 'base64').toString());
 }
 
-test('v2 서명 기록은 조회만 허용하고 중단 시각을 추정하지 않는다', async () => {
+test('이전 서명 기록은 변환하거나 덮어쓰지 않는다', async () => {
   const s = sample();
   const f = setup(encode(s, key));
   const journal = f.open();
-  const record = await journal.load();
-  assert.equal(record.version, 1);
-  assert.deepEqual(record.usage, s.counts);
-  assert.equal(record.request.scope, s.scope);
-  assert.equal(record.approval.event, s.approval);
-  assert.equal(record.execution.updatedAt, s.updatedAt);
-  assert.deepEqual(record.interruptions, []);
-  assert.equal(record.evidence.reviewed, s.reviewed);
-  await assert.rejects(journal.save(s), { code: 'checkpoint_legacy' });
+  await assert.rejects(journal.load(), { code: 'checkpoint_legacy' });
+  await assert.rejects(journal.save(s));
   assert.deepEqual(f.writes, []);
 });
 

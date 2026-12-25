@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { reconcile } from './v2-reconcile.ts';
-import { encode } from '../src/github/journal.ts';
+import { encode } from './v2-journal.ts';
 import { GitHub } from '../src/github/client.ts';
-import { planFor, scope } from '../src/session.ts';
+import { planFor, scope } from './v2-session.ts';
 import { readConfig } from './fixtures.mjs';
 
 const config = JSON.parse(readConfig('automatic'));

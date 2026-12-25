@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Journal } from '../src/github/journal.ts';
+import { Journal } from './v2-journal.ts';
 import { observeOutcomes, targetPreview, receipt } from '../src/outcome.ts';
 import { report } from '../scripts/outcomes.ts';
 

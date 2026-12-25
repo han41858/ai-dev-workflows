@@ -1,18 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decide, relationHash } from '../src/v3/decide.ts';
-import { shadow } from '../src/v3/shadow.ts';
-import { Session, childEvidence, planFor } from '../src/session.ts';
-import { resumeReason } from './v2-reconcile.ts';
-import { GitHub } from '../src/github/client.ts';
-import { decode, Journal } from '../src/github/journal.ts';
 import { scope } from '../src/dependencies.ts';
 import { proof, hash } from '../src/policy.ts';
 import {
   state,
-  comment,
-  key,
-  handoverFixture,
   issue,
   grant,
   base,
@@ -412,137 +404,6 @@ test('완료 이슈는 정책 변경 뒤에도 실제 머지와 기록이 일치
   action(x, 'hold');
 });
 
-// Normalize the signed v2 identity and the actual GitHub targets independently
-// of decide(). These cases have no parent or prerequisite PRs.
-function legacyTarget(record, tip, pr, ci, issues = []) {
-  return {
-    repo: record.repo,
-    issue: record.issue,
-    approval: record.approval,
-    developer: record.developer,
-    base: tip,
-    head: pr?.head.sha,
-    pull: pr?.number,
-    run: ci?.id,
-    attempt: ci?.run_attempt,
-    plan: hash(JSON.stringify([null, [], [...issues].sort((a, b) => a - b), [], null])),
-  };
-}
-function compareLegacy(x, v2, kind, change) {
-  const { snapshot, compare } = shadow(x);
-  const result = compare({ ...v2, snapshot });
-  assert.equal(result.kind, kind, JSON.stringify(result));
-  assert.equal(result.blocked, false);
-  for (const [field, value] of Object.entries({ ...change, approval: 99 })) {
-    const mismatch = compare({ ...v2, snapshot, target: { ...v2.target, [field]: value } });
-    assert.equal(mismatch.blocked, true);
-    assert.deepEqual(mismatch.target, [field]);
-  }
-}
-
-test('전환 비교 · v2 CI 실패 기록과 실제 재실행 시도를 대조한다', async () => {
-  const x = fixture(true);
-  x.checkpoint.execution.status = 'ci_failed';
-  const signed = comment({
-    ...state,
-    policy,
-    status: 'ci_failed',
-    pullNumber: 18,
-    reviewed: ref,
-    validated: ref,
-  });
-  const prior = decode(signed.body, state.repo, 17, key);
-  const pr = { ...ready, draft: false };
-  const api = new GitHub(pr.base.repo.full_name, 'stub');
-  const { run: latest, jobs } = structuredClone(x.observation.candidate);
-  api.list = async (path) => {
-    if (path.startsWith('/actions/workflows/'))
-      return [{ ...latest, pull_requests: [{ number: pr.number, head: pr.head }] }];
-    assert.equal(path, '/actions/runs/42/attempts/2/jobs');
-    return jobs;
-  };
-  const rerun = await api.ciRun(config, prior.head, prior.pullNumber);
-  assert.equal(await api.ciJobs(config, prior.head, rerun), 'pass');
-  assert.equal(resumeReason(prior, [], pr), undefined);
-  const v2 = {
-    action: 'wait',
-    reason: prior.status,
-    target: legacyTarget(prior, pr.base.sha, pr, rerun),
-  };
-  compareLegacy(x, v2, 'ci_rerun', { attempt: 1, run: 41, head: merged });
-  x.observation.candidate.jobs[0].run_attempt = 1;
-  const { snapshot, compare } = shadow(x);
-  assert.equal(compare({ ...v2, snapshot }).blocked, true);
-});
-
-test('전환 비교 · 인계 뒤 기존 v2 PR 검사 결과와 머지된 PR 대상을 대조한다', async () => {
-  const f = handoverFixture();
-  f.prev.policy = policy;
-  const journal = new Journal(f.api, 17, key);
-  const prior = await journal.load();
-  const pr = await f.api.call('/pulls/' + prior.pullNumber);
-  const ci = await f.api.ciRun(f.policy, pr.head.sha, pr.number);
-  const tip = await f.api.head(config.base);
-  const target = legacyTarget(prior, tip, pr, ci);
-  const x = fixture(true);
-  x.config = f.policy;
-  x.checkpoint.execution.status = prior.status;
-  x.observation.base.commit.sha = tip;
-  Object.assign(x.observation.issue, { state: 'closed', state_reason: 'completed' });
-  x.observation.candidate = structuredClone({ pr, run: ci, jobs: f.jobs });
-  x.completion = (
-    await childEvidence(f.api, f.policy, key, policy, prior.issue, undefined, true)
-  ).source;
-  assert.equal(x.completion, 'handover');
-  // #71 historical v2 path. Exercise the original read-only PR guard directly:
-  // a newer entry point can stop before this guard without rewriting the journal.
-  const session = new Session({ config: f.policy, repo: f.api }, journal, prior);
-  const reason = await session.pull().then(
-    () => assert.fail('v2 HEAD changed'),
-    (error) => error.code,
-  );
-  const v2 = { action: 'human', reason, target };
-  compareLegacy(x, v2, 'handover', { pull: 21, head: prior.head });
-  delete x.completion;
-  const { snapshot, compare } = shadow(x);
-  assert.equal(compare({ ...v2, snapshot }).blocked, true);
-});
-
-test('전환 비교 · v2 선행 계획의 반환 순서만 달라진 경우를 구별한다', async () => {
-  const x = fixture();
-  x.issues = x.observation.relations.issues = [1, 2];
-  checkpoint(x, {}, 'waiting_dependency');
-  const nodes = [2, 1].map((number) => ({ ...issue, number }));
-  const api = {
-    repo: state.repo,
-    call: async () => null,
-    list: async (path) => (path === '/issues/17/dependencies/blocked_by' ? nodes : []),
-  };
-  const prior = {
-    ...state,
-    policy,
-    status: 'waiting_dependency',
-    head: undefined,
-    base: undefined,
-  };
-  const previous = { issues: nodes.map((n) => n.number), pulls: [] };
-  prior.plan = (await planFor(api, config, key, prior, issue)).plan;
-  const record = decode(comment(prior).body, state.repo, 17, key);
-  nodes.reverse();
-  const reason = await planFor(api, config, key, record, issue).then(
-    () => assert.fail('v2 order changed'),
-    (e) => e.code,
-  );
-  const target = legacyTarget(record, base, undefined, undefined, previous.issues);
-  const v2 = { action: 'human', reason, target, previous };
-  compareLegacy(x, v2, 'dependency_order', { plan: record.plan, issue: 19 });
-  const { snapshot, compare } = shadow(x);
-  for (const issues of [
-    [1, 3],
-    [1, 2],
-  ])
-    assert.equal(compare({ ...v2, snapshot, previous: { issues, pulls: [] } }).blocked, true);
-});
 test('사람 확인과 실패 뒤 새 중단은 검증을 마친 후보의 명시적 재개만 허용한다', () => {
   for (const status of ['needs_human', 'failed']) {
     const x = fixture(true);

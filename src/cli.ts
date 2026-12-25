@@ -180,7 +180,7 @@ main()
     console.error('자동화 실행 중단 · ' + code);
     const next =
       code === 'checkpoint_legacy'
-        ? 'v2 기록은 읽기 전용입니다. 재실행을 멈추고 기존 PR과 미확정 쓰기를 확인하세요. 공통 엔진 docs/troubleshooting.md의 복구 절차를 따르세요.'
+        ? '이전 실행 기록은 수동 확인이 필요합니다. 재실행을 멈추고 기존 PR과 미확정 쓰기를 확인하세요. 공통 엔진 docs/troubleshooting.md의 복구 절차를 따르세요.'
         : '설정, 권한과 마지막 상태 기록을 확인하세요.';
     summary('실행 중단 · ' + code + ' · ' + next);
     process.exitCode = 1;

@@ -1,10 +1,11 @@
+import { CheckpointJournal } from '../src/github/checkpoint.ts';
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture } from './v3-fixture.mjs';
 import { reconcileV3, summarize, reconcileSignal } from '../src/reconcile.ts';
-import { handoverFixture, key, comment } from './reconciliation-fixtures.mjs';
+import { handoverFixture, key, comment, now } from './reconciliation-fixtures.mjs';
 import { hash } from '../src/policy.ts';
 
 function graph(t, n, prior = [], name = 'automatic') {
@@ -152,7 +153,8 @@ test('누락된 프리뷰 신호는 다음 대조에서 복구하고 승인 전�
   assert.equal(f.local.mergeCount, 0);
 });
 
-test('순차 진행표는 수동 인계를 구분하며 상위 종료 권한을 부여하지 않는다', async () => {
+test('순차 진행표는 수동 인계를 구분하며 상위 종료 권한을 부여하지 않는다', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: now - 600000 });
   const f = handoverFixture();
   const parent = {
     number: 33,
@@ -162,6 +164,17 @@ test('순차 진행표는 수동 인계를 구분하며 상위 종료 권한을 
   };
   const policy = hash('config');
   Object.assign(f.prev, { policy, parentOrder: hash(JSON.stringify([33, [17]])) });
+  let row;
+  const book = new CheckpointJournal(
+    {
+      ...f.api,
+      list: async () => [],
+      call: async (_, method, payload) => (row = { ...comment(f.prev), body: payload.body }),
+    },
+    17,
+    key,
+  );
+  await book.save(f.prev);
   const { list, call } = f.api;
   const writes = [];
   f.api.list = async (p) =>
@@ -170,7 +183,7 @@ test('순차 진행표는 수동 인계를 구분하며 상위 종료 권한을 
       : p === '/issues/33/sub_issues'
         ? [f.child]
         : p === '/issues/17/comments'
-          ? [comment(f.prev)]
+          ? [row]
           : list(p);
   f.api.call = async (p, m, b) => {
     if (m === 'POST' || m === 'PATCH') {
@@ -180,12 +193,12 @@ test('순차 진행표는 수동 인계를 구분하며 상위 종료 권한을 
     return p === '/issues/33' ? parent : call(p, m, b);
   };
   f.policy.closeParent = true;
-  await summarize(f.api, f.policy, key, policy, 33, true);
+  await summarize(f.api, f.policy, key, policy, 33);
   assert.equal(writes.length, 1);
   assert.equal(writes[0].p, '/issues/33/comments');
   assert.match(writes[0].b.body, /1\/1.*\n- #17 · 완료\(수동 인계\)/);
   f.jobs[0].conclusion = 'failure';
-  await summarize(f.api, f.policy, key, policy, 33, true);
+  await summarize(f.api, f.policy, key, policy, 33);
   assert.match(writes[1].b.body, /0\/1/);
 });
 

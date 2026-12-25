@@ -10,6 +10,7 @@ type Row = {
   public: boolean;
   engine?: Engine;
   changed?: boolean;
+  manual?: boolean;
   pr: string;
   opened?: number;
   history: string;
@@ -143,8 +144,9 @@ export function render(rows: Row[], now = Date.now()) {
   const lines = rows.map((r) => {
     const e = r.engine;
     const elapsed = r.changed && r.opened && r.opened <= now ? now - r.opened : undefined;
-    const status =
-      r.changed === undefined
+    const status = r.manual
+      ? '호출부 수동 확인 필요'
+      : r.changed === undefined
         ? '조회 불가'
         : !r.changed
           ? '반영 완료'
