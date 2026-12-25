@@ -1,3 +1,4 @@
+import { HttpCounts } from '../src/github/http-counts.ts';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -45,10 +46,15 @@ for (const code of [
       );
       return { on() {} };
     });
-    const api = new GitHub('a/b', 'private-token');
+    const counts = new HttpCounts();
+    counts.stage = 'v3-merge';
+    const api = new GitHub('a/b', 'private-token', fetch, counts);
     assert.deepEqual(await api.call('/issues/7?private-url'), { id: 7 });
     assert.equal(initial.mock.callCount(), 1);
     assert.equal(fresh.mock.callCount(), 1);
+    assert.deepEqual(counts.summary().requests, [
+      { stage: 'v3-merge', method: 'GET', route: '/issues/:id', count: 2, retries: 1 },
+    ]);
     const messages = JSON.stringify(logs.mock.calls.map((x) => x.arguments));
     assert.match(messages, /issue/);
     assert.match(messages, new RegExp(code));

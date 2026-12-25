@@ -74,10 +74,12 @@ for (const moved of [false, true])
         const f = fixture(t);
         const { repo } = f.rt,
           call = repo.call;
+        const paths = {};
         let calls = 0,
           writes = 0;
         repo.call = async (p, m = 'GET', ...a) => {
           calls++;
+          paths[p.split('?')[0]] = (paths[p.split('?')[0]] ?? 0) + 1;
           if (m !== 'GET') writes++;
           return call(p, m, ...a);
         };
@@ -102,12 +104,19 @@ for (const moved of [false, true])
           assert.equal(f.local.mergeCount, 1);
           assert.equal(f.local.closeCount, 1);
         }
-        if (engine === 'v3') assert.ok(calls < (moved ? 290 : 260), 'v3 calls=' + calls);
+        if (engine === 'v3') {
+          assert.ok(calls <= (moved ? 238 : 219), 'v3 calls=' + calls);
+          assert.equal(paths['/issues/7'], 21);
+          assert.equal(paths['/contents/.github/ai-development.json'], moved ? 21 : 19);
+          assert.equal(paths['/actions/runs/91/artifacts'], undefined);
+          assert.equal(paths['/issues/7/events'], moved ? 21 : 19);
+        }
         t.diagnostic(
           JSON.stringify({
             engine,
             moved,
             calls,
+            paths,
             writes,
             turn,
             elapsed,

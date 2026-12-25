@@ -3,7 +3,7 @@ import { scope } from '../dependencies.ts';
 import { Session } from '../session.ts';
 import { Development, verifiedProgress, type Hooks } from '../development.ts';
 import { charge, Halt, proof, requireThat, positive, type State, type Intent } from '../policy.ts';
-import { current, dispatchKey, type Execution } from './live.ts';
+import { observationReader, current, dispatchKey, type Execution } from './live.ts';
 import { publishReview } from '../review-report.ts';
 import { ModelHold } from '../model/hold.ts';
 import { failureKind, GithubUnavailable, reportError, reportHalt } from '../diagnostic.ts';
@@ -60,7 +60,10 @@ class IssueSession extends Session {
     };
     this.afterModel = async (known) => book.endModel(rt, id, known, s);
   }
-  override async plan() {
+  protected override guardReader() {
+    return observationReader(this.repo);
+  }
+  override async plan(_issue: Json, reader = this.guardReader()) {
     const last = this.book.last;
     const c = await load(this.book);
     requireThat(last === this.book.last, 'stale_state', '승인 기록이 변경됐습니다.');
@@ -68,6 +71,7 @@ class IssueSession extends Session {
     // Check the live consumer’s dependencies without clearing its durable reservation.
     if (this.book.received(c)) delete c.execution.reservation;
     const { decision } = await current({ ...this.rt, resume: false }, c, false, {
+      reader,
       relationsOnly: !c.evidence.mergedSha && c.execution.status !== 'merged',
     });
     return {

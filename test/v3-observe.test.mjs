@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { GitHub } from '../src/github/client.ts';
+import { current, observationReader } from '../src/v3/live.ts';
+import { GitHub, approval } from '../src/github/client.ts';
 import { observe } from '../src/v3/observe.ts';
 import { readConfig } from './fixtures.mjs';
 
@@ -78,10 +79,10 @@ function fixture() {
     const item = data[path];
     assert.notEqual(item, undefined, path);
     if (item === null) return new Response(null, { status: 404 });
-    return Response.json(typeof item === 'function' ? await item() : item);
+    return Response.json(typeof item === 'function' ? await item(u) : item);
   });
-  const read = (n) => observe(api, policy, 7, n);
-  return { policy, read, data, calls, issue, ci };
+  const read = (n, saved) => observe(api, policy, 7, n, saved);
+  return { api, policy, read, data, calls, issue, ci };
 }
 
 test('관측 · 본문과 네이티브 선행 집합을 정규화하고 공통 선행을 한 번만 읽는다', async (t) => {
@@ -132,6 +133,7 @@ test('관측 · 순차 하위의 실제 순서와 암묵적 선행을 유지하�
 
 test('관측 · HEAD의 최신 CI 실행·시도와 배포 상태를 읽고 새 관측에서 이전 결과를 재사용하지 않는다', async () => {
   const { read, data, calls, ci } = fixture();
+  data['/issues/7'].labels.push({ name: 'preview' });
   const first = await read(8);
   assert.equal(first.kind, 'observed');
   assert.equal(first.candidate.run.id, 31);
@@ -175,6 +177,7 @@ test('관측 · 응답 지연 뒤 조회 실패, 부분 응답, 실제 빈 목�
 
 test('관측 · HEAD 전환 후 다른 시도와 이전 HEAD의 CI·배포 결과를 섞지 않는다', async () => {
   const { read, data } = fixture();
+  data['/issues/7'].labels.push({ name: 'preview' });
   data['/actions/runs/31/attempts/2/jobs'].jobs[0].run_attempt = 1;
   assert.equal((await read(8)).kind, 'partial');
   data['/pulls/8'].head.sha = 'e'.repeat(40);
@@ -184,6 +187,7 @@ test('관측 · HEAD 전환 후 다른 시도와 이전 HEAD의 CI·배포 결�
 });
 test('관측 · 아티팩트 목록과 같은 실행의 최신 증빙을 읽고 잘린 입력은 보류한다', async () => {
   const { read, policy, data } = fixture();
+  data['/issues/7'].labels.push({ name: 'preview' });
   policy.preview = { artifact: 'preview' };
   const item = { id: 91, name: 'preview', expired: false, expires_at: '2030-01-01T00:00:00Z' };
   data['/actions/runs/31/artifacts'] = { total_count: 1, artifacts: [item] };
@@ -275,4 +279,93 @@ test('관측 · 무관한 라벨의 삭제된 작업자는 무시하고 보류 �
     label.name = name;
     assert.equal((await read()).kind, 'partial');
   }
+});
+
+test('프리뷰 설정만 있으면 생략하고 해제 이력과 저장 증거는 새로 확인한다', async () => {
+  const { read, data, calls, policy } = fixture();
+  for (const artifact of [false, true]) {
+    if (artifact) {
+      policy.preview = { artifact: 'preview' };
+      data['/actions/runs/31/artifacts'] = { total_count: 0, artifacts: [] };
+    }
+    const path = artifact ? '/actions/runs/31/artifacts' : '/deployments';
+    const count = () => calls.filter((c) => c.path === path).length;
+    const before = count();
+    assert.equal((await read(8)).candidate.preview, null);
+    assert.equal(count(), before);
+    data['/issues/7/events'].push({
+      id: 55,
+      event: 'unlabeled',
+      actor: { login: 'writer' },
+      label: { name: 'preview' },
+    });
+    await read(8);
+    data['/issues/7/events'].pop();
+    assert.equal(count(), before + 1);
+    await read(8, true);
+    assert.equal(count(), before + 2);
+  }
+});
+
+test('승인과 관측이 같은 페이지와 권한만 공유하고 다음 검증에서는 다시 읽는다', async () => {
+  const { api, policy, data, calls } = fixture();
+  const path = '/issues/7/events';
+  const [grant] = data[path];
+  data['/issues/7'].labels = [grant.label];
+  const permission = '/collaborators/writer/permission';
+  data[permission] = { permission: 'write' };
+  const first = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, event: 'commented' }));
+  let last = [{ ...grant, id: 101 }];
+  data[path] = (u) => (u.searchParams.get('page') === '1' ? first : last);
+  const check = async () => {
+    const reader = observationReader(api);
+    const issue = await reader.call('/issues/7');
+    const approved = await approval(reader, issue, grant.label.name);
+    const observation = await observe(reader, policy, 7);
+    const allowed = await reader.writer('writer');
+    return { approved, observation, allowed };
+  };
+  const initial = await check();
+  assert.equal(initial.approved.id, 101);
+  assert.equal(initial.allowed, true);
+  assert.equal(initial.observation.events.length, 101);
+  for (const [p, n] of [
+    [path, 2],
+    [permission, 1],
+    ['/issues/7', 1],
+  ])
+    assert.equal(calls.filter((c) => c.path === p).length, n);
+  data[permission] = { permission: 'read' };
+  assert.equal((await check()).approved, undefined);
+  data[permission] = { permission: 'write' };
+  last.push({ ...grant, id: 102, label: { name: 'ai:stop' } });
+  assert.equal((await check()).approved.stopId, 102);
+  last.push({ ...grant, id: 103 });
+  assert.equal((await check()).approved.id, 103);
+  last.push({ id: 104, event: 'unlabeled', label: { name: 'preview' } });
+  assert.equal((await check()).observation.kind, 'partial');
+  last = first;
+  await assert.rejects(check(), { code: 'pagination' });
+  data[path] = () => {
+    throw new Error('unavailable');
+  };
+  await assert.rejects(check(), /unavailable/);
+});
+
+test('검증 읽기는 인증 주체·조회 조건을 분리하고 쓰기 요청은 거부한다', async () => {
+  const { api, policy, calls, data } = fixture();
+  const reader = observationReader(api);
+  const other = new GitHub(policy.repository, 'different', () =>
+    assert.fail('unexpected transport'),
+  );
+  await assert.rejects(
+    current({ repo: other, config: policy, issue: 7 }, null, false, { reader }),
+    { code: 'api_contract' },
+  );
+  const path = '/issues/7/parent';
+  data[path] = null;
+  assert.equal(await reader.call(path, 'GET', undefined, true), null);
+  await assert.rejects(reader.call(path), { code: 'github_404' });
+  await assert.rejects(reader.call(path, 'POST', {}), { code: 'api_contract' });
+  assert.equal(calls.length, 2);
 });
