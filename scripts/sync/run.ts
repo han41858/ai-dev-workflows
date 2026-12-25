@@ -1,7 +1,7 @@
 import type { Detail } from './check-detail.ts';
 import { record } from './summary.ts';
 import { credentials } from './auth.ts';
-import { Blocked, diagnostic, failure } from './diagnostics.ts';
+import { SyncGuard, Blocked, diagnostic, failure } from './diagnostics.ts';
 import { strict as assert } from 'node:assert';
 import {
   api,
@@ -19,8 +19,11 @@ import { publish, merge } from './publish.ts';
 import { applied, observe, proposal, rollout, writeRollout } from './rollout.ts';
 
 let stage = 'setup';
-async function run() {
-  const env = process.env;
+const services = { credentials, api, sources, verifyMergedSources, snapshot, publish, merge };
+export async function run(
+  { credentials, api, sources, verifyMergedSources, snapshot, publish, merge } = services,
+  env = process.env,
+) {
   const mode = env.MODE || 'preview';
   assert(
     mode === 'preview' || mode === 'pr' || mode === 'auto' || mode === 'merge',
@@ -49,6 +52,7 @@ async function run() {
     blocked = 0,
     merged = 0,
     errors = 0;
+  const guard = new SyncGuard();
   const holds: Record<string, number> = {};
   function hold(index: number, code: string) {
     record(stage, index, { code }, true, { label: rows.get(index)?.label });
@@ -64,6 +68,10 @@ async function run() {
   }
   for (const [i, repo] of repos.entries()) {
     stage = 'snapshot';
+    if (guard.stopped) {
+      hold(i + 1, 'stopped');
+      continue;
+    }
     try {
       const metadata = await get(prefix(repo).slice(0, -1));
       rows.set(i + 1, rollout(i + 1, metadata.name === repo ? metadata : undefined));
@@ -116,14 +124,14 @@ async function run() {
       }
     } catch (error) {
       if (!rows.has(i + 1)) rows.set(i + 1, rollout(i + 1));
+      guard.note(error, false);
       report(i + 1, error);
     }
   }
-  let failures = 0;
   for (const item of pending) {
     const index = repos.indexOf(item.repo) + 1;
     stage = 'checks';
-    if (failures >= 2) {
+    if (guard.stopped) {
       hold(index, 'stopped');
       continue;
     }
@@ -155,20 +163,21 @@ async function run() {
       }
     } catch (error) {
       report(index, error, d);
-      if (!(error instanceof Blocked)) failures++;
+      guard.note(error, true);
     }
   }
   writeRollout([...rows.values()], mode);
   console.log({ current, changed, merged, waiting, absent, blocked, errors, holds });
   if (errors || blocked) process.exitCode = 1;
 }
-run().catch((error) => {
-  const info = failure(error);
-  record(stage, undefined, info);
-  if (info.code === 'source-ci-pending') {
-    console.log({ stage, ...info });
-    return;
-  }
-  console.error({ stage, ...info });
-  process.exitCode = 1;
-});
+if (import.meta.main)
+  run().catch((error) => {
+    const info = failure(error);
+    record(stage, undefined, info);
+    if (info.code === 'source-ci-pending') {
+      console.log({ stage, ...info });
+      return;
+    }
+    console.error({ stage, ...info });
+    process.exitCode = 1;
+  });

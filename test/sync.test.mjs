@@ -977,3 +977,42 @@ test('선택 설치는 공통 동기화 후에도 같은 호출부와 동일 고
   assert.equal(changes.size, 3);
   for (const [path, body] of changes) assert.equal(body, files.get(path).replaceAll(old, version));
 });
+
+test('제품 검사와 충돌은 해당 대상만 막고 다음 정상 HEAD를 한 번 머지한다', async () => {
+  const { SyncGuard } = await import('../scripts/sync/diagnostics.ts');
+  const guard = new SyncGuard();
+  const results = [],
+    writes = [];
+  for (const over of [
+    { run: { conclusion: 'failure' } },
+    { run: { conclusion: 'cancelled' } },
+    { run: { conclusion: 'timed_out' } },
+    { job: 'skipped' },
+    { run: { head_sha: base } },
+    { pr: { ...pr, mergeable: false, mergeable_state: 'dirty' } },
+    { run: { status: 'queued' } },
+    {},
+  ]) {
+    const f = fixture(over);
+    if (guard.stopped) results.push('stopped');
+    else
+      try {
+        results.push(await merge(f.get, pending, src));
+      } catch (error) {
+        guard.note(error, true);
+        results.push(error.message);
+      }
+    writes.push(f.writes.length);
+  }
+  assert.deepEqual(results, [
+    'ci-run',
+    'ci-run',
+    'ci-run',
+    'ci-jobs',
+    'ci-run',
+    'merge-policy',
+    false,
+    true,
+  ]);
+  assert.deepEqual(writes, [0, 0, 0, 0, 0, 0, 0, 1]);
+});

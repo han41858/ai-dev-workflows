@@ -81,3 +81,62 @@ test('원본 CI 진행 중에만 비식별 건너뜀 알림을 한 번 남긴다
   assert.equal(log.mock.callCount(), 1);
   assert.match(log.mock.calls[0].arguments[0], /^::notice::.*원본 CI.*건너.*자동 재시도/);
 });
+
+test('공통 장애는 첫 오류에서, 미확정 머지와 시스템 오류는 누적 두 건에서 멈춘다', async () => {
+  const { SyncGuard } = await import('../scripts/sync/diagnostics.ts');
+  const problem = async (status, message = '') =>
+    githubFailure('GET', 'repos/x/y/actions/runs', Response.json({ message }, { status }));
+  const validation = (code) => new assert.AssertionError({ message: code });
+  for (const error of [
+    validation('source-changed'),
+    await problem(401),
+    await problem(403, 'secondary rate limit'),
+    await problem(429),
+  ]) {
+    for (const merging of [true, false]) {
+      const g = new SyncGuard();
+      g.note(error, merging);
+      assert.equal(g.stopped, true);
+    }
+  }
+  const g = new SyncGuard();
+  g.note(validation('merge-result'), true);
+  for (const e of [
+    new Blocked('base-advanced'),
+    validation('ci-run'),
+    validation('ci-jobs'),
+    validation('merge-policy'),
+    await githubFailure('PUT', 'repos/x/y/pulls/4/merge', Response.json({}, { status: 409 })),
+  ])
+    g.note(e, true);
+  assert.equal(g.stopped, false);
+  g.note(await problem(503), true);
+  assert.equal(g.stopped, true);
+});
+
+test('선택적 전파 현황 조회도 공통 인증 또는 사용량 제한 실패를 숨기지 않는다', async () => {
+  const { observe, rollout } = await import('../scripts/sync/rollout.ts');
+  const row = rollout(
+    1,
+    { name: 'product', visibility: 'public', private: false },
+    { events: true },
+  );
+  const limit = await githubFailure(
+    'GET',
+    'repos/x/y/actions/runs',
+    Response.json({ message: 'API rate limit exceeded' }, { status: 403 }),
+  );
+  for (const preview of [true, false]) {
+    await assert.rejects(
+      observe(
+        async () => {
+          throw limit;
+        },
+        row,
+        'product',
+        preview,
+      ),
+      (error) => error === limit,
+    );
+  }
+});

@@ -1,3 +1,4 @@
+import { sharedFailure } from './diagnostics.ts';
 import { appendFileSync } from 'node:fs';
 import { prefix, type Api } from './github.ts';
 import { isSha } from '../../src/policy.ts';
@@ -54,7 +55,7 @@ export function candidates(pulls: any[], repo: string) {
     (p) => p.head.repo?.full_name === 'han41858/' + repo && p.head.ref.startsWith('sync/common-'),
   );
 }
-// Read-only context. Missing or partial telemetry must never authorize or block writes.
+// Read-only context. Missing telemetry is optional, but shared authentication and quota failures still stop the batch.
 type Tip = { branch: string; sha: string };
 async function received(get: Api, repo: string, tip: Tip, since: string) {
   const path = prefix(repo) + 'actions/';
@@ -102,7 +103,8 @@ export async function observe(get: Api, row: Row, repo: string, preview: boolean
       const list = await get(path + 'pulls?state=open&per_page=100');
       const open = candidates(list, repo);
       if (list.length < 100 && open.length <= 1) proposal(row, open[0]);
-    } catch {
+    } catch (error) {
+      if (sharedFailure(error)) throw error;
       row.pr = '조회 불가';
     }
   }
@@ -127,8 +129,12 @@ export async function observe(get: Api, row: Row, repo: string, preview: boolean
       row.engine.events &&
       runs.some((r) => r.event === 'workflow_run' && r.conclusion === 'success')
     )
-      row.received = await received(get, repo, tip, since).catch(() => false);
-  } catch {
+      row.received = await received(get, repo, tip, since).catch((error) => {
+        if (sharedFailure(error)) throw error;
+        return false;
+      });
+  } catch (error) {
+    if (sharedFailure(error)) throw error;
     row.history = '조회 불가';
   }
 }

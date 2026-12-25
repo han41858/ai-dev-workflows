@@ -16,13 +16,19 @@ const actions: Record<string, string> = {
   'review-requested': '수정 요청 해소 후 재검증',
   'review-limit': '전체 리뷰 이력 수동 확인',
   'document-pin-conflict': '문서의 기준 버전 정리 후 재검증',
-  stopped: '앞선 오류 두 건 해결 후 재실행',
+  stopped: '공통 장애 또는 누적 오류와 직전 반영 결과 확인 후 재실행',
   'merge-result': '실제 머지와 기본 브랜치를 대조한 뒤 재실행',
   'merge-policy': '브랜치 보호 조건 충족 후 재검증',
 };
-function action(code: string, reason?: string) {
+function action(code: string, reason?: string, operation?: string) {
   if (reason === 'rate-limit' || reason === 'secondary-rate-limit' || code === 'github-429')
     return 'API 제한 해제 후 재실행';
+  if (code === 'github-403' && operation === 'branch-rules' && reason === 'plan-required')
+    return '요금제의 규칙 지원 여부 확인';
+  if (code === 'github-404' && operation === 'list-workflow-runs')
+    return '워크플로 경로와 Actions 읽기 권한 확인';
+  if (code === 'github-405' && operation === 'merge-pull')
+    return '저장소의 squash 허용 여부와 머지 보호 조건 확인';
   if (/^github-40[134]$|auth|token|actor|no-targets/.test(code))
     return '대상과 토큰 권한 확인 후 재실행';
   if (/^github-5|timeout/.test(code)) return 'API 복구와 직전 쓰기 결과 확인 후 재실행';
@@ -60,7 +66,10 @@ export function diagnosis(
       [code, operation, reason, d.check, d.id ? '실행 ' + d.id : undefined, d.cause]
         .filter(Boolean)
         .join(' · '),
-      d.next ?? action(code, reason),
+      d.next ??
+        (code === 'stopped' && stage === 'snapshot'
+          ? '도입 여부 미확인 · 공통 장애 해결 후 재대조'
+          : action(code, reason, operation)),
     ].join(' | ') +
     ' |'
   );
