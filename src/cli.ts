@@ -96,12 +96,16 @@ async function main() {
   const reviewHead = manual.review_head?.trim() || undefined;
   const developmentAttempt = manual.manual_development_attempt?.trim() || undefined;
   const ciAttempt = manual.manual_ci_attempt?.trim() || undefined;
-  const sequence = manual.confirm_sequence?.trim() || undefined;
   requireThat(
-    (!note && !developmentAttempt && !reviewHead && !ciAttempt && !sequence) ||
+    !Object.hasOwn(manual, 'confirm_sequence'),
+    'manual_input',
+    '승인 당시 순서를 복원하세요.',
+  );
+  requireThat(
+    (!note && !developmentAttempt && !reviewHead && !ciAttempt) ||
       (resume &&
         (note?.length ?? 0) <= 2000 &&
-        [developmentAttempt, reviewHead, ciAttempt, sequence].filter(Boolean).length <= 1 &&
+        [developmentAttempt, reviewHead, ciAttempt].filter(Boolean).length <= 1 &&
         req('GITHUB_RUN_ATTEMPT') === '1'),
     'manual_input',
     '수동 재개와 하나의 승인 대상을 선택하세요.',
@@ -119,7 +123,6 @@ async function main() {
     reviewHead,
     developmentAttempt,
     ciAttempt,
-    sequence,
     followUp: released,
     triggerLabel: labeled ? event.label.name : undefined,
     runId: Number(req('GITHUB_RUN_ID')),
@@ -141,14 +144,13 @@ async function main() {
   );
   const abandon = manual.abandon_reservation?.trim() || undefined;
   requireThat(
-    !sequence &&
-      (!abandon ||
-        (resume &&
-          /^[a-f0-9]{64}$/.test(abandon) &&
-          !note &&
-          !ciAttempt &&
-          !reviewHead &&
-          !developmentAttempt)),
+    !abandon ||
+      (resume &&
+        /^[a-f0-9]{64}$/.test(abandon) &&
+        !note &&
+        !ciAttempt &&
+        !reviewHead &&
+        !developmentAttempt),
     'manual_input',
     'v3 입력을 확인하세요.',
   );
@@ -176,7 +178,11 @@ main()
     const code =
       error instanceof Halt || error instanceof GithubUnavailable ? error.code : 'execution_error';
     console.error('자동화 실행 중단 · ' + code);
-    summary('실행 중단 · ' + code + ' · 설정, 권한과 마지막 상태 기록을 확인하세요.');
+    const next =
+      code === 'checkpoint_legacy'
+        ? 'v2 기록은 읽기 전용입니다. 재실행을 멈추고 기존 PR과 미확정 쓰기를 확인하세요. 공통 엔진 docs/troubleshooting.md의 복구 절차를 따르세요.'
+        : '설정, 권한과 마지막 상태 기록을 확인하세요.';
+    summary('실행 중단 · ' + code + ' · ' + next);
     process.exitCode = 1;
   })
   .finally(() => console.log(JSON.stringify(counts.summary())));
