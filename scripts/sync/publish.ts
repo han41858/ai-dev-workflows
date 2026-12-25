@@ -1,3 +1,11 @@
+import {
+  completeList,
+  identifyRun,
+  requireCheck,
+  success,
+  verifyRun,
+  type Detail,
+} from './check-detail.ts';
 import { candidates } from './rollout.ts';
 import { createHash } from 'node:crypto';
 import { guidanceChecks } from './guidance.ts';
@@ -221,11 +229,13 @@ export async function publish(
   return { ...c, number: pr.number, ref, sha, tree };
 }
 
-export async function checks(get: Api, p: Pending) {
+export async function checks(get: Api, p: Pending, d: Detail = {}) {
   const path = prefix(p.repo);
-  if (p.guidanceOnly) return guidanceChecks(get, p);
+  if (p.guidanceOnly) return guidanceChecks(get, p, d);
   assert(p.ci && p.ci.jobs.length);
   for (const ci of [p.ci, { workflow: 'ai-compatibility.yml', jobs: ['자동 개발 호환성'] }]) {
+    d.check = ci === p.ci ? '제품 CI' : '자동 개발 호환성';
+    delete d.id;
     const data = await get(
       path +
         'actions/workflows/' +
@@ -234,26 +244,23 @@ export async function checks(get: Api, p: Pending) {
         p.sha,
     );
     const run = data.workflow_runs[0];
+    identifyRun(d, run);
     if (!run || run.status !== 'completed') return false;
-    assert(
-      run.conclusion === 'success' &&
-        run.head_sha === p.sha &&
-        run.head_branch === p.ref &&
-        run.event === 'pull_request' &&
-        run.head_repository.full_name === owner + '/' + p.repo &&
-        run.path === '.github/workflows/' + ci.workflow,
-      'ci-run',
-    );
-    const { jobs, total_count } = await get(path + 'actions/runs/' + run.id + '/jobs?per_page=100');
-    assert(
-      total_count === jobs.length &&
-        ci.jobs.every(
-          (name) =>
-            jobs.filter((j: any) => j.name === name).length === 1 &&
-            jobs.some((j: any) => j.name === name && j.conclusion === 'success'),
-        ),
-      'ci-jobs',
-    );
+    verifyRun(d, run, p, ci.workflow);
+    success(d, run.conclusion);
+    const result = await get(path + 'actions/runs/' + run.id + '/jobs?per_page=100');
+    completeList(d, result, 'jobs');
+    for (const name of ci.jobs) {
+      const matches = result.jobs.filter((j: any) => j.name === name);
+      requireCheck(
+        d,
+        matches.length === 1,
+        matches.length ? '필수 작업 중복' : '필수 작업 누락',
+        '설정된 작업명과 실행 목록 대조',
+        'ci-jobs',
+      );
+      success(d, matches[0].conclusion, true);
+    }
   }
   return true;
 }
@@ -262,9 +269,10 @@ export async function merge(
   p: Pending,
   s: Sources,
   onStage?: (stage: 'checks' | 'merge') => void,
+  d: Detail = {},
 ) {
   onStage?.('checks');
-  if (!(await checks(get, p))) return false;
+  if (!(await checks(get, p, d))) return false;
   onStage?.('merge');
   const path = prefix(p.repo);
   const commit = await get(path + 'git/commits/' + p.sha);

@@ -5,6 +5,7 @@ import { isSha } from '../../src/policy.ts';
 type Engine = { pin: string; target: string; schedule: boolean; events: boolean };
 type Row = {
   label: string;
+  runs?: string[];
   public: boolean;
   engine?: Engine;
   changed?: boolean;
@@ -161,6 +162,7 @@ export function render(rows: Row[], now = Date.now()) {
         age,
         e ? r.history : '—',
         e ? (r.received ? '수신 확인' : '미확인') : '—',
+        r.runs?.join(' · ') || '—',
       ].join(' | ') +
       ' |'
     );
@@ -171,13 +173,16 @@ export function render(rows: Row[], now = Date.now()) {
     '',
     '기본 브랜치 기준입니다. 열린 전파 PR 생성 후 24시간부터 장기 대기입니다. 최근 24시간은 예약 실행 ㆍ workflow_run 성공 ㆍ 수동 실행 성공 건수입니다. 대조 성공만으로 개별 이슈의 인계를 확정하지 않습니다.',
     '',
-    '| 대상 | 상태 | 현재 → 적용 목표 | 예약 | 이벤트 인계 | 전파 PR | 경과 | 최근 24시간 | 실제 인계 |',
-    '|---|---|---|---|---|---|---|---|---|',
+    '| 대상 | 상태 | 현재 → 적용 목표 | 예약 | 이벤트 인계 | 전파 PR | 경과 | 최근 24시간 | 실제 인계 | 검사 실행 |',
+    '|---|---|---|---|---|---|---|---|---|---|',
     ...lines,
     '',
   ].join('\n');
 }
-export function writeRollout(rows: Row[]) {
+export function writeRollout(rows: Row[], mode: 'merge' | 'auto' | 'pr' | 'preview') {
   if (process.env.GITHUB_STEP_SUMMARY && rows.length)
-    appendFileSync(process.env.GITHUB_STEP_SUMMARY, render(rows));
+    appendFileSync(
+      process.env.GITHUB_STEP_SUMMARY,
+      '\n동기화 모드 · ' + mode + '\n' + render(rows),
+    );
 }

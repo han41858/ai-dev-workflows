@@ -1,3 +1,4 @@
+import type { Detail } from './check-detail.ts';
 import { appendFileSync } from 'node:fs';
 import type { failure } from './diagnostics.ts';
 
@@ -34,35 +35,57 @@ function action(code: string, reason?: string) {
   return actions[code] ?? '설정과 검증 조건을 바로잡은 뒤 재실행';
 }
 type Info = ReturnType<typeof failure>;
-export function diagnosis(stage: string, index: number | undefined, info: Info, blocked = false) {
+export function diagnosis(
+  stage: string,
+  index: number | undefined,
+  info: Info,
+  blocked = false,
+  d: Detail = {},
+) {
   const { code, reason, operation } = info;
-  const status = ['waiting', 'absent', 'source-ci-pending'].includes(code)
-    ? '🟡 대기'
-    : blocked
-      ? '🟠 보류'
-      : '🔴 오류';
+  const status =
+    code === 'stopped'
+      ? '⚪ 미검사'
+      : ['waiting', 'absent', 'source-ci-pending'].includes(code)
+        ? '🟡 대기'
+        : blocked
+          ? '🟠 보류'
+          : '🔴 오류';
   return (
     '| ' +
     [
       stage,
-      index ?? '전체',
+      d.label ?? index ?? '전체',
       status,
-      [code, operation, reason].filter(Boolean).join(' · '),
-      action(code, reason),
+      [code, operation, reason, d.check, d.id ? '실행 ' + d.id : undefined, d.cause]
+        .filter(Boolean)
+        .join(' · '),
+      d.next ?? action(code, reason),
     ].join(' | ') +
     ' |'
   );
 }
 let started = false;
-export function record(stage: string, index: number | undefined, info: Info, blocked = false) {
+export function record(
+  stage: string,
+  index: number | undefined,
+  info: Info,
+  blocked = false,
+  d: Detail = {},
+) {
   if (info.code === 'source-ci-pending')
     console.log(
       '::notice::원본 CI가 진행 중이어서 이번 동기화를 건너뜁니다. 자동 재시도는 없습니다. CI 성공 후 필요하면 수동으로 다시 실행하세요.',
     );
   const path = process.env.GITHUB_STEP_SUMMARY;
   if (!path) return;
+  const mode =
+    ['auto', 'merge', 'pr', 'preview'].find((x) => x === (process.env.MODE || 'preview')) ??
+    '미확인';
   const title =
-    '\n## 동기화 진단\n\n| 단계 | 대상 순번 | 상태 | 사유 | 다음 조치 |\n|---|---|---|---|---|\n';
-  appendFileSync(path, (started ? '' : title) + diagnosis(stage, index, info, blocked) + '\n');
+    '\n## 동기화 진단 · ' +
+    mode +
+    '\n\n| 단계 | 대상 | 상태 | 사유 | 다음 조치 |\n|---|---|---|---|---|\n';
+  appendFileSync(path, (started ? '' : title) + diagnosis(stage, index, info, blocked, d) + '\n');
   started = true;
 }
