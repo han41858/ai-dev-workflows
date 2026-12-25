@@ -154,6 +154,26 @@ test('기존 배지 필드는 유지하고 공개 댓글과 내부 표식에서 
   assert.equal(typeof common.resumable, 'boolean');
   assert.equal(engine.version, 3);
   assert.ok(!body.includes(secret) && !JSON.stringify(marker(body)).includes(secret));
+  const f2 = setup();
+  await f2.open().save({
+    ...sample(),
+    status: 'failed',
+    phase: 'development',
+    reasonCode: 'execution_error',
+    failureKind: 'model_step',
+    reason: secret,
+  });
+  const body2 = f2.rows()[0].body;
+  const second = marker(body2);
+  assert.equal(second.common.reason, '실행 중 예기치 않은 오류가 발생했습니다.');
+  assert.ok(body2.includes('오류 분류 · model_step'));
+  assert.equal(second.engine.execution.failureKind, 'model_step');
+  assert.ok(!body2.includes(secret) && !JSON.stringify(second).includes(secret));
+  const loaded = await f2.open().load();
+  assert.equal(loaded.execution.failureKind, 'model_step');
+  await assert.rejects(f2.open().save({ ...sample(), failureKind: 'arbitrary' }), {
+    code: 'checkpoint_invalid',
+  });
 });
 
 test('변조·중복·동시 수정·사용량 감소와 승인 변경을 저장 전에 거부한다', async () => {

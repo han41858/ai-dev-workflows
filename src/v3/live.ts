@@ -2,7 +2,7 @@ import { targetPreview } from '../outcome.ts';
 import { observe } from './observe.ts';
 import { completion } from './completion.ts';
 import { decide, type Input } from './decide.ts';
-import { developmentLabel, has, type Json } from '../github/client.ts';
+import { developmentLabel, GitHub, has, type Json } from '../github/client.ts';
 import { mergedOnBase, reachable } from '../dependencies.ts';
 import { result as preview } from '../preview.ts';
 import { hash, isSha, requireThat, type State } from '../policy.ts';
@@ -11,13 +11,58 @@ import type { Checkpoint } from '../github/checkpoint.ts';
 
 export type Execution = Runtime & { actor?: string; abandon?: string };
 
+// Scoped strictly to a single current() observation; never shared across runs or writes.
+function observationReader(api: GitHub): GitHub {
+  const reads = new Map<string, Promise<Json | null>>();
+  const lists = new Map<string, Promise<Json[]>>();
+  const writers = new Map<string, Promise<boolean>>();
+  const proxy = Object.create(api) as GitHub;
+  proxy.call = async (path: string, method = 'GET', body?: unknown, optional = false) => {
+    requireThat(method === 'GET' && body === undefined, 'api_contract', '읽기 전용 관측입니다.');
+    const id = (optional ? 'optional:' : 'required:') + path;
+    let pending = reads.get(id);
+    if (!pending) {
+      pending = api.call(path, 'GET', undefined, optional);
+      reads.set(id, pending);
+    }
+    return structuredClone(await pending);
+  };
+  proxy.list =
+    api.list === GitHub.prototype.list
+      ? (path: string, key?: string) => GitHub.prototype.list.call(proxy, path, key)
+      : async (path: string, key?: string) => {
+          const id = (key ?? '') + ':' + path;
+          let pending = lists.get(id);
+          if (!pending) {
+            pending = api.list(path, key);
+            lists.set(id, pending);
+          }
+          return structuredClone(await pending);
+        };
+  proxy.writer = (login: string) => {
+    let pending = writers.get(login);
+    if (!pending) {
+      pending =
+        api.writer === GitHub.prototype.writer
+          ? GitHub.prototype.writer.call(proxy, login)
+          : api.writer(login);
+      writers.set(login, pending);
+    }
+    return pending;
+  };
+  return proxy;
+}
+
 export async function current(
   rt: Omit<Execution, 'pub' | 'runId'>,
   record: Checkpoint | null,
   turn: boolean,
+  options?: { relationsOnly?: boolean },
 ) {
-  const { repo, config: c, issue: n } = rt;
-  const o = await observe(repo, c, n, record?.evidence.pullNumber);
+  const { config: c, issue: n } = rt;
+  const repo = observationReader(rt.repo);
+  const relationsOnly = options?.relationsOnly === true;
+  const o = await observe(repo, c, n, relationsOnly ? undefined : record?.evidence.pullNumber);
   requireThat(o.kind === 'observed', 'observation', 'GitHub 관측을 다시 확인하세요.');
   const data = await repo.call(
     '/contents/.github/ai-development.json?ref=' + encodeURIComponent(c.base),
@@ -28,7 +73,7 @@ export async function current(
     '현재 설정을 확인하세요.',
   );
   const { issue, events, parentEvents, relations: r, candidate } = o;
-  targetPreview(repo, n, Array.isArray(issue.labels) && has(issue, 'preview'));
+  targetPreview(rt.repo, n, Array.isArray(issue.labels) && has(issue, 'preview'));
   const writers: string[] = [];
   const people = new Set(
     [...events, ...parentEvents]
@@ -75,20 +120,42 @@ export async function current(
     observation: o,
     config: c,
     policy: rt.policySHA,
-    checkpoint: record,
+    checkpoint:
+      relationsOnly && record
+        ? {
+            ...record,
+            execution: {
+              ...record.execution,
+              status:
+                record.execution.status === 'merged' ? 'waiting_merge' : record.execution.status,
+            },
+            evidence: {
+              ...record.evidence,
+              pullNumber: undefined,
+              mergedSha: undefined,
+            },
+          }
+        : record,
     owned: true,
     turn,
     issues,
     pulls,
     writers,
     trigger: grant?.id,
+    lastEditedAt: relationsOnly ? null : undefined,
     protectedChecks: false,
   };
-  if (!record?.evidence.base) input.lastEditedAt = await repo.lastEdit(issue.node_id);
+  if (!relationsOnly && !record?.evidence.base)
+    input.lastEditedAt = await repo.lastEdit(issue.node_id);
   const pr = candidate?.pr;
-  if (pr?.merged && isSha(pr.merge_commit_sha) && (await reachable(repo, c, pr.merge_commit_sha)))
+  if (
+    !relationsOnly &&
+    pr?.merged &&
+    isSha(pr.merge_commit_sha) &&
+    (await reachable(repo, c, pr.merge_commit_sha))
+  )
     input.reachable = pr.merge_commit_sha;
-  if (pr && !pr.merged) {
+  if (!relationsOnly && pr && !pr.merged) {
     const rules = await repo.list('/rules/branches/' + encodeURIComponent(c.base));
     input.protectedChecks = rules.some(
       (rule) =>
@@ -99,7 +166,7 @@ export async function current(
         ),
     );
   }
-  if (rt.resume && rt.actor) {
+  if (!relationsOnly && rt.resume && rt.actor) {
     const actor = rt.actor;
     if (rt.ciAttempt) {
       const run = candidate?.run;
@@ -133,6 +200,7 @@ export async function current(
   }
   let item;
   if (
+    !relationsOnly &&
     pr &&
     !pr.merged &&
     c.preview &&
