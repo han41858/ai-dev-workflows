@@ -496,3 +496,45 @@ for (const name of ['automatic', 'manual'])
     assert.throws(() => check(root));
     assert.throws(() => install(root, previous));
   });
+
+test('혼합 호출부의 자동 대조 인계 수신 단계를 검증하고 이전 혼합 양식을 이관한다', async (t) => {
+  const { checkForUpdate } = await import('../scripts/installation.ts');
+  const authenticate = (text) =>
+    text
+      .replaceAll('      deployments: read\n', '      deployments: read\n      packages: read\n')
+      .replace(
+        /^(          stage: (?:develop|complete|select|v3-followup))$/gm,
+        "$1\n          private-ghcr: 'true'",
+      );
+  for (const privateGhcr of [false, true]) {
+    const { root, dir } = target(t, 'manual');
+    const caller = join(dir, 'ai-development.yml');
+    const configPath = join(root, '.github/ai-development.json');
+    const config = JSON.parse(readFileSync(configPath, 'utf8'));
+    if (privateGhcr) config.image = 'ghcr.io/example/checks@sha256:' + 'a'.repeat(64);
+    writeFileSync(configPath, JSON.stringify(config));
+    install(root, previous);
+    const v2 = privateGhcr
+      ? authenticate(readFileSync(caller, 'utf8'))
+      : readFileSync(caller, 'utf8');
+    if (privateGhcr) writeFileSync(caller, v2);
+    assert.equal(check(root).mode, 'v2');
+    install(root, previous, false, 'mixed');
+    const current = readFileSync(caller, 'utf8');
+    assert.match(current, /자동 대조 인계 수신/);
+    if (privateGhcr) assert.match(current, /private-ghcr: 'true'/);
+    const legacy = current.replace(
+      /      - name: 자동 대조 인계 수신[\s\S]*?\n  complete:/,
+      '  complete:',
+    );
+    writeFileSync(caller, legacy);
+    assert.throws(() => check(root), { code: 'caller' });
+    const update = checkForUpdate(root);
+    assert.equal(update.migrations.get('.github/workflows/ai-development.yml'), current);
+    assert.equal(install(root, previous), 1);
+    assert.equal(readFileSync(caller, 'utf8'), current);
+    assert.equal(install(root, previous), 0);
+    install(root, previous, false, 'v2');
+    assert.equal(readFileSync(caller, 'utf8'), v2);
+  }
+});
