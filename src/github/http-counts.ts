@@ -38,16 +38,7 @@ const routes = [
     '^' + route.replaceAll('.', '\\.').replace(/:ref$/, '[^?]+').replace(/:\w+/g, '[^/?]+') + '$',
   ),
 }));
-const stages = new Set([
-  'select',
-  'develop',
-  'complete',
-  'reconcile',
-  'mixed-reconcile',
-  'v3-issue',
-  'v3-merge',
-  'v3-followup',
-]);
+const stages = new Set(['v3-reconcile', 'v3-issue', 'v3-merge', 'v3-followup']);
 type Row = { stage: string; method: string; route: string; count: number; retries: number };
 export class HttpCounts {
   stage = 'setup';

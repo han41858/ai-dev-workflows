@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { decide, relationHash } from '../src/v3/decide.ts';
 import { shadow } from '../src/v3/shadow.ts';
 import { Session, childEvidence, planFor } from '../src/session.ts';
-import { resumeReason } from '../src/reconcile.ts';
+import { resumeReason } from './v2-reconcile.ts';
 import { GitHub } from '../src/github/client.ts';
 import { decode, Journal } from '../src/github/journal.ts';
 import { scope } from '../src/dependencies.ts';

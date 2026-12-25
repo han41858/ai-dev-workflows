@@ -82,14 +82,11 @@ test('모델 응답 유실은 미확정으로 남고 다음 요청에서 자동 
   assert.equal(c.usage.requests, 1);
   assert.equal(calls, 1);
 });
-test('v3 호출부만 명시적으로 선택하며 머지 차례에는 공급자 키를 전달하지 않는다', () => {
-  const template = parse(readFileSync('templates/v3/ai-development.yml', 'utf8'));
+test('기본 호출부는 변수 없이 v3만 실행하며 머지 차례에는 공급자 키를 전달하지 않는다', () => {
   const normal = readFileSync('templates/ai-development.yml', 'utf8');
-  assert.doesNotMatch(normal, /v3-|AI_V3_ENABLED/);
-  assert.match(template.jobs.develop.steps[0].env.AI_V3_NEW_ISSUES, /vars.AI_V3_NEW_ISSUES/);
-  assert.match(template.jobs.legacy.if, /engine == 'v2'/);
-  assert.match(template.jobs.complete.if, /engine == 'v3'/);
-  assert.equal(template.jobs.legacy.concurrency.group, template.jobs.complete.concurrency.group);
+  const template = parse(normal);
+  assert.doesNotMatch(normal, /AI_V3_|legacy:|outputs.engine|confirm_sequence/);
+  assert.equal(template.jobs.complete.if, "needs.develop.outputs.ready == 'true'");
   assert.equal(
     template.concurrency.group,
     'ai-issue-${{ github.event.issue.number || inputs.issue }}',
@@ -106,7 +103,7 @@ test('v3 호출부만 명시적으로 선택하며 머지 차례에는 공급자
   assert.equal(template.jobs.followup.concurrency, undefined);
   assert.deepEqual(
     Object.values(template.jobs).map((j) => j.steps[0].with.stage),
-    ['select', 'v3-merge', 'v3-followup', 'complete'],
+    ['v3-issue', 'v3-merge', 'v3-followup'],
   );
   const handoff = template.jobs.develop.steps.at(-1);
   assert.equal(handoff.name, '자동 대조 인계 수신');

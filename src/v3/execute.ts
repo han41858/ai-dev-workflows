@@ -16,7 +16,7 @@ async function load(book: CheckpointJournal) {
   requireThat(
     !c || c.version === 3,
     'checkpoint_legacy',
-    '기존 기록은 원래 실행기에서 처리하세요.',
+    'v2 기록은 읽기 전용입니다. 기존 작업의 완료 여부를 확인하세요.',
   );
   return c?.version === 3 ? c : null;
 }

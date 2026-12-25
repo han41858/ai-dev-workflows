@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { charge, chargeRepair, parsePolicy } from '../src/policy.ts';
 import { display } from '../src/github/journal.ts';
-import { run } from '../src/pipeline.ts';
+import { run } from './v2-pipeline.ts';
 import { project, readConfig } from './fixtures.mjs';
 
 const limits = {

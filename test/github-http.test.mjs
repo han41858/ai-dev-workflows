@@ -29,7 +29,7 @@ test('HTTP 전송 횟수는 페이지·재시도·GraphQL과 실패를 포함하
   const send = async (url, options) =>
     fetch('http://127.0.0.1:' + server.address().port + new URL(url).pathname, options);
   const api = new GitHub('private/project', 'credential', send, counts);
-  counts.stage = 'develop';
+  counts.stage = 'v3-reconcile';
   await api.list('/issues/777/events?key=secret');
   counts.stage = 'v3-issue';
   await api.lastEdit('hidden');
@@ -42,7 +42,7 @@ test('HTTP 전송 횟수는 페이지·재시도·GraphQL과 실패를 포함하
   assert.equal(sent, 5);
   assert.equal(result.total, sent);
   assert.deepEqual(result.requests, [
-    { stage: 'develop', method: 'GET', route: '/issues/:id/events', count: 3, retries: 1 },
+    { stage: 'v3-reconcile', method: 'GET', route: '/issues/:id/events', count: 3, retries: 1 },
     { stage: 'v3-issue', method: 'POST', route: '/graphql', count: 1, retries: 0 },
     { stage: 'v3-issue', method: 'POST', route: '/issues/:id/comments', count: 1, retries: 0 },
   ]);

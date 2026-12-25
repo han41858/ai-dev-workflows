@@ -94,7 +94,9 @@ export async function plan(
   const workflows = [...files].filter(([path]) => path.startsWith('.github/workflows/'));
   const usesEngine = workflows.some(([, body]) => body.includes('han41858/ai-dev-workflows@'));
   const policy = usesEngine ? checkForUpdate(root) : undefined;
-  const upgrade = policy && policy.pin !== engine.sha && (await engine.changed(policy.pin));
+  const cutover = policy?.migrations.has('.github/workflows/ai-development.yml') === true;
+  const upgrade =
+    policy && policy.pin !== engine.sha && ((await engine.changed(policy.pin)) || cutover);
   if (policy && upgrade) {
     for (const [path, body] of workflows) {
       const next = (policy.migrations.get(path) ?? body).replace(caller, (_, prefix, ref) => {
@@ -150,6 +152,7 @@ export async function plan(
       events: !policy.migrations.has(reconcile),
     },
     changes,
+    cutover,
     guidanceOnly:
       !usesEngine &&
       !files.has('.github/ai-development.json') &&

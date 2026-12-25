@@ -252,11 +252,11 @@ test('CI 재실행 성공의 최신 판정만 머지 차례를 얻고 종료 뒤
   assert.equal(f.local.closeCount, 1);
 });
 test('v3 대조 호출부는 예약 없이 기본 브랜치와 후속 신호만 받고 실패한 개발도 대조한다', () => {
-  const w = parse(readFileSync('templates/v3/ai-reconcile.yml', 'utf8'));
-  const dev = parse(readFileSync('templates/v3/ai-development.yml', 'utf8'));
+  const w = parse(readFileSync('templates/ai-reconcile.yml', 'utf8'));
+  const dev = parse(readFileSync('templates/ai-development.yml', 'utf8'));
   assert.equal(w.on.schedule, undefined);
   assert.equal(w.concurrency.group, 'ai-reconcile');
-  assert.equal(w.jobs.reconcile.steps[0].with.stage, 'mixed-reconcile');
+  assert.equal(w.jobs.reconcile.steps[0].with.stage, 'v3-reconcile');
   assert.doesNotMatch(w.jobs.reconcile.if, /AI_V3_ENABLED/);
   assert.equal(dev.on.workflow_dispatch.inputs.checkpoint.type, 'string');
   const c = { base: 'main', repository: 'o/r', ci: { workflow: 'ci.yml' } };
@@ -270,10 +270,9 @@ test('v3 대조 호출부는 예약 없이 기본 브랜치와 후속 신호만 
       conclusion: 'failure',
     },
   };
-  assert.equal(reconcileSignal('workflow_run', event, c, true), true);
-  assert.equal(reconcileSignal('workflow_run', event, c), false);
+  assert.equal(reconcileSignal('workflow_run', event, c), true);
   event.workflow_run.head_repository.full_name = 'fork/r';
-  assert.equal(reconcileSignal('workflow_run', event, c, true), false);
+  assert.equal(reconcileSignal('workflow_run', event, c), false);
 });
 
 test('서명 손상은 요청하지 않고 기존 사용량을 다시 쓰지 않는다', async (t) => {
@@ -324,7 +323,7 @@ test('같은 요청이 진행 없이 남으면 재전송하지 않고 대조 실
   assert.match(f.messages.join(' '), /dispatch_stalled/);
 });
 
-test('혼합 대조에서 기록이 없는 이슈에 실행기를 단정하지 않는다', async (t) => {
+test('대조에서 기록이 없는 이슈에 실행기를 단정하지 않는다', async (t) => {
   const f = graph(t, 7);
   await f.scan();
   assert.equal(f.sent.length, 0);

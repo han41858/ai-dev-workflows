@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
-import { run } from '../src/pipeline.ts';
+import { run } from './v2-pipeline.ts';
 import { planFor } from '../src/session.ts';
-import { reconcile } from '../src/reconcile.ts';
+import { reconcile } from './v2-reconcile.ts';
 import { GitHub } from '../src/github/client.ts';
 import { decode } from '../src/github/journal.ts';
 import { project } from './fixtures.mjs';

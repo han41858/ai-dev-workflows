@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
-import { install, check, latest } from '../scripts/installation.ts';
+import { install, check, latest, checkForUpdate } from '../scripts/installation.ts';
 import { readConfig } from './fixtures.mjs';
 const previous = 'a'.repeat(40),
   fixed = 'b'.repeat(40);
@@ -36,7 +36,10 @@ for (const name of ['automatic', 'manual']) {
     assert.match(doc.jobs.reconcile.if, /github.event.deleted == false/);
     assert.deepEqual(doc.on.issues.types, ['closed', 'reopened', 'edited', 'unlabeled']);
     assert.match(doc.jobs.reconcile.if, /github.event.label.name == 'ai:stop'/);
-    const oldPush = expected
+    const oldPush = readFileSync('test/fixtures/reconcile-last.txt', 'utf8')
+      .replace('BASE_BRANCH', JSON.parse(readConfig(name)).base)
+      .replace('CI_WORKFLOW_NAME', () => "'" + doc.on.workflow_run.workflows[0] + "'")
+      .replace('ENGINE_SHA', previous)
       .replace('edited, unlabeled]', 'edited]')
       .split('\n')
       .filter((line) => !line.includes('github.event.label.name'))
@@ -114,7 +117,7 @@ test('대조 호출부는 필수 CI 완료에서도 시작하고 CI 표시 이�
   assert.deepEqual(doc.on.issues.types, ['closed', 'reopened', 'edited', 'unlabeled']);
   assert.deepEqual(doc.concurrency, { group: 'ai-reconcile', queue: 'max' });
   assert.equal(doc.jobs.reconcile.steps.length, 1);
-  assert.equal(doc.jobs.reconcile.steps[0].with.stage, 'reconcile');
+  assert.equal(doc.jobs.reconcile.steps[0].with.stage, 'v3-reconcile');
   for (const guard of [
     "github.event.workflow_run.event == 'pull_request'",
     'github.event.workflow_run.head_repository.full_name == github.repository',
@@ -189,7 +192,9 @@ test('버전 혼용, 의도하지 않은 권한·입력·표시 이름 변경, �
   const marker = doc.jobs.develop.steps.at(-1);
   writeFileSync(
     p,
-    raw.replace(/      - name: 자동 대조 인계 수신[\s\S]*?\n  complete:/, '  complete:'),
+    readFileSync('test/fixtures/v2-last.txt', 'utf8')
+      .replaceAll('ENGINE_SHA', previous)
+      .replace(/      - name: 자동 대조 인계 수신[\s\S]*?\n  complete:/, '  complete:'),
   );
   assert.equal(install(root, previous), 1);
   assert.equal(readFileSync(p, 'utf8'), raw);
@@ -220,8 +225,8 @@ test('게시와 머지는 단일 PAT를 쓰고 독립 대조와 호환성 검사
   const caller = (name) => readFileSync('templates/ai-' + name + '.yml', 'utf8');
   const workflow = caller('development');
   const { jobs } = parse(workflow);
-  for (const stage of ['develop', 'complete']) {
-    const { env } = jobs[stage].steps.find((step) => step.with?.stage === stage);
+  for (const stage of ['develop', 'complete', 'followup']) {
+    const { env } = jobs[stage].steps[0];
     assert.equal(env.AI_GITHUB_TOKEN, '${{ secrets.AI_GITHUB_TOKEN }}');
     assert.equal(env.GH_TOKEN, '${{ github.token }}');
     assert.equal(env.AI_STATE_KEY, '${{ secrets.AI_STATE_KEY }}');
@@ -243,18 +248,21 @@ test('GHCR 인증 호출부의 설치 검증과 버전 갱신', (t) => {
   const authenticate = (text) =>
     text
       .replaceAll('      deployments: read\n', '      deployments: read\n      packages: read\n')
-      .replace(/^(          stage: (?:develop|complete))$/gm, "$1\n          private-ghcr: 'true'");
+      .replace(
+        /^(          stage: (?:develop|complete|select|v3-issue|v3-followup))$/gm,
+        "$1\n          private-ghcr: 'true'",
+      );
   const authenticated = authenticate(readFileSync(caller, 'utf8'));
   writeFileSync(
     caller,
-    authenticated.replace(/      - name: 자동 대조 인계 수신[\s\S]*?\n  complete:/, '  complete:'),
+    authenticate(
+      readFileSync('test/fixtures/mixed-last.txt', 'utf8').replaceAll('ENGINE_SHA', previous),
+    ).replace(/      - name: 자동 대조 인계 수신[\s\S]*?\n  complete:/, '  complete:'),
   );
   assert.equal(install(root, previous), 1);
   assert.equal(readFileSync(caller, 'utf8'), authenticated);
-  install(root, previous, false, 'mixed');
-  assert.equal(readFileSync(caller, 'utf8').split('private-ghcr:').length, 4);
-  install(root, previous, false, 'v2');
-  assert.equal(readFileSync(caller, 'utf8'), authenticated);
+  assert.equal(authenticated.split('private-ghcr:').length, 3);
+  assert.equal(parse(authenticated).jobs.complete.steps[0].with['private-ghcr'], undefined);
   const legacy = authenticate(
     readFileSync('test/fixtures/development-v2.yml', 'utf8').replaceAll('ENGINE_SHA', previous),
   );
@@ -472,69 +480,40 @@ test('설치 검사는 대조 예약만 경고하고 수동 복구와 사용자 
   assert.ok(Object.hasOwn(parse(readFileSync(path, 'utf8')).on, 'workflow_dispatch'));
 });
 
-for (const name of ['automatic', 'manual'])
-  test(name + ' · SHA만 바꾸면 v2를 유지하고 선택 설치와 복귀는 두 호출부를 함께 바꾼다', (t) => {
-    const { root, dir } = target(t, name);
-    install(root, previous);
-    const snapshot = () =>
-      readdirSync(dir)
-        .sort()
-        .map((p) => readFileSync(join(dir, p), 'utf8'));
-    const initial = snapshot();
-    install(root, fixed);
-    assert.equal(check(root).mode, 'v2');
-    const path = join(dir, 'ai-reconcile.yml'),
-      v2 = readFileSync(path, 'utf8');
-    assert.equal(install(root, fixed, false, 'mixed'), 2);
-    assert.equal(check(root).mode, 'mixed');
-    assert.equal(install(root, previous), 3);
-    assert.equal(check(root).mode, 'mixed');
-    install(root, previous, false, 'v2');
-    assert.deepEqual(snapshot(), initial);
-    install(root, fixed, false, 'mixed');
-    writeFileSync(path, v2);
-    assert.throws(() => check(root));
-    assert.throws(() => install(root, previous));
-  });
-
-test('혼합 호출부의 자동 대조 인계 수신 단계를 검증하고 이전 혼합 양식을 이관한다', async (t) => {
-  const { checkForUpdate } = await import('../scripts/installation.ts');
-  const authenticate = (text) =>
-    text
-      .replaceAll('      deployments: read\n', '      deployments: read\n      packages: read\n')
-      .replace(
-        /^(          stage: (?:develop|complete|select|v3-followup))$/gm,
-        "$1\n          private-ghcr: 'true'",
+for (const prior of ['v2', 'mixed'])
+  for (const name of ['automatic', 'manual'])
+    test(name + ' · ' + prior + ' 호출부를 한 번에 v3로 갱신하고 별도 수정은 보존한다', (t) => {
+      const { root, dir } = target(t, name);
+      install(root, previous);
+      const dev = join(dir, 'ai-development.yml'),
+        rec = join(dir, 'ai-reconcile.yml');
+      const expected = readFileSync(dev, 'utf8');
+      const current = readFileSync(rec, 'utf8');
+      const old = readFileSync('test/fixtures/' + prior + '-last.txt', 'utf8').replaceAll(
+        'ENGINE_SHA',
+        previous,
       );
-  for (const privateGhcr of [false, true]) {
-    const { root, dir } = target(t, 'manual');
-    const caller = join(dir, 'ai-development.yml');
-    const configPath = join(root, '.github/ai-development.json');
-    const config = JSON.parse(readFileSync(configPath, 'utf8'));
-    if (privateGhcr) config.image = 'ghcr.io/example/checks@sha256:' + 'a'.repeat(64);
-    writeFileSync(configPath, JSON.stringify(config));
-    install(root, previous);
-    const v2 = privateGhcr
-      ? authenticate(readFileSync(caller, 'utf8'))
-      : readFileSync(caller, 'utf8');
-    if (privateGhcr) writeFileSync(caller, v2);
-    assert.equal(check(root).mode, 'v2');
-    install(root, previous, false, 'mixed');
-    const current = readFileSync(caller, 'utf8');
-    assert.match(current, /자동 대조 인계 수신/);
-    if (privateGhcr) assert.match(current, /private-ghcr: 'true'/);
-    const legacy = current.replace(
-      /      - name: 자동 대조 인계 수신[\s\S]*?\n  complete:/,
-      '  complete:',
-    );
-    writeFileSync(caller, legacy);
-    assert.throws(() => check(root), { code: 'caller' });
-    const update = checkForUpdate(root);
-    assert.equal(update.migrations.get('.github/workflows/ai-development.yml'), current);
-    assert.equal(install(root, previous), 1);
-    assert.equal(readFileSync(caller, 'utf8'), current);
-    assert.equal(install(root, previous), 0);
-    install(root, previous, false, 'v2');
-    assert.equal(readFileSync(caller, 'utf8'), v2);
-  }
-});
+      const former =
+        prior === 'mixed'
+          ? current.replace('stage: v3-reconcile', 'stage: mixed-reconcile')
+          : readFileSync('test/fixtures/reconcile-last.txt', 'utf8')
+              .replace('BASE_BRANCH', JSON.parse(readConfig(name)).base)
+              .replace(
+                'CI_WORKFLOW_NAME',
+                () => "'" + parse(current).on.workflow_run.workflows[0] + "'",
+              )
+              .replace('ENGINE_SHA', previous);
+      writeFileSync(dev, old);
+      writeFileSync(rec, former);
+      assert.throws(() => check(root), { code: 'caller' });
+      assert.equal(checkForUpdate(root).migrations.size, 2);
+      writeFileSync(rec, former.replace('issues: write', 'issues: read'));
+      assert.throws(() => install(root, fixed), { code: 'conflict' });
+      assert.equal(readFileSync(dev, 'utf8'), old);
+      writeFileSync(rec, former);
+      assert.equal(install(root, fixed), 3);
+      assert.equal(check(root).mode, 'v3');
+      assert.equal(readFileSync(dev, 'utf8'), expected.replaceAll(previous, fixed));
+      assert.equal(readFileSync(rec, 'utf8'), current.replaceAll(previous, fixed));
+      assert.equal(install(root, fixed), 0);
+    });

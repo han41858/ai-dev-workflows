@@ -32,7 +32,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" .github/workflows/*.yml templates/ai-compatibility.yml
           # 1.7.12 predates concurrency.queue. The adoption tests check all three groups.
-          "$RUNNER_TEMP/actionlint" -ignore '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$' templates/ai-development.yml templates/ai-reconcile.yml templates/v3/ai-development.yml templates/v3/ai-reconcile.yml
+          "$RUNNER_TEMP/actionlint" -ignore '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$' templates/ai-development.yml templates/ai-reconcile.yml
       - name: 형식과 두 구성의 격리 검사
         env:
           TEST_DOCKER: '1'

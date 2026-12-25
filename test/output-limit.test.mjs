@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { run } from '../src/pipeline.ts';
+import { run } from './v2-pipeline.ts';
 import { project } from './fixtures.mjs';
 
 const first = {

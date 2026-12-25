@@ -1,4 +1,4 @@
-import { run } from '../src/pipeline.ts';
+import { run } from './v2-pipeline.ts';
 import { join } from 'node:path';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { test } from 'node:test';

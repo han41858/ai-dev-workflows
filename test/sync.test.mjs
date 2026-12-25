@@ -903,7 +903,7 @@ for (const ghcr of [false, true])
               '      deployments: read\n      packages: read\n',
             )
             .replace(
-              /^(          stage: (?:develop|complete))$/gm,
+              /^(          stage: (?:v3-issue|v3-followup))$/gm,
               "$1\n          private-ghcr: 'true'",
             ),
         );
@@ -951,7 +951,8 @@ for (const ghcr of [false, true])
             "  schedule:\n    - cron: '23 3 * * 1'\n  workflow_dispatch:",
           ),
       );
-      const { changes, rollout } = await plan(root, files, src);
+      const { changes, rollout, cutover } = await plan(root, files, src);
+      assert.equal(cutover, true);
       assert.deepEqual(rollout, { pin: old, target: version, schedule: true, events: false });
       assert.equal(changes.size, 3);
       for (const [path, value] of changes)
@@ -973,9 +974,9 @@ for (const ghcr of [false, true])
     },
   );
 
-test('선택 설치는 공통 동기화 후에도 같은 호출부와 동일 고정을 유지한다', async (t) => {
+test('v3 설치는 공통 동기화 후에도 같은 호출부와 동일 고정을 유지한다', async (t) => {
   const { root, files } = installed(t);
-  install(root, old, false, 'mixed');
+  install(root, old);
   for (const [path] of files) files.set(path, readFileSync(join(root, path), 'utf8'));
   const { changes } = await plan(root, files, src);
   assert.equal(changes.size, 3);

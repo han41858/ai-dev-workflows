@@ -56,6 +56,7 @@ for (const mode of ['auto', 'merge'])
       ['product', 'abcd', 1, 2, 0, 1],
       ['shared', '', 0, 1, 3, 0],
       ['unknown', 'abc', 1, 2, 1, 0],
+      ['cutover', 'bcd', 3, 0, 0, 1],
       ['wait', 'abcd', 0, 0, 0, 4],
     ]) {
       let calls = '',
@@ -75,9 +76,17 @@ for (const mode of ['auto', 'merge'])
           snapshot: async (_, repo) => {
             visited += repo;
             if (kind === 'shared' && repo === 'b') throw await error(401, rules);
-            return { adopted: true, changes: new Map([['x', 'y']]), ci: {} };
+            return {
+              cutover: kind === 'cutover' && repo === 'a',
+              adopted: true,
+              changes: new Map([['x', 'y']]),
+              ci: {},
+            };
           },
-          publish: async (_, item) => item,
+          publish: async (_, item) => {
+            if (kind === 'cutover') assert.notEqual(item.repo, 'a');
+            return item;
+          },
           merge: async (_, item) => {
             const r = item.repo;
             calls += r;

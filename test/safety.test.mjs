@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { allowed, charge, parsePolicy, decide, proof, Halt } from '../src/policy.ts';
 import { edit, validate, docker, diagnosticCodes, diagnosticLocations } from '../src/workspace.ts';
-import { run } from '../src/pipeline.ts';
+import { run } from './v2-pipeline.ts';
 import { project, readConfig } from './fixtures.mjs';
 const policy = parsePolicy(readConfig('automatic'));
 function work(t) {

@@ -1,5 +1,7 @@
 # 공통 엔진과 지침 동기화
 
+기존 호출부는 [v3 일괄 전환](v3-transition.md)을 먼저 진행합니다. 중앙 동기화의 `auto`와 `merge`는 최초 전환이 필요한 저장소를 건너뜁니다.
+
 ChatGPT 예약 작업이 매일 06:00 KST에 `auto`로 공통 엔진과 지침 전파를 요청하고, 07:00 KST에 `merge`로 기존 PR의 조건부 머지를 요청한 뒤 기본 브랜치 반영 결과를 확인합니다. 두 작업은 `han41858/ai-dev-workflows`의 `main`에서 `sync.yml`을 `workflow_dispatch`로 호출합니다. GitHub 자체 시간 예약은 없습니다. 예약 시각은 완료 시각을 보장하지 않습니다.
 
 ## 제품별 전파 현황

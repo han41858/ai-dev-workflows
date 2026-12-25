@@ -234,7 +234,7 @@ test('프리뷰 전 수동 조치, 오류와 빌드 대기, 최초 게시 후 �
 
 test('v2 자동 완료에서 여러 저장과 두 단계를 한 건으로 센다', async (t) => {
   const { project } = await import('./fixtures.mjs');
-  const { run } = await import('../src/pipeline.ts');
+  const { run } = await import('./v2-pipeline.ts');
   const { rt, hooks, local } = project(t, 'automatic');
   hooks.runner = () => ({ ok: true });
   const lines = [];

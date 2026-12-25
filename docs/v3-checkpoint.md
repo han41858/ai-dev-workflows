@@ -1,6 +1,6 @@
 # v3 서명 상태 저장
 
-[CheckpointJournal](../src/github/checkpoint.ts)은 신규 v3 작업을 위한 서명 상태 저장 모듈입니다. 기본 v2 설치는 기존 Journal을 계속 사용하며, `--mixed` 선택 설치로 진입한 v3 이슈는 [v3 실행기](../src/v3/execute.ts)를 통해 CheckpointJournal을 사용합니다([전환 절차](v3-transition.md)).
+[CheckpointJournal](../src/github/checkpoint.ts)은 신규 v3 작업을 위한 서명 상태 저장 모듈입니다. [전환 절차](v3-transition.md)를 참고하세요.
 
 ## 기록을 읽고 저장할 때
 

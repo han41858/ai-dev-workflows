@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { validateDevelopment, validateReview } from '../src/model/models.mjs';
-import { run } from '../src/pipeline.ts';
+import { run } from './v2-pipeline.ts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { decode, encode } from '../src/github/journal.ts';
@@ -685,7 +685,7 @@ test('공개 가능한 고정 보호 파일만 표시하고 모델 요청 한도
   assert.doesNotMatch(local.comment.body, /manual_development_attempt/);
 });
 
-test('같은 이슈의 복구 경로에 맞춰 순서 재확정과 게시된 후보의 한도를 표시한다', async (t) => {
+test('같은 이슈의 복구 경로에 맞춰 순서 복원과 게시된 후보의 한도를 표시한다', async (t) => {
   const { local, rt, hooks } = project(t, 'automatic');
   local.respond = holdDevelopment;
   const s = await run(rt, 'develop', hooks);
@@ -694,7 +694,8 @@ test('같은 이슈의 복구 경로에 맞춰 순서 재확정과 게시된 후
     return commonState(local).resumable;
   };
   assert.equal(show({ base: undefined, reasonCode: 'sequence_changed', counts: {} }), true);
-  assert.match(local.comment.body, /confirm_sequence/);
+  assert.match(local.comment.body, /원래 순서와 선행 관계를 복원/);
+  assert.doesNotMatch(local.comment.body, /confirm_sequence/);
   assert.equal(show({ reasonCode: 'sequence_changed' }), true);
   assert.doesNotMatch(local.comment.body, /confirm_sequence/);
   assert.equal(show({ reasonCode: 'head_changed' }), false);

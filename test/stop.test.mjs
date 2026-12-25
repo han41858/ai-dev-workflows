@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { run } from '../src/pipeline.ts';
+import { run } from './v2-pipeline.ts';
 import { project } from './fixtures.mjs';
 
 for (const variant of ['manual', 'automatic']) {
