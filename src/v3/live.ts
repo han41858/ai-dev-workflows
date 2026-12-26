@@ -9,7 +9,8 @@ import { hash, isSha, requireThat, type State } from '../policy.ts';
 import type { Runtime } from '../session.ts';
 import type { Checkpoint } from '../github/checkpoint.ts';
 
-export type Execution = Runtime & { actor?: string; abandon?: string };
+import type { EngineTrace } from '../github/engine-trace.ts';
+export type Execution = Runtime & { trace?: EngineTrace; actor?: string; abandon?: string };
 
 // Scoped strictly to a single guard or current() observation; never shared across runs or writes.
 export function observationReader(api: GitHub): GitHub {

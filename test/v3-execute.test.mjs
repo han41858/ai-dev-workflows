@@ -255,3 +255,18 @@ test('입력 한도와 검증된 중간 제출 범위를 상태에 남긴다', a
   assert.deepEqual(c.limit.progress, { submissions: 1, edits: 1, paths: ['src/sum.mjs'] });
   assert.match(f.local.comment.body, /바이트 초과/);
 });
+
+test('실행기 상태 저장과 요약에 동일한 엔진 버전이 표시된다', async (t) => {
+  const { EngineTrace } = await import('../src/github/engine-trace.ts');
+  const f = fixture(t);
+  const trace = new EngineTrace(
+    f.rt.runId,
+    f.rt.attempt,
+    'han41858/ai-dev-workflows',
+    'a'.repeat(64),
+  );
+  await f.run('issue', { trace });
+  assert.equal((await f.read()).versions.current.sha, 'a'.repeat(64));
+  assert.ok(f.local.comment.body.includes(trace.summary()));
+  assert.equal(f.local.modelCalls, 2);
+});

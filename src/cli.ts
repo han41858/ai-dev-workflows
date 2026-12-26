@@ -1,3 +1,4 @@
+import { EngineTrace } from './github/engine-trace.ts';
 import { HttpCounts } from './github/http-counts.ts';
 import { handoff, observeOutcomes } from './outcome.ts';
 import { GithubUnavailable } from './diagnostic.ts';
@@ -17,6 +18,12 @@ const summary = (body: string) => {
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, body + '\n');
 };
 const counts = new HttpCounts();
+const trace = new EngineTrace(
+  Number(env.GITHUB_RUN_ID),
+  Number(env.GITHUB_RUN_ATTEMPT),
+  env.AI_ENGINE_REPOSITORY,
+  env.AI_ENGINE_REF,
+);
 async function main() {
   const stage = req('AI_STAGE');
   counts.stage = stage;
@@ -117,6 +124,7 @@ async function main() {
   );
   const pub = new GitHub(repo.repo, req('AI_GITHUB_TOKEN'), fetch, counts);
   const rt = {
+    trace,
     config,
     repo,
     pub,
@@ -190,4 +198,7 @@ main()
     summary('실행 중단 · ' + code + ' · ' + next);
     process.exitCode = 1;
   })
-  .finally(() => console.log(JSON.stringify(counts.summary())));
+  .finally(() => {
+    console.log(JSON.stringify(counts.summary()));
+    summary(trace.summary());
+  });
