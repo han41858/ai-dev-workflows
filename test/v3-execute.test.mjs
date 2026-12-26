@@ -183,6 +183,7 @@ test('프리뷰 게시와 승인 이후 산출물이 바뀌면 같은 HEAD도 �
 test('머지와 이슈 종료 응답이 유실돼도 실제 기록을 확인해 한 번만 실행한다', async (t) => {
   const f = fixture(t);
   await f.run();
+  const callsBeforeLoss = f.local.modelCalls;
   f.local.failAfter = 'merge';
   await f.run('merge');
   f.local.failAfter = 'close';
@@ -190,6 +191,7 @@ test('머지와 이슈 종료 응답이 유실돼도 실제 기록을 확인해 
   await f.run();
   assert.equal(f.local.mergeCount, 1);
   assert.equal(f.local.closeCount, 1);
+  assert.equal(f.local.modelCalls, callsBeforeLoss);
   assert.equal((await f.read()).execution.status, 'completed');
 });
 

@@ -43,8 +43,11 @@ type Row = { stage: string; method: string; route: string; count: number; retrie
 export class HttpCounts {
   stage = 'setup';
   private rows = new Map<string, Row>();
+  get safeStage() {
+    return stages.has(this.stage) ? this.stage : 'other';
+  }
   record(path: string, verb: string, retry = false) {
-    const stage = stages.has(this.stage) ? this.stage : 'other';
+    const stage = this.safeStage;
     const method = ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'].includes(verb) ? verb : 'other';
     const key = path.split('?', 1)[0] || '/';
     const route = routes.find((r) => r.pattern.test(key))?.route ?? 'other';
