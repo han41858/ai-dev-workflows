@@ -1,3 +1,4 @@
+import type { EngineTrace, Versions } from './engine-trace.ts';
 import { stored } from '../outcome.ts';
 import {
   confirmed,
@@ -32,6 +33,7 @@ type Interruption = Pick<
   'runId' | 'attempt' | 'status' | 'pullNumber' | 'base' | 'head' | 'reasonCode'
 > & { at: string };
 type Snapshot = {
+  versions?: Versions;
   request: Pick<State, 'repo' | 'issue' | 'scope' | 'plan' | 'parentOrder'>;
   approval: Pick<State, 'developer' | 'policy' | 'confirmedStop' | 'confirmedOrder'> & {
     event: number;
@@ -331,6 +333,7 @@ function displayState(c: Checkpoint): State {
 }
 
 export class CheckpointJournal extends CommentStore {
+  trace?: EngineTrace;
   #prior?: Checkpoint;
   #received?: string;
 
@@ -358,6 +361,7 @@ export class CheckpointJournal extends CommentStore {
     const signed = readSigned(c.body, this.api.repo, this.issue, this.key);
     valid(signed);
     requireThat(signed.version === 3, 'checkpoint_legacy', '이전 기록은 수동으로 확인하세요.');
+    this.trace?.observe(signed);
     this.#prior = signed;
     this.id = c.id;
     this.last = c.body;
@@ -580,6 +584,9 @@ export class CheckpointJournal extends CommentStore {
     });
   }
   async #persist(record: Checkpoint, limits?: Policy['limits'], preview?: State['preview']) {
+    if (this.trace)
+      record.versions = this.trace.project(this.#prior, interrupted(record.execution.status));
+    else if (this.#prior?.versions) record.versions = this.#prior.versions;
     const previous = this.last;
     const state = { ...displayState(record), preview };
     await this.publish(() => {
@@ -591,6 +598,7 @@ export class CheckpointJournal extends CommentStore {
       );
       return body;
     });
+    this.trace?.observe(record);
     this.#prior = record;
     stored(this.api, state, this.key, previous, this.last!);
   }
