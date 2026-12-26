@@ -324,3 +324,49 @@ test('이미 취소된 GET은 ETIMEDOUT이 발생해도 재시도하지 않는�
   await assert.rejects(new GitHub('a/b', 'stub', fetcher).call('/issues/7'), TypeError);
   assert.equal(fetcher.mock.callCount(), 1);
 });
+
+test('v3 조회 장애는 같은 30초 안에서 두 번까지 대기하고 최종 응답과 실제 전송을 기록한다', async (t) => {
+  const logs = t.mock.method(console, 'error', () => {});
+  for (const statuses of [[503, 200], [502, 503, 504], [401], [403], [500]]) {
+    const counts = new HttpCounts();
+    counts.stage = 'v3-merge';
+    const signals = [];
+    const api = new GitHub(
+      'a/b',
+      'secret',
+      async (_, o) => {
+        signals.push(o.signal);
+        return Response.json({ id: 7 }, { status: statuses[signals.length - 1] ?? 200 });
+      },
+      counts,
+    );
+    const last = statuses.at(-1);
+    if (last === 200) assert.deepEqual(await api.call('/issues/7'), { id: 7 });
+    else await assert.rejects(api.call('/issues/7'), { code: 'github_' + last });
+    assert.equal(signals.length, statuses.length);
+    assert.equal(new Set(signals).size, 1);
+    assert.equal(counts.summary().requests[0].retries, statuses.length - 1);
+    if (last === 504)
+      assert.partialDeepStrictEqual(JSON.parse(logs.mock.calls.at(-1).arguments[0]), {
+        stage: 'v3-merge',
+        httpStatus: 504,
+        retries: 2,
+        result: 'http_error',
+      });
+  }
+});
+test('쓰기와 남은 시간보다 긴 대기에는 503을 재시도하지 않는다', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  for (const method of ['POST', 'PATCH', 'PUT', 'DELETE', 'GET']) {
+    const fn = t.mock.fn(async () => {
+      if (method === 'GET') now += 29999;
+      return new Response(null, { status: 503 });
+    });
+    await assert.rejects(new GitHub('a/b', 'stub', fn).call('/issues', method), {
+      code: 'github_503',
+    });
+    assert.equal(fn.mock.callCount(), 1);
+  }
+});

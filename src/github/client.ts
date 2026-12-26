@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import type { HttpCounts } from './http-counts.ts';
 import https from 'node:https';
 import { Readable } from 'node:stream';
@@ -77,55 +78,71 @@ export class GitHub {
       signal: AbortSignal.timeout(timeoutMs),
     };
     let response: Response;
-    try {
-      this.counts?.record(path, method);
-      response = await this.fetcher(endpoint, options);
-    } catch (error) {
-      const code = connectionCode(error);
-      const operation = /^\/issues\/\d+(?:\?|$)/.test(path)
-        ? 'issue'
-        : (path.match(
-            /^\/(issues|pulls|actions|git|commits|deployments|branches|collaborators|rules)(?:[/?]|$)/,
-          )?.[1] ?? 'repository');
-      const log = (result: string, retries: number, reason?: string, httpStatus?: number) =>
-        console.error(
-          JSON.stringify({
-            event: 'github_request',
-            operation,
-            method: ['GET', 'POST', 'PATCH', 'DELETE', 'PUT'].includes(method) ? method : 'other',
-            result,
-            retries,
-            elapsedMs: Math.floor(elapsed()),
-            code: reason,
-            httpStatus,
-          }),
-        );
-      if (
-        method !== 'GET' ||
-        body !== undefined ||
-        !code ||
-        options.signal.aborted ||
-        elapsed() >= timeoutMs
-      ) {
-        log('failed', 0, errorCode(error));
-        throw error;
-      }
-      log('retry', 1, code);
+    const operation = /^\/issues\/\d+(?:\?|$)/.test(path)
+      ? 'issue'
+      : (path.match(
+          /^\/(issues|pulls|actions|git|commits|deployments|branches|collaborators|rules)(?:[/?]|$)/,
+        )?.[1] ?? 'repository');
+    const log = (result: string, retries: number, reason?: string, httpStatus?: number) =>
+      console.error(
+        JSON.stringify({
+          event: 'github_request',
+          stage: this.counts?.safeStage,
+          operation,
+          method: ['GET', 'POST', 'PATCH', 'DELETE', 'PUT'].includes(method) ? method : 'other',
+          result,
+          retries,
+          elapsedMs: Math.floor(elapsed()),
+          code: reason,
+          httpStatus,
+        }),
+      );
+
+    const safe = method === 'GET' && body === undefined;
+    let retries = 0,
+      fresh = false;
+    for (;;) {
+      this.counts?.record(path, method, retries > 0);
       try {
-        this.counts?.record(path, method, true);
         response =
-          this.fetcher === fetch
+          fresh && this.fetcher === fetch
             ? await freshGet(endpoint, options)
             : await this.fetcher(endpoint, options);
-      } catch (retryError) {
-        const second = errorCode(retryError);
-        log('failed', 1, second);
-        if (isNetworkCode(second) && !options.signal.aborted)
-          throw new GithubUnavailable('GitHub GET failed', { cause: retryError });
-        throw retryError;
+      } catch (error) {
+        const code = connectionCode(error);
+        if (
+          safe &&
+          !fresh &&
+          retries < 2 &&
+          code &&
+          !options.signal.aborted &&
+          elapsed() < timeoutMs
+        ) {
+          fresh = true;
+          log('retry', ++retries, code);
+          continue;
+        }
+        const last = errorCode(error);
+        log('failed', retries, last);
+        if (retries && isNetworkCode(last) && !options.signal.aborted)
+          throw new GithubUnavailable('GitHub GET failed', { cause: error });
+        throw error;
       }
-      log(response.ok ? 'response' : 'http_error', 1, undefined, response.status);
+      if (!safe || ![502, 503, 504].includes(response.status) || retries >= 2) break;
+      const pause = 500 * 2 ** retries;
+      if (options.signal.aborted || elapsed() + pause >= timeoutMs) break;
+      void response.body?.cancel().catch(() => {});
+      try {
+        await delay(pause, undefined, { signal: options.signal });
+      } catch (error) {
+        if (options.signal.aborted) break;
+        throw error;
+      }
+      if (options.signal.aborted || elapsed() >= timeoutMs) break;
+      log('retry', ++retries, undefined, response.status);
     }
+    if (retries || (!response.ok && !(optional && response.status === 404)))
+      log(response.ok ? 'response' : 'http_error', retries, undefined, response.status);
     if (optional && response.status === 404) return null;
     if (!response.ok) {
       const rate =

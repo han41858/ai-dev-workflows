@@ -37,6 +37,28 @@ function marker(body) {
   return JSON.parse(Buffer.from(body.split('-ai-state:')[1].split(' -->')[0], 'base64').toString());
 }
 
+test('상태 댓글 응답 유실은 본문을 다시 대조하고 같은 쓰기를 반복하지 않는다', async () => {
+  for (const applied of [true, false]) {
+    let rows = [],
+      writes = 0;
+    const api = {
+      repo: config.repository,
+      list: async () => rows,
+      call: async (_, method, { body }) => {
+        writes++;
+        if (applied) rows = [{ id: 32, user: { login: 'github-actions[bot]' }, body }];
+        throw new Error('lost');
+      },
+    };
+    const book = new CheckpointJournal(api, issue, key);
+    if (applied) {
+      await book.save(sample());
+      assert.equal((await book.load()).execution.status, 'ci_failed');
+    } else await assert.rejects(book.save(sample()), /lost/);
+    assert.equal(writes, 1);
+  }
+});
+
 test('이전 서명 기록은 변환하거나 덮어쓰지 않는다', async () => {
   const s = sample();
   const f = setup(encode(s, key));
