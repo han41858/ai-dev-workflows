@@ -61,7 +61,22 @@ export class GitHub {
     this.fetcher = fetcher;
   }
   async call(path: string, method = 'GET', body?: unknown, optional = false): Promise<any> {
-    const endpoint = 'https://api.github.com/repos/' + this.repo + path;
+    return this.send(path, method, body, optional, false);
+  }
+  private async query(body: { query: string; variables: Json }): Promise<Json> {
+    requireThat(body.query.startsWith('query('), 'api_contract', '읽기 전용 쿼리를 확인하세요.');
+    return this.send('/graphql', 'POST', body, false, true);
+  }
+  private async send(
+    path: string,
+    method: string,
+    body: unknown,
+    optional: boolean,
+    query: boolean,
+  ): Promise<any> {
+    const endpoint = query
+      ? 'https://api.github.com/graphql'
+      : 'https://api.github.com/repos/' + this.repo + path;
     const timeoutMs = 30000;
     const started = performance.now();
     const elapsed = () => performance.now() - started;
@@ -78,11 +93,13 @@ export class GitHub {
       signal: AbortSignal.timeout(timeoutMs),
     };
     let response: Response;
-    const operation = /^\/issues\/\d+(?:\?|$)/.test(path)
-      ? 'issue'
-      : (path.match(
-          /^\/(issues|pulls|actions|git|commits|deployments|branches|collaborators|rules)(?:[/?]|$)/,
-        )?.[1] ?? 'repository');
+    const operation = query
+      ? 'graphql'
+      : /^\/issues\/\d+(?:\?|$)/.test(path)
+        ? 'issue'
+        : (path.match(
+            /^\/(issues|pulls|actions|git|commits|deployments|branches|collaborators|rules)(?:[/?]|$)/,
+          )?.[1] ?? 'repository');
     const log = (result: string, retries: number, reason?: string, httpStatus?: number) =>
       console.error(
         JSON.stringify({
@@ -128,7 +145,7 @@ export class GitHub {
           throw new GithubUnavailable('GitHub GET failed', { cause: error });
         throw error;
       }
-      if (!safe || ![502, 503, 504].includes(response.status) || retries >= 2) break;
+      if ((!safe && !query) || ![502, 503, 504].includes(response.status) || retries >= 2) break;
       const pause = 500 * 2 ** retries;
       if (options.signal.aborted || elapsed() + pause >= timeoutMs) break;
       void response.body?.cancel().catch(() => {});
@@ -275,14 +292,8 @@ export class GitHub {
     const numbers = new Set<number>();
     let cursor: string | null = null;
     do {
-      this.counts?.record('/graphql', 'POST');
-      const response = await this.fetcher('https://api.github.com/graphql', {
-        method: 'POST',
-        redirect: 'error',
-        signal: AbortSignal.timeout(30000),
-        headers: { authorization: 'Bearer ' + this.token, 'content-type': 'application/json' },
-        body: JSON.stringify({
-          query: `query($id: ID!, $cursor: String) {
+      const data = await this.query({
+        query: `query($id: ID!, $cursor: String) {
             node(id: $id) {
               ... on Issue {
                 closedByPullRequestsReferences(first: 50, after: $cursor) {
@@ -292,14 +303,11 @@ export class GitHub {
               }
             }
           }`,
-          variables: { id: node, cursor },
-        }),
+        variables: { id: node, cursor },
       });
-      const data = (await response.json()) as Json;
       const connection = data.data?.node?.closedByPullRequestsReferences;
       requireThat(
-        response.ok &&
-          !data.errors &&
+        !data.errors &&
           Array.isArray(connection?.nodes) &&
           typeof connection.pageInfo?.hasNextPage === 'boolean',
         'dependency',
@@ -320,21 +328,13 @@ export class GitHub {
     return numbers;
   }
   async lastEdit(node: string): Promise<string | null> {
-    this.counts?.record('/graphql', 'POST');
-    const response = await this.fetcher('https://api.github.com/graphql', {
-      method: 'POST',
-      redirect: 'error',
-      signal: AbortSignal.timeout(30000),
-      headers: { authorization: 'Bearer ' + this.token, 'content-type': 'application/json' },
-      body: JSON.stringify({
-        query: 'query($id:ID!){node(id:$id){... on Issue{lastEditedAt}}}',
-        variables: { id: node },
-      }),
+    const data = await this.query({
+      query: 'query($id:ID!){node(id:$id){... on Issue{lastEditedAt}}}',
+      variables: { id: node },
     });
-    const data = (await response.json()) as Json;
     const edit = data.data?.node?.lastEditedAt;
     requireThat(
-      response.ok && !data.errors && (edit === null || Number.isFinite(Date.parse(edit))),
+      !data.errors && (edit === null || Number.isFinite(Date.parse(edit))),
       'issue_history',
       '이슈 변경 시점을 확인하세요.',
     );

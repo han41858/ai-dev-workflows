@@ -370,3 +370,38 @@ test('쓰기와 남은 시간보다 긴 대기에는 503을 재시도하지 않�
     assert.equal(fn.mock.callCount(), 1);
   }
 });
+
+test('두 GraphQL 조회는 HTML 장애 응답을 복구하고 ready 변경은 반복하지 않는다', async (t) => {
+  const logs = t.mock.method(console, 'error', () => {});
+  for (const op of ['lastEdit', 'closingPulls', 'ready']) {
+    const calls = [];
+    const api = new GitHub('a/b', 'secret', async (url, o) => {
+      calls.push([url, o.method, o.body, o.signal]);
+      if (calls.length === 1) return new Response('<html>', { status: 503 });
+      return Response.json({
+        data: {
+          node: {
+            lastEditedAt: null,
+            closedByPullRequestsReferences: { nodes: [], pageInfo: { hasNextPage: false } },
+          },
+        },
+      });
+    });
+    if (op === 'ready') {
+      await assert.rejects(api.ready('node'));
+      assert.equal(calls.length, 1);
+      continue;
+    }
+    assert.deepEqual(await api[op]('node'), op === 'lastEdit' ? null : new Set());
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[0], calls[1]);
+    assert.equal(calls[0][0], 'https://api.github.com/graphql');
+    assert.equal(calls[0][1], 'POST');
+    assert.equal(calls[0][3], calls[1][3]);
+    assert.partialDeepStrictEqual(JSON.parse(logs.mock.calls.at(-2).arguments[0]), {
+      operation: 'graphql',
+      httpStatus: 503,
+      result: 'retry',
+    });
+  }
+});
