@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import type { HttpCounts } from './http-counts.ts';
 import https from 'node:https';
 import { Readable } from 'node:stream';
@@ -60,7 +61,22 @@ export class GitHub {
     this.fetcher = fetcher;
   }
   async call(path: string, method = 'GET', body?: unknown, optional = false): Promise<any> {
-    const endpoint = 'https://api.github.com/repos/' + this.repo + path;
+    return this.send(path, method, body, optional, false);
+  }
+  private async query(body: { query: string; variables: Json }): Promise<Json> {
+    requireThat(body.query.startsWith('query('), 'api_contract', '읽기 전용 쿼리를 확인하세요.');
+    return this.send('/graphql', 'POST', body, false, true);
+  }
+  private async send(
+    path: string,
+    method: string,
+    body: unknown,
+    optional: boolean,
+    query: boolean,
+  ): Promise<any> {
+    const endpoint = query
+      ? 'https://api.github.com/graphql'
+      : 'https://api.github.com/repos/' + this.repo + path;
     const timeoutMs = 30000;
     const started = performance.now();
     const elapsed = () => performance.now() - started;
@@ -77,55 +93,73 @@ export class GitHub {
       signal: AbortSignal.timeout(timeoutMs),
     };
     let response: Response;
-    try {
-      this.counts?.record(path, method);
-      response = await this.fetcher(endpoint, options);
-    } catch (error) {
-      const code = connectionCode(error);
-      const operation = /^\/issues\/\d+(?:\?|$)/.test(path)
+    const operation = query
+      ? 'graphql'
+      : /^\/issues\/\d+(?:\?|$)/.test(path)
         ? 'issue'
         : (path.match(
             /^\/(issues|pulls|actions|git|commits|deployments|branches|collaborators|rules)(?:[/?]|$)/,
           )?.[1] ?? 'repository');
-      const log = (result: string, retries: number, reason?: string, httpStatus?: number) =>
-        console.error(
-          JSON.stringify({
-            event: 'github_request',
-            operation,
-            method: ['GET', 'POST', 'PATCH', 'DELETE', 'PUT'].includes(method) ? method : 'other',
-            result,
-            retries,
-            elapsedMs: Math.floor(elapsed()),
-            code: reason,
-            httpStatus,
-          }),
-        );
-      if (
-        method !== 'GET' ||
-        body !== undefined ||
-        !code ||
-        options.signal.aborted ||
-        elapsed() >= timeoutMs
-      ) {
-        log('failed', 0, errorCode(error));
-        throw error;
-      }
-      log('retry', 1, code);
+    const log = (result: string, retries: number, reason?: string, httpStatus?: number) =>
+      console.error(
+        JSON.stringify({
+          event: 'github_request',
+          stage: this.counts?.safeStage,
+          operation,
+          method: ['GET', 'POST', 'PATCH', 'DELETE', 'PUT'].includes(method) ? method : 'other',
+          result,
+          retries,
+          elapsedMs: Math.floor(elapsed()),
+          code: reason,
+          httpStatus,
+        }),
+      );
+
+    const safe = method === 'GET' && body === undefined;
+    let retries = 0,
+      fresh = false;
+    for (;;) {
+      this.counts?.record(path, method, retries > 0);
       try {
-        this.counts?.record(path, method, true);
         response =
-          this.fetcher === fetch
+          fresh && this.fetcher === fetch
             ? await freshGet(endpoint, options)
             : await this.fetcher(endpoint, options);
-      } catch (retryError) {
-        const second = errorCode(retryError);
-        log('failed', 1, second);
-        if (isNetworkCode(second) && !options.signal.aborted)
-          throw new GithubUnavailable('GitHub GET failed', { cause: retryError });
-        throw retryError;
+      } catch (error) {
+        const code = connectionCode(error);
+        if (
+          safe &&
+          !fresh &&
+          retries < 2 &&
+          code &&
+          !options.signal.aborted &&
+          elapsed() < timeoutMs
+        ) {
+          fresh = true;
+          log('retry', ++retries, code);
+          continue;
+        }
+        const last = errorCode(error);
+        log('failed', retries, last);
+        if (retries && isNetworkCode(last) && !options.signal.aborted)
+          throw new GithubUnavailable('GitHub GET failed', { cause: error });
+        throw error;
       }
-      log(response.ok ? 'response' : 'http_error', 1, undefined, response.status);
+      if ((!safe && !query) || ![502, 503, 504].includes(response.status) || retries >= 2) break;
+      const pause = 500 * 2 ** retries;
+      if (options.signal.aborted || elapsed() + pause >= timeoutMs) break;
+      void response.body?.cancel().catch(() => {});
+      try {
+        await delay(pause, undefined, { signal: options.signal });
+      } catch (error) {
+        if (options.signal.aborted) break;
+        throw error;
+      }
+      if (options.signal.aborted || elapsed() >= timeoutMs) break;
+      log('retry', ++retries, undefined, response.status);
     }
+    if (retries || (!response.ok && !(optional && response.status === 404)))
+      log(response.ok ? 'response' : 'http_error', retries, undefined, response.status);
     if (optional && response.status === 404) return null;
     if (!response.ok) {
       const rate =
@@ -258,14 +292,8 @@ export class GitHub {
     const numbers = new Set<number>();
     let cursor: string | null = null;
     do {
-      this.counts?.record('/graphql', 'POST');
-      const response = await this.fetcher('https://api.github.com/graphql', {
-        method: 'POST',
-        redirect: 'error',
-        signal: AbortSignal.timeout(30000),
-        headers: { authorization: 'Bearer ' + this.token, 'content-type': 'application/json' },
-        body: JSON.stringify({
-          query: `query($id: ID!, $cursor: String) {
+      const data = await this.query({
+        query: `query($id: ID!, $cursor: String) {
             node(id: $id) {
               ... on Issue {
                 closedByPullRequestsReferences(first: 50, after: $cursor) {
@@ -275,14 +303,11 @@ export class GitHub {
               }
             }
           }`,
-          variables: { id: node, cursor },
-        }),
+        variables: { id: node, cursor },
       });
-      const data = (await response.json()) as Json;
       const connection = data.data?.node?.closedByPullRequestsReferences;
       requireThat(
-        response.ok &&
-          !data.errors &&
+        !data.errors &&
           Array.isArray(connection?.nodes) &&
           typeof connection.pageInfo?.hasNextPage === 'boolean',
         'dependency',
@@ -303,21 +328,13 @@ export class GitHub {
     return numbers;
   }
   async lastEdit(node: string): Promise<string | null> {
-    this.counts?.record('/graphql', 'POST');
-    const response = await this.fetcher('https://api.github.com/graphql', {
-      method: 'POST',
-      redirect: 'error',
-      signal: AbortSignal.timeout(30000),
-      headers: { authorization: 'Bearer ' + this.token, 'content-type': 'application/json' },
-      body: JSON.stringify({
-        query: 'query($id:ID!){node(id:$id){... on Issue{lastEditedAt}}}',
-        variables: { id: node },
-      }),
+    const data = await this.query({
+      query: 'query($id:ID!){node(id:$id){... on Issue{lastEditedAt}}}',
+      variables: { id: node },
     });
-    const data = (await response.json()) as Json;
     const edit = data.data?.node?.lastEditedAt;
     requireThat(
-      response.ok && !data.errors && (edit === null || Number.isFinite(Date.parse(edit))),
+      !data.errors && (edit === null || Number.isFinite(Date.parse(edit))),
       'issue_history',
       '이슈 변경 시점을 확인하세요.',
     );
