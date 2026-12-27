@@ -20,7 +20,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/flow-dark.svg">
-    <img src="docs/flow-light.svg" alt="개발 라벨 부여에서 개발 Job과 완료 Job을 거쳐 이슈 완료 종료까지의 동작 순서도" width="760">
+    <img src="docs/flow-light.svg" alt="개발 라벨 부여에서 개발 Job, 완료 Job, 후속 Job을 거쳐 이슈 완료 종료까지의 동작 순서도" width="760">
   </picture>
 </p>
 
