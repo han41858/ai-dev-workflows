@@ -27,7 +27,11 @@ ChatGPT 예약 작업이 매일 06:00 KST에 `auto`로 공통 엔진과 지침 �
 
 예약 시각은 ChatGPT에서 관리합니다. 예약 작업에는 저장소 토큰을 넣지 않고 연결된 GitHub 실행 권한을 사용합니다. PR 생성·머지 권한과 검증은 기존 `common-sync` 환경과 동기화 스크립트에서 관리합니다.
 
-이 저장소의 Settings → Secrets and variables → Actions → Variables에서 **저장소 변수 `SYNC_ENABLED`**를 `true`로 설정해야 `pr`·`auto`·`merge`를 실행할 수 있습니다. `false`이거나 값이 없으면 예약과 수동 요청 모두 실행 기록만 남고 `sync` 작업은 인증 전에 건너뜁니다. 이때 전파 성공 여부는 실행의 녹색 표시만으로 판단하지 않습니다. 읽기 전용 `preview`는 계속 사용할 수 있습니다.
+이 저장소의 Settings → Secrets and variables → Actions → Variables에서 **저장소 변수 `SYNC_ENABLED`**를 `true`로 설정해야 `pr`·`auto`·`merge`를 실행할 수 있습니다. `false`이거나 값이 없으면 예약과 수동 요청 모두 실행 기록만 남고 `sync` 작업은 인증 전에 건너뜁니다. 읽기 전용 `preview`는 계속 사용할 수 있습니다.
+
+**`common-sync` 환경의 동명 변수는 적용되지 않습니다.** 작업 조건은 환경에 진입하기 전에 평가됩니다. 저장소 변수가 `true`라면 환경에서만 `false`로 바꿔도 전파가 계속됩니다. 기존 환경 변수만 사용했다면 원하는 값을 저장소 변수에 설정하고 다른 사용처가 없는지 확인한 후 환경의 중복 변수를 정리합니다.
+
+실행 결론이 `skipped`이면 동기화가 수행되지 않았습니다. 이 저장소의 `main`에서 `workflow_dispatch`로 변경 모드를 요청했다면 먼저 저장소의 `SYNC_ENABLED` 값을 확인합니다. 전파할 변경이 없어 정상 종료한 실행과 구분합니다.
 
 Actions → **공통 엔진과 지침 동기화** → Run workflow → main에서 실행 방식을 선택합니다. 수동 실행은 한 번만 적용되며, 예약 설정을 바꾸지 않습니다.
 
