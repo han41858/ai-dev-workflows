@@ -269,16 +269,20 @@ test('검사 실패·생략, 진행 중 개발, 리뷰 차단, 다른 SHA는 머
 test('중앙 동기화는 보호된 실행 설정을 유지하고 workflow_dispatch만 받는다', () => {
   const w = parse(readFileSync('.github/workflows/sync.yml', 'utf8'));
   assert.deepEqual(Object.keys(w.on), ['workflow_dispatch']);
-  assert.match(w.jobs.sync.if, /github.event_name == 'workflow_dispatch'/);
-  assert.match(w.jobs.sync.if, /github.repository == 'han41858\/ai-dev-workflows'/);
-  assert.doesNotMatch(JSON.stringify(w), /SYNC_ENABLED|github.event.schedule|steps.gate/);
+  assert.deepEqual(Object.keys(w.jobs), ['sync']);
+  assert.equal(
+    w.jobs.sync.if,
+    "github.repository == 'han41858/ai-dev-workflows' && github.ref == 'refs/heads/main' && " +
+      "github.event_name == 'workflow_dispatch' && (inputs.mode == 'preview' || vars.SYNC_ENABLED == 'true')",
+  );
+  assert.equal(w.jobs.sync.env.MODE, "${{ inputs.mode || 'preview' }}");
+  assert.doesNotMatch(JSON.stringify(w), /github.event.schedule|steps.gate/);
   assert.equal(w.jobs.sync.steps.find((step) => step.id === 'app').if, "env.SYNC_AUTH == 'app'");
   assert.deepEqual(w.on.workflow_dispatch.inputs.mode.options, ['preview', 'pr', 'auto', 'merge']);
   assert.equal(w.on.workflow_dispatch.inputs.mode.default, 'preview');
   assert.equal(w.on.workflow_dispatch.inputs.mode.type, 'choice');
   assert.equal(w.permissions['pull-requests'], 'read');
   assert.equal(w.concurrency['cancel-in-progress'], false);
-  assert.match(w.jobs.sync.if, /github.ref == 'refs\/heads\/main'/);
   assert.equal(w.jobs.sync.environment, 'common-sync');
   const run = w.jobs.sync.steps.at(-1);
   assert.doesNotMatch(JSON.stringify(w), /SYNC_MODE|APPROVED_PAIR/);
