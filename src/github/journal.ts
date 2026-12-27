@@ -1,3 +1,4 @@
+import { engineLines } from './engine-trace.ts';
 import type { Checkpoint } from './checkpoint.ts';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import {
@@ -210,7 +211,11 @@ export function signedComment(
   };
   const signature = createHmac('sha256', key).update(JSON.stringify(engine)).digest('hex');
   const blob = Buffer.from(JSON.stringify({ common, engine, signature })).toString('base64');
-  return display(s, limits) + '\n\n<!-- ' + s.repo.split('/')[1] + '-ai-state:' + blob + ' -->';
+  const trace =
+    engine.version === 3 && engine.versions ? '\n\n' + engineLines(engine.versions) : '';
+  return (
+    display(s, limits) + trace + '\n\n<!-- ' + s.repo.split('/')[1] + '-ai-state:' + blob + ' -->'
+  );
 }
 export function readSigned(
   body: string,

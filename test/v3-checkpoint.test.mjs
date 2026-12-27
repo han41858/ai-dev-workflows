@@ -339,3 +339,52 @@ test('한도 중단은 자유 문장 없이 댓글과 배지에 한도·진행 �
   await h.open().save({ ...s, reasonCode: 'output_limit' }, limits);
   assert.match(marker(h.rows()[0].body).common.reason, /출력.*리뷰/);
 });
+
+test('엔진 고정 SHA와 최초 중단을 보존하고 실제 버전 변경만 기록한다', async () => {
+  const { EngineTrace } = await import('../src/github/engine-trace.ts');
+  const f = setup();
+  const s = sample(),
+    a = 'a'.repeat(40),
+    b = 'b'.repeat(64);
+  for (const [runId, ref, changes] of [
+    [12, a, 0],
+    [13, a, 0],
+    [14, 'main', 0],
+    [15, b, 1],
+    [15, b, 1],
+  ]) {
+    const j = f.open();
+    const trace = new EngineTrace(runId, 1, 'han41858/ai-dev-workflows', ref);
+    j.trace = trace;
+    await j.load();
+    await j.save({ ...s, runId, status: runId === 12 ? 'ci_failed' : 'developing' });
+    const body = f.rows()[0].body;
+    const { engine, common } = marker(body);
+    assert.equal(engine.versions.changes.length, changes);
+    assert.deepEqual(engine.versions.firstStop, { runId: 12, attempt: 1, sha: a });
+    assert.ok(body.includes(trace.summary()));
+    assert.match(trace.summary(), new RegExp(ref === 'main' ? '미확인' : ref));
+    assert.equal(common.version, 1);
+    if (changes)
+      assert.deepEqual(engine.versions.changes[0], {
+        from: { runId: 13, attempt: 1, sha: a },
+        to: { runId: 15, attempt: 1, sha: b },
+      });
+  }
+});
+test('기존 중단 기록에 현재 SHA를 소급 부여하지 않고 다른 액션의 참조는 무시한다', async () => {
+  const { EngineTrace } = await import('../src/github/engine-trace.ts');
+  const f = setup(),
+    s = sample(),
+    sha = 'a'.repeat(64);
+  await f.open().save(s);
+  const j = f.open();
+  const trace = new EngineTrace(13, 2, 'han41858/ai-dev-workflows', sha);
+  j.trace = trace;
+  await j.load();
+  await j.save({ ...s, runId: 13, attempt: 2 });
+  assert.match(trace.summary(), /최초 중단.*12.*미확인/);
+  assert.match(trace.summary(), /13.*2.*aaaa/);
+  assert.ok(f.rows()[0].body.includes(trace.summary()));
+  assert.match(new EngineTrace(13, 2, 'other/repo', sha).summary(), /미확인/);
+});

@@ -205,6 +205,7 @@ export async function execute(rt: Execution, stage: Stage, hooks: Hooks = {}) {
     '실행 대상을 확인하세요.',
   );
   const book = new CheckpointJournal(repo, issue, key);
+  book.trace = rt.trace;
   let task = rt;
   for (let step = 0; step < 8; step++) {
     const c = await load(book);

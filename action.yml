@@ -24,6 +24,8 @@ runs:
       shell: bash
       env:
         AI_PRIVATE_GHCR_TOKEN: ${{ inputs.private-ghcr == 'true' && github.token || '' }}
+        AI_ENGINE_REPOSITORY: ${{ github.action_repository }}
+        AI_ENGINE_REF: ${{ github.action_ref }}
         AI_STAGE: ${{ inputs.stage }}
       run: |
         if [[ "$AI_STAGE" == check ]]; then
