@@ -114,11 +114,31 @@ test('응답 구조가 잘못되면 추가 호출 없이 응답 구성 오류로
     ['codex', codex(text({ secret }))],
     ['codex', codex(text([null]))],
     ['codex', codex(text([{ type: 'output_text', text: { secret } }]))],
+    ['codex', codex(null)],
+    ['codex', codex(undefined)],
+    ['codex', codex([[]])],
+    ['codex', codex([{}])],
+    ['codex', codex([{ type: 7 }])],
+    ['codex', codex([{ type: '' }])],
+    ['codex', codex(text(null))],
+    ['codex', codex(text(undefined))],
+    ['codex', codex(text([[]]))],
+    ['codex', codex(text([{ text: secret }]))],
+    ['codex', codex([{ type: 'function_call', name: 'read_diff', arguments: '{}' }])],
+    ['codex', codex([{ type: 'function_call', call_id: 'a', arguments: '{}' }])],
+    ['codex', codex([{ type: 'function_call', call_id: 'a', name: 'read_diff', arguments: {} }])],
     ['codex', null],
     ['claude', claude({ secret })],
     ['claude', claude({ secret }, 'tool_use')],
     ['claude', claude([null])],
     ['claude', claude([{ type: 'text', text: { secret } }])],
+    ['claude', claude(null)],
+    ['claude', claude(undefined)],
+    ['claude', claude(null, 'tool_use')],
+    ['claude', claude([[]])],
+    ['claude', claude([{}])],
+    ['claude', claude([{ type: 'tool_use', name: 'read_diff', input: {} }], 'tool_use')],
+    ['claude', claude([{ type: 'tool_use', id: 'a', input: {} }], 'tool_use')],
     ['claude', null],
   ])
     for (const mode of ['development', 'review']) {
@@ -139,6 +159,38 @@ test('응답 구조가 잘못되면 추가 호출 없이 응답 구성 오류로
       });
       assert.equal(calls, 1);
     }
+});
+
+test('추론 블록의 선택 필드가 비어 있어도 정상 응답으로 처리한다', async () => {
+  const text = JSON.stringify(done([edit]));
+  const replies = {
+    codex: {
+      status: 'completed',
+      output: [
+        { type: 'reasoning', id: 'r', summary: [], content: null, encrypted_content: 'x' },
+        { type: 'message', content: [{ type: 'output_text', text }] },
+      ],
+    },
+    claude: {
+      stop_reason: 'end_turn',
+      content: [
+        { type: 'thinking', thinking: '', signature: 'x' },
+        { type: 'text', text },
+      ],
+    },
+  };
+  for (const [agent, reply] of Object.entries(replies)) {
+    const model = createModels({
+      keys: { codex: 'test', claude: 'test' },
+      modelNames: { codex: 'openai-test', claude: 'anthropic-test' },
+      limits: { ...JSON.parse(readConfig('manual')).limits, codexEffort: 'medium' },
+      log: () => {},
+      request: async () => Response.json(reply),
+    });
+    const mode = 'development';
+    const run = await model.run({ mode, agent, instructions: '', context: '', inspect: () => '' });
+    assert.deepEqual(run.edits, [edit]);
+  }
 });
 
 test('마지막 턴의 정상 중간 제출은 형식 교정 실패로 남기지 않는다', async () => {

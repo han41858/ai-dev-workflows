@@ -144,19 +144,25 @@ function claudeAssistantContent(blocks) {
   });
 }
 
-// Transport only guarantees a finished response. Check the blocks before reading them.
-function responseBlocks(value = [], nested = false) {
-  if (
-    !Array.isArray(value) ||
-    value.some(
-      (block) =>
-        !block ||
-        typeof block !== 'object' ||
-        (['text', 'output_text'].includes(block.type) && typeof block.text !== 'string'),
-    )
-  )
+// Transport only guarantees a finished response. Check the blocks before reading them, so a
+// damaged response is not mistaken for an empty answer that a correction could fix.
+const blockFields = {
+  text: ['text'],
+  output_text: ['text'],
+  tool_use: ['id', 'name'],
+  function_call: ['call_id', 'name', 'arguments'],
+};
+function responseBlocks(value) {
+  const valid = (block) =>
+    block &&
+    typeof block === 'object' &&
+    typeof block.type === 'string' &&
+    block.type &&
+    (!Object.hasOwn(blockFields, block.type) ||
+      blockFields[block.type].every((field) => typeof block[field] === 'string'));
+  if (!Array.isArray(value) || !value.every(valid))
     throw new FormatError('응답 블록의 구조가 올바르지 않습니다.', 'invalid_response');
-  if (nested) for (const { content } of value) responseBlocks(content ?? undefined);
+  for (const { type, content } of value) if (type === 'message') responseBlocks(content);
   return value;
 }
 
@@ -508,7 +514,7 @@ export function createModels({
           if (isCodex) {
             if (data.status !== 'completed')
               throw new FormatError('Codex 응답이 완료되지 않았습니다.', 'invalid_response');
-            const output = responseBlocks(data.output ?? undefined, true);
+            const output = responseBlocks(data.output);
             const calls = output.filter(({ type }) => type === 'function_call');
             if (calls.length) {
               if (finalOutput)
@@ -525,7 +531,7 @@ export function createModels({
               continue;
             }
             text = output
-              .flatMap(({ content }) => content ?? [])
+              .flatMap(({ type, content }) => (type === 'message' ? content : []))
               .filter(({ type }) => type === 'output_text')
               .map(({ text }) => text)
               .join('');
@@ -534,7 +540,7 @@ export function createModels({
               input.push(...output);
             };
           } else {
-            const output = responseBlocks(data.content ?? undefined);
+            const output = responseBlocks(data.content);
             remember = () => {
               const content = claudeAssistantContent(output);
               meter.response(content);
