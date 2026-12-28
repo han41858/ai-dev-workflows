@@ -341,7 +341,11 @@ test('2차 한도로 거절된 쓰기는 뒤이은 기본 한도 소진에도 Gr
   const { call } = f.rt.repo;
   f.rt.repo.call = async (path, method, ...rest) =>
     call(path, method, ...rest).catch((error) => {
-      if (path === '/issues/7' && method === 'PATCH') error.kind = 'secondary';
+      if (path === '/issues/7' && method === 'PATCH') {
+        error.kind = 'secondary';
+        // The client records its own refusals. This double bypasses it.
+        f.rt.repo.hold(error);
+      }
       throw error;
     });
   assert.equal((await f.run('followup')).reason, 'github_rate_limit');

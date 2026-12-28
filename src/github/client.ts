@@ -78,9 +78,8 @@ export class GitHub {
   role: 'reader' | 'publisher' = 'reader';
   restRemaining?: number;
   restReset?: number;
-  // Secondary limits still in force: for this token, and for another one in the same job.
-  #held = 0;
-  #other = 0;
+  // When the secondary limit of each token ends. Clients of one execution share it.
+  #limits = new Map<string, number>();
   waits = 0;
   deadline = Date.now() + 30000;
   // Replaced in tests only.
@@ -109,7 +108,7 @@ export class GitHub {
     optional: boolean,
     query: boolean,
   ): Promise<any> {
-    this.#open(this.#held);
+    this.#open(this.#limits.get(this.token) ?? 0);
     const graphql = path === '/graphql';
     const endpoint = graphql
       ? 'https://api.github.com/graphql'
@@ -518,16 +517,21 @@ export class GitHub {
   // sent until it ends. One of another token only forbids the GraphQL fallback here.
   hold(error: RateLimitError) {
     if (error.kind !== 'secondary') return;
-    if ((senders.get(error) ?? this.token) === this.token)
-      this.#held = Math.max(this.#held, error.retryAt);
-    else this.#other = Math.max(this.#other, error.retryAt);
+    const token = senders.get(error) ?? this.token;
+    this.#limits.set(token, Math.max(this.#limits.get(token) ?? 0, error.retryAt));
+  }
+  // A refusal of either client then counts for both, whichever step or handler sees it.
+  shareLimits(other: GitHub) {
+    for (const [token, until] of other.#limits)
+      this.#limits.set(token, Math.max(this.#limits.get(token) ?? 0, until));
+    other.#limits = this.#limits;
   }
   #open(until: number) {
     if (until > this.wallNow()) throw new RateLimitError(until, 'secondary');
   }
   // Fallback for an existing bot comment when only the REST core quota is exhausted.
   async commentBody(node: string, id: number, issue: number): Promise<string> {
-    this.#open(Math.max(this.#held, this.#other));
+    this.#open(Math.max(0, ...this.#limits.values()));
     const data = await this.query({
       query: `query($id:ID!){rateLimit{cost} node(id:$id){... on IssueComment{
      id fullDatabaseId body author{__typename login} issue{number} repository{nameWithOwner}

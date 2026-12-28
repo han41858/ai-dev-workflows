@@ -89,9 +89,9 @@ test('다른 토큰의 2차 한도는 GraphQL 우회만 막고 같은 토큰이�
   for (const token of ['publisher', 'fixture']) {
     const pub = client(both, token);
     const { api, sent } = client(() => Response.json({ id: 1 }));
+    api.shareLimits(pub.api);
     const error = await pub.api.call('/pulls/8/merge', 'PUT', {}).catch((e) => e);
     assert.ok(error instanceof RateLimitError);
-    api.hold(error);
     await assert.rejects(api.commentBody('IC_1', 1, 7), { kind: 'secondary' });
     assert.equal(sent.length, 0);
     if (token === 'publisher') await api.call('/issues/7');

@@ -299,6 +299,7 @@ export async function execute(rt: Execution, stage: Stage, hooks: Hooks = {}) {
     'target',
     '실행 대상을 확인하세요.',
   );
+  repo.shareLimits(rt.pub);
   const book = new CheckpointJournal(repo, issue, key);
   try {
     const run = () => advance(rt, stage, hooks, book);
