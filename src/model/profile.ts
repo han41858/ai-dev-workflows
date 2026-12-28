@@ -53,14 +53,22 @@ export const reviewer = (s: Pick<State, 'models' | 'developer' | 'actors'>): Age
 export const modelId = (value?: string) =>
   value && /^[\w.:-]{1,128}$/.test(value) ? value : undefined;
 
-// The model that wrote or repaired any part of the candidate cannot approve it.
-export function wroteCandidate(s: Pick<State, 'actors'>, review: Actor) {
-  const names = [review.requested, review.response].filter(Boolean).map(undated);
-  return steps.some((step) => {
-    const author = step === 'review' ? undefined : s.actors?.[step];
-    return (
-      author?.agent === review.agent &&
-      [author.requested, author.response].some((name) => name && names.includes(undated(name)))
-    );
-  });
+// Every model asked for, or seen answering, while the candidate was written. Kept for the whole
+// issue: the last actor of a step does not show who sent an earlier partial submission.
+const unconfirmed = 'unconfirmed';
+const authorId = (agent: Agent, model: string) => agent + ':' + undated(model).toLowerCase();
+export const authorPattern = /^(?:codex|claude):[\w.:-]{1,128}$/;
+export function recordAuthor(s: Pick<State, 'authors'>, agent: Agent, model = unconfirmed) {
+  s.authors = [...new Set([...(s.authors ?? []), authorId(agent, model)])];
+}
+// Why the assigned reviewer, or any model that answered in its conversation, cannot approve.
+export function dependence(
+  s: Pick<State, 'models' | 'developer' | 'authors'>,
+  answers: (string | undefined)[] = [],
+) {
+  const { agent, model } = assignment(s, 'review');
+  const wrote = (name?: string) => !!name && !!s.authors?.includes(authorId(agent, name));
+  if (wrote(model) || answers.some(wrote)) return 'self_review';
+  // Both providers differ in the legacy pair. Within one provider the name is the only evidence.
+  if (s.models && (wrote(unconfirmed) || answers.some((name) => !name))) return 'model_unconfirmed';
 }

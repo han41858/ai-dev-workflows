@@ -28,7 +28,7 @@ import {
 } from '../policy.ts';
 import { publicModelText } from '../review-report.ts';
 import { holdMessage, reasonDetail } from '../model/hold.ts';
-import { modelId, steps } from '../model/profile.ts';
+import { authorPattern, modelId, steps } from '../model/profile.ts';
 import { resultErrorMessage, type ResultError } from '../model/result-error.ts';
 
 type Interruption = Pick<
@@ -55,6 +55,7 @@ type Snapshot = {
     | 'pending'
     | 'model'
     | 'actors'
+    | 'authors'
     | 'queueAt'
     | 'manualDevelopment'
   > & { reservation?: Reservation; receipts?: string[]; abandoned?: string[] };
@@ -100,6 +101,7 @@ const fixedReasons: Record<string, string> = {
   model_profile_changed:
     '승인 당시와 현재 엔진의 모델 구성이 달라 새 구성으로 전환하지 않고 중단했습니다.',
   self_review: '후보를 작성하거나 보완한 모델이 리뷰를 맡아 승인으로 인정하지 않았습니다.',
+  model_unconfirmed: '응답한 모델을 확인할 수 없어 작성자와 리뷰어가 다른지 판단하지 못했습니다.',
   strict_checks: '기준 브랜치의 최신 반영 필수 검사 보호 규칙을 확인하세요.',
   required_ci_failed: '필수 CI가 실패했습니다. 실패한 작업을 확인한 뒤 재개하세요.',
   github_unavailable: 'GitHub API 연결에 실패했습니다.',
@@ -170,6 +172,11 @@ function actors(value: State['actors']) {
     };
   }
   return result;
+}
+function authors(value: State['authors']) {
+  if (value === undefined) return undefined;
+  valid(Array.isArray(value) && value.every((id) => authorPattern.test(id)));
+  return value.slice();
 }
 function pending(intent: Intent): Intent {
   const { kind, sha } = intent;
@@ -269,6 +276,7 @@ function project(s: State): Snapshot {
       lastRepair,
       model: s.model,
       actors: actors(s.actors),
+      authors: authors(s.authors),
       queueAt: s.queueAt === undefined ? undefined : timestamp(s.queueAt),
       manualDevelopment: manualDevelopment && {
         source: manualDevelopment.source,
@@ -325,6 +333,7 @@ function next(previous: Checkpoint | undefined, s: State): Checkpoint {
           old.manualDevelopment.runId === e.manualDevelopment.runId,
       );
     for (const [k, v] of Object.entries(previous.usage)) compatible(result.usage[k] >= v);
+    for (const id of old.authors ?? []) compatible(e.authors?.includes(id));
     if (previous.evidence.mergedSha) compatible(previous.evidence.mergedSha === f.mergedSha);
     result.interruptions = previous.interruptions.slice();
   }
@@ -466,6 +475,7 @@ export class CheckpointJournal extends CommentStore {
       c.usage = snapshot.usage;
       e.model = snapshot.execution.model;
       e.actors = snapshot.execution.actors;
+      e.authors = snapshot.execution.authors;
       e.updatedAt = new Date().toISOString();
       await this.#persist(c, rt.config.limits);
       this.#received = id;

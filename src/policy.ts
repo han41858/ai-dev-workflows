@@ -389,6 +389,7 @@ export interface State {
   model?: string;
   models?: AppliedProfile;
   actors?: Partial<Record<Step, Actor>>;
+  authors?: string[];
   base?: string;
   head?: string;
   validated?: string;

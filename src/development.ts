@@ -7,10 +7,11 @@ import { estimate } from './model/pricing.mjs';
 import {
   assignment,
   codexEffort,
+  dependence,
   modelId,
+  recordAuthor,
   stepLabels,
   steps,
-  wroteCandidate,
   type Step,
 } from './model/profile.ts';
 import {
@@ -28,6 +29,7 @@ import {
   proof,
   requireThat,
   type Policy,
+  type State,
 } from './policy.ts';
 import { Snapshot, edit, explorer, validate, type Edit, type Runner } from './workspace.ts';
 import { ModelHold } from './model/hold.ts';
@@ -80,6 +82,13 @@ function checkedPaths(work: Snapshot, config: Policy, base: string, tree: string
 }
 
 export const verifiedProgress = new WeakMap<Error, LimitInput['progress']>();
+// Stops before another request, and before a reply is applied or counted as an approval.
+function requireIndependent(s: State, answers: (string | undefined)[]) {
+  const code = dependence(s, answers);
+  if (code === 'self_review')
+    throw new Halt(code, '후보를 작성하거나 보완한 모델은 같은 후보를 승인할 수 없습니다.');
+  if (code) throw new Halt(code, '응답한 모델을 확인할 수 없어 독립 리뷰를 보장할 수 없습니다.');
+}
 export class Development {
   ctx: Session;
   work: Snapshot;
@@ -87,6 +96,8 @@ export class Development {
   model: ReturnType<typeof createModels>;
   usage = createModelUsageTracker({ stepLabels, price: estimate });
   step: Step = 'development';
+  // Models that answered in the current review conversation.
+  answers: (string | undefined)[] = [];
   constructor(ctx: Session, hooks: Hooks = {}) {
     this.ctx = ctx;
     this.hooks = hooks;
@@ -115,6 +126,7 @@ export class Development {
           ...s.actors,
           [this.step]: { agent, requested: modelId(model ?? modelNames[agent]?.trim()) },
         };
+        if (this.step !== 'review') recordAuthor(s, agent, s.actors[this.step]!.requested);
         await ctx.save();
         await ctx.beforeModel?.(role === 'review' ? 'review' : 'develop');
       },
@@ -128,6 +140,10 @@ export class Development {
         if (row.responseModel) {
           s.model = row.responseModel;
           s.actors![this.step]!.response = modelId(row.responseModel);
+        }
+        if (row.complete || row.responseModel) {
+          if (this.step === 'review') this.answers.push(row.responseModel);
+          else recordAuthor(s, row.agent, row.responseModel);
         }
         if (ctx.afterModel) await ctx.afterModel(row.complete || row.httpStatus >= 400);
         else await ctx.save();
@@ -162,6 +178,8 @@ export class Development {
     const issue = await this.ctx.guard();
     const { agent, model } = assignment(s, step);
     this.step = step;
+    this.answers = [];
+    requireIndependent(s, this.answers);
     await this.ctx.save(mode === 'review' ? 'reviewing' : 'developing', phase);
     const file = join(this.work.dir, 'AGENTS.md');
     const rules = existsSync(file) ? readFileSync(file, 'utf8') : '';
@@ -169,7 +187,7 @@ export class Development {
     const candidate = mode === 'review' && s.head ? { work: this.work, head: s.head } : undefined;
     const inspect = explorer(this.work.dir, config, diff, candidate);
     try {
-      return await this.model.run({
+      const result = await this.model.run({
         mode,
         agent,
         model,
@@ -191,6 +209,8 @@ export class Development {
         }),
         inspect,
       });
+      requireIndependent(s, this.answers);
+      return result;
     } catch (error) {
       throw this.handover(mode, error);
     }
@@ -414,16 +434,6 @@ export class Development {
       const pr = await ctx.pull();
       requireThat(pr.state === 'open', 'pr_closed', 'PR이 닫혔습니다.');
       if (s.reviewed === s.validated) break;
-      const independent = () => {
-        const { agent, model } = assignment(s, 'review');
-        const { response } = s.actors?.review ?? {};
-        requireThat(
-          !wroteCandidate(s, { agent, requested: model, response }),
-          'self_review',
-          '후보를 작성하거나 보완한 모델은 같은 후보를 승인할 수 없습니다.',
-        );
-      };
-      independent();
       const result = await this.ask('review', {
         candidateValidation: {
           base: s.base,
@@ -431,7 +441,6 @@ export class Development {
           checks: c.checks.map(({ name, command }) => ({ name, command, result: 'passed' })),
         },
       });
-      independent();
       await ctx.guard();
       requireThat((await ctx.pull()).state === 'open', 'pr_closed', 'PR이 닫혔습니다.');
       recordReview(ctx, result, this.work);

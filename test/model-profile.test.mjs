@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { fixture, resign } from './v3-fixture.mjs';
 import { readConfig } from './fixtures.mjs';
 import { parsePolicy } from '../src/policy.ts';
-import { assignment, profileFor, steps, wroteCandidate } from '../src/model/profile.ts';
+import { assignment, profileFor, steps } from '../src/model/profile.ts';
 import { estimate } from '../src/model/pricing.mjs';
 import { createModelUsageTracker } from '../src/model/model-usage.mjs';
 
@@ -218,19 +218,6 @@ test('후보를 쓴 모델이 리뷰 응답에 나타나면 승인하지 않는�
   assert.equal(c.evidence.reviewed, undefined);
   await f.run('merge');
   assert.equal(f.local.mergeCount, 0);
-
-  const review = { agent: 'codex', requested: sol };
-  const wrote = (actor) => wroteCandidate({ actors: { revision: actor } }, review);
-  assert.equal(wrote({ agent: 'codex', requested: luna, response: sol }), true);
-  assert.equal(wrote({ agent: 'codex', requested: luna, response: sol + '-2026-09-03' }), true);
-  assert.equal(wrote({ agent: 'codex', requested: luna }), false);
-  assert.equal(wroteCandidate({}, review), false);
-  // Different providers never collide, and an unknown name proves nothing by itself.
-  assert.equal(wrote({ agent: 'claude', requested: sol }), false);
-  assert.equal(
-    wroteCandidate({ actors: { revision: { agent: 'codex' } } }, { agent: 'codex' }),
-    false,
-  );
 });
 
 test('Claude 단독 라벨과 기존 설정은 Actions 변수의 교차 구성을 유지한다', async (t) => {
@@ -455,4 +442,98 @@ test('단가나 사용량을 확인하지 못한 요청은 비용을 추정하�
     [sol, tokens(10, 0, 0, 1), { responseModel: undefined }],
   ])
     assert.equal(cost(model, usage, extra), undefined, model);
+});
+
+// Answers the listed calls as another model, as a provider alias or fallback would.
+function answerAs(f, names) {
+  const request = f.hooks.request;
+  f.hooks.request = async (...args) => {
+    const data = await (await request(...args)).json();
+    const name = names[f.sent.length - 1];
+    return Response.json(name === undefined ? data : { ...data, model: name });
+  };
+}
+async function refused(f, calls) {
+  const c = await f.read();
+  assert.equal(c.execution.reasonCode, 'self_review');
+  assert.equal(c.evidence.reviewed, undefined);
+  assert.equal(f.sent.length, calls);
+  await f.run('merge');
+  assert.equal(f.local.mergeCount, 0);
+  return c;
+}
+
+test('중간 제출이나 교정 전 응답을 리뷰 모델이 작성했으면 그 편집을 반영하지 않는다', async (t) => {
+  const partial = (r) => ({ ...edit(r, 'orbit'), status: 'in_progress' });
+  const invalid = (r) => ({ ...edit(r, 'orbit'), title: '' });
+  let n = 7;
+  for (const first of [partial, invalid])
+    for (const name of [sol, sol + '-2026-09-03', sol.toUpperCase()]) {
+      const f = balanced(t, [undefined, block, first, (r) => edit(r, 'lunar')], n);
+      n += 10;
+      answerAs(f, { 2: name });
+      await f.run();
+      const before = f.local.git('rev-parse', 'ai/issue-' + f.rt.issue);
+      const c = await refused(f, 4);
+      assert.equal(c.evidence.head, before);
+      assert.throws(() => f.local.git('show', before + ':src/orbit.mjs'));
+      // A later run must not forget who answered, nor spend another request.
+      await f.run('issue', { ...resume, runId: 124 });
+      assert.equal(f.sent.length, 4);
+      assert.equal((await f.read()).evidence.reviewed, undefined);
+    }
+});
+
+test('다른 단계나 앞선 호출의 작성 모델도 누적해 리뷰 응답과 비교한다', async (t) => {
+  // An unplanned model wrote the first part and later answers the review.
+  const f = balanced(t, [
+    (r) => ({ ...edit(r, 'orbit'), status: 'in_progress' }),
+    (r) => edit(r, 'lunar'),
+  ]);
+  answerAs(f, { 0: 'gpt-other', 2: 'gpt-other' });
+  await f.run();
+  const c = await refused(f, 3);
+  assert.equal(c.execution.actors.development.response, terra);
+  assert.deepEqual(c.execution.authors, ['codex:' + terra, 'codex:gpt-other']);
+
+  // The final reply counts too, before the candidate is published.
+  const direct = balanced(t, [], 17);
+  answerAs(direct, { 0: sol });
+  await direct.run();
+  await refused(direct, 1);
+  assert.equal(direct.local.prCount, 0);
+});
+
+test('응답 모델을 확인할 수 없으면 balanced의 독립 리뷰로 인정하지 않는다', async (t) => {
+  let n = 7;
+  // Neither a missing name nor a malformed one shows that the two models differ.
+  for (const [at, name, calls] of [
+    [0, null, 1],
+    [0, sol + ' ', 1],
+    [1, null, 2],
+    [1, terra + ' ', 2],
+  ]) {
+    const f = balanced(t, [], n);
+    n += 10;
+    answerAs(f, { [at]: name });
+    await f.run();
+    const c = await f.read();
+    assert.equal(c.execution.reasonCode, 'model_unconfirmed');
+    assert.equal(c.evidence.reviewed, undefined);
+    assert.equal(f.sent.length, calls);
+  }
+  // The legacy pair uses two providers, so it does not depend on the name.
+  const old = fixture(t, 'automatic', n);
+  const request = old.hooks.request;
+  old.hooks.request = async (...args) =>
+    Response.json({ ...(await (await request(...args)).json()), model: null });
+  assert.equal((await old.run()).action, 'queue_merge');
+});
+
+test('리뷰 대화의 앞선 응답에 작성 모델이 섞이면 마지막 응답이 달라도 승인하지 않는다', async (t) => {
+  const f = balanced(t, [undefined, (r) => ({ ...r, summary: '' })]);
+  answerAs(f, { 1: terra });
+  await f.run();
+  assert.deepEqual(f.models(), [terra, sol, sol]);
+  await refused(f, 3);
 });

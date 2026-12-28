@@ -47,6 +47,7 @@
 | `model_profile`                                                                             | 설정의 `modelProfile`을 `legacy` 또는 `balanced`로 지정하거나 삭제합니다.                                                                     |
 | `model_profile_changed`                                                                     | 승인 당시와 엔진의 모델 구성이 다릅니다. [모델 프로필 전환](updates.md#모델-프로필-전환)에 따라 이전 엔진 SHA를 복원하고 수동 재개합니다.     |
 | `self_review`                                                                               | 리뷰 응답의 모델이 후보를 작성하거나 보완한 모델과 같습니다. 승인으로 기록하지 않았으므로 공급자의 응답 모델을 확인하고 PR을 직접 검토합니다. |
+| `model_unconfirmed`                                                                         | 응답한 모델을 확인할 수 없어 독립 리뷰를 보장하지 못합니다. 공급자 응답을 확인하고 새 이슈로 승인합니다.                                      |
 | `provider_quota`, `provider_timeout`, `provider_transport`, `provider_<HTTP 상태>`          | 결제·한도 또는 실패한 시도 확인. 짧은 일시적 429·503·529만 한 번 재시도                                                                       |
 | `api_contract`                                                                              | GitHub 성공 응답의 본문이나 필수 값이 없음. 조회면 재개하고 쓰기면 실제 결과를 먼저 대조                                                      |
 | `github_<HTTP 상태>`                                                                        | 받은 상태로 거부 원인 확인. 301·302·303·307·308은 저장소 이름·주소 변경 여부 확인                                                             |
