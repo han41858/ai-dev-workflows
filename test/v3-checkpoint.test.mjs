@@ -391,6 +391,7 @@ test('엔진 고정 SHA와 최초 중단을 보존하고 실제 버전 변경만
       assert.deepEqual(engine.versions.changes[0], {
         from: { runId: 13, attempt: 1, sha: a },
         to: { runId: 15, attempt: 1, sha: b },
+        unverified: true,
       });
   }
 });
@@ -409,4 +410,113 @@ test('기존 중단 기록에 현재 SHA를 소급 부여하지 않고 다른 �
   assert.match(trace.summary(), /13.*2.*aaaa/);
   assert.ok(f.rows()[0].body.includes(trace.summary()));
   assert.match(new EngineTrace(13, 2, 'other/repo', sha).summary(), /미확인/);
+});
+
+const [shaA, shaB] = ['a'.repeat(40), 'b'.repeat(40)];
+// Each entry is a separate run that loads the record, optionally saves, and prints its job summary.
+async function engineRuns(f, entries) {
+  const { EngineTrace } = await import('../src/github/engine-trace.ts');
+  const summaries = [];
+  for (const [n, ref, { attempt = 1, saves = 1, status = 'developing' } = {}] of entries) {
+    const trace = new EngineTrace(n, attempt, 'han41858/ai-dev-workflows', ref);
+    const j = f.open();
+    j.trace = trace;
+    await j.load();
+    for (let i = 0; i < saves; i++) {
+      await j.save({ ...sample(), runId: n, attempt, status });
+      assert.ok(f.rows()[0].body.includes(trace.summary()));
+    }
+    summaries.push(trace.summary());
+  }
+  return summaries;
+}
+const transitions = (text) =>
+  text
+    .split('\n')
+    .filter((v) => v.startsWith('엔진 변경'))
+    .map((v) => v.trim());
+const at = (n, sha, attempt = 1) => '실행 ' + n + ' · 시도 ' + attempt + ' · `' + sha + '`';
+const change = (from, to) => '엔진 변경 · ' + from + ' → ' + to;
+const stop = { status: 'ci_failed' };
+
+test('같은 엔진 재개와 A → B → A를 구분하고 실제 전환만 순서대로 표시한다', async () => {
+  const same = setup();
+  await engineRuns(same, [
+    [12, shaA, stop],
+    [13, shaA],
+    [13, shaA, { attempt: 2 }],
+  ]);
+  assert.deepEqual(transitions(same.rows()[0].body), []);
+  const f = setup();
+  await engineRuns(f, [
+    [12, shaA, stop],
+    [13, shaB, { saves: 3 }],
+    [13, shaB, { attempt: 2 }],
+    [14, shaA, { saves: 2 }],
+  ]);
+  const expected = [change(at(12, shaA), at(13, shaB)), change(at(13, shaB, 2), at(14, shaA))];
+  assert.deepEqual(transitions(f.rows()[0].body), expected);
+  // Reading and rendering the same record again neither repeats nor drops a transition.
+  const { engineLines } = await import('../src/github/engine-trace.ts');
+  for (let i = 0; i < 2; i++) {
+    const { versions } = await f.open().load();
+    assert.deepEqual(transitions(engineLines(versions)), expected);
+    const [text] = await engineRuns(f, [[15, shaA, { saves: 0 }]]);
+    assert.deepEqual(transitions(text), expected);
+  }
+});
+test('상태를 저장하지 않은 실행의 요약에도 직전 기록과 다른 엔진 전환을 표시한다', async () => {
+  const f = setup();
+  await engineRuns(f, [[12, shaA, stop]]);
+  const before = f.rows()[0].body;
+  const [text] = await engineRuns(f, [[13, shaB, { saves: 0 }]]);
+  assert.deepEqual(transitions(text), [change(at(12, shaA), at(13, shaB))]);
+  assert.equal(f.rows()[0].body, before);
+  const g = setup();
+  await g.open().save(sample());
+  const [old] = await engineRuns(g, [[13, shaB, { saves: 0 }]]);
+  assert.match(old, /최초 중단 · 실행 12 · 시도 1 · 미확인/);
+  assert.deepEqual(transitions(old), []);
+});
+test('미확인 실행을 사이에 둔 전환은 직접 전환으로 단정하지 않는다', async () => {
+  const gap = ' · 사이에 미확인 실행 있음';
+  for (const [refs, expected] of [
+    [[shaA, 'main', shaA], []],
+    [['main', shaB], []],
+    [['main', 'main', shaB], []],
+    [[shaA, 'main', shaB], [change(at(12, shaA), at(14, shaB)) + gap]],
+    [[shaA, 'main', undefined, shaB], [change(at(12, shaA), at(15, shaB)) + gap]],
+    [
+      [shaA, 'main', shaB, shaA],
+      [change(at(12, shaA), at(14, shaB)) + gap, change(at(14, shaB), at(15, shaA))],
+    ],
+  ]) {
+    const f = setup();
+    const texts = await engineRuns(
+      f,
+      refs.map((ref, i) => [12 + i, ref, { saves: 2, ...(i ? {} : stop) }]),
+    );
+    assert.deepEqual(transitions(f.rows()[0].body), expected);
+    refs.forEach((ref, i) => {
+      if (ref?.length !== 40) assert.match(texts[i], /^엔진 SHA · 실행 \d+ · 시도 1 · 미확인/);
+    });
+    if (refs[0] === 'main') assert.match(f.rows()[0].body, /최초 중단 · 실행 12 · 시도 1 · 미확인/);
+  }
+});
+test('중단 이력 없이 결과 미확정으로 멈춘 이전 기록에 현재 엔진을 최초 중단으로 쓰지 않는다', async () => {
+  const f = setup();
+  const s = { ...sample(), status: 'developing', reasonCode: undefined };
+  const rt = { config, policySHA: s.policy };
+  const j = f.open();
+  await j.save(s, config.limits);
+  const id = await j.beginModel(rt, 'review', s.head, 1);
+  await assert.rejects(j.endModel(rt, id, false, s));
+  const c = await f.open().load();
+  assert.equal(c.execution.status, 'needs_human');
+  assert.deepEqual([c.interruptions, c.versions], [[], undefined]);
+  const [text] = await engineRuns(f, [[13, shaB, { saves: 0 }]]);
+  assert.match(text, /최초 중단 · 실행 12 · 시도 1 · 미확인/);
+  const { EngineTrace } = await import('../src/github/engine-trace.ts');
+  const trace = new EngineTrace(13, 1, 'han41858/ai-dev-workflows', shaB);
+  assert.deepEqual(trace.project(c, true).firstStop, { runId: 12, attempt: 1 });
 });
