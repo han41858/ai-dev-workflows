@@ -192,7 +192,9 @@ export class Development {
           (s.counts.repairs ?? 0) < limits.repairs
             ? requiredRepairRequests(s.models)
             : 0;
-        const available = left >= active + reserve ? left - reserve : left;
+        // Prefer one lookup before the edit. If only three calls fit, keep the original minimum.
+        const lookup = reserve && left > active + reserve ? 1 : 0;
+        const available = left >= active + reserve ? left - reserve - lookup : left;
         return Math.floor(available / active);
       },
       beforeCall: async (_role: string, _input: string, tools: boolean, step: Step) => {
