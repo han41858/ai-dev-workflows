@@ -606,6 +606,8 @@ export function decide(s: State, e: Evidence) {
   if (e.latestBase !== s.base) return 'refresh';
   return e.ci === 'pass' ? 'merge' : 'waiting_ci';
 }
+export const interrupted = (status: State['status']) =>
+  ['failed', 'ci_failed', 'stopped', 'needs_human'].includes(status);
 export function summaryStatus(s: State) {
   return {
     queued: '실행 대기',
