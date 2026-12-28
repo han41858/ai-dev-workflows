@@ -14,7 +14,7 @@ import {
   type Policy,
   type State,
 } from '../policy.ts';
-import { GitHub, type Json } from './client.ts';
+import { GitHub, botComments, type Json } from './client.ts';
 
 type Limits = Policy['limits'];
 function recovery(s: State, limits?: Limits) {
@@ -266,17 +266,8 @@ export class CommentStore {
   }
   async find() {
     const list = await this.api.list('/issues/' + this.issue + '/comments');
-    // A row without its body cannot prove that this issue has no saved state.
-    requireThat(
-      list.every((c) => typeof c.body === 'string'),
-      'api_contract',
-      '이슈 댓글 응답을 확인할 수 없습니다.',
-    );
-    const matches = list.filter(
-      (c) =>
-        c.user?.login === 'github-actions[bot]' &&
-        c.body?.includes('<!-- ' + this.api.repo.split('/')[1] + '-ai-state:'),
-    );
+    const prefix = '<!-- ' + this.api.repo.split('/')[1] + '-ai-state:';
+    const matches = botComments(list, (body) => body.includes(prefix));
     requireThat(matches.length < 2, 'duplicate_state', '중복 상태 댓글을 확인하세요.');
     return matches[0];
   }

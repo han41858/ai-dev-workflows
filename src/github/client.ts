@@ -451,6 +451,20 @@ export class GitHub {
     );
   }
 }
+// Finds the bot's own marked comments. A marked row without its author or id is not proof
+// that the comment is absent, and treating it as such would create a duplicate.
+export function botComments(rows: Json[], marked: (body: string) => boolean) {
+  const valid = (condition: boolean) =>
+    requireThat(condition, 'api_contract', '이슈 댓글 응답을 확인할 수 없습니다.');
+  return rows.filter((row) => {
+    valid(typeof row.body === 'string');
+    if (!marked(row.body)) return false;
+    valid(typeof row.user?.login === 'string');
+    if (row.user.login !== 'github-actions[bot]') return false;
+    valid(positive(row.id));
+    return true;
+  });
+}
 export function has(issue: Json, name: string) {
   requireThat(Array.isArray(issue.labels), 'api_contract', '이슈 라벨을 확인할 수 없습니다.');
   return issue.labels.some((l: Json) => l.name === name);

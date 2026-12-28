@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import http from 'node:http';
 import https from 'node:https';
 import { once } from 'node:events';
-import { GitHub } from '../src/github/client.ts';
+import { GitHub, botComments } from '../src/github/client.ts';
 import { CheckpointJournal } from '../src/github/checkpoint.ts';
 import { errorCode, failureKind } from '../src/diagnostic.ts';
 import { summarize } from '../src/reconcile.ts';
@@ -240,6 +240,63 @@ test('상태 댓글 쓰기의 불완전한 성공 응답은 재전송 없이 실
     assert.equal(f.writes(), 1);
     assert.equal(j.id, 1);
   }
+});
+test('작성자나 ID를 판별할 수 없는 상태 댓글을 부재로 보고 새로 만들지 않는다', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  for (const damage of [
+    (row) => delete row.user,
+    (row) => (row.user = null),
+    (row) => (row.user = {}),
+    (row) => delete row.id,
+    (row) => (row.id = '1'),
+  ]) {
+    const f = journal();
+    await f.open().save(f.s);
+    assert.ok(await f.open().load());
+    const { list } = f.api;
+    f.api.list = async (...args) => {
+      const rows = structuredClone(await list.apply(f.api, args));
+      rows.forEach(damage);
+      return rows;
+    };
+    await assert.rejects(f.open().load(), { code: 'api_contract' });
+    await assert.rejects(f.open().save(f.s), { code: 'api_contract' });
+    assert.equal(f.writes(), 1);
+    f.api.list = list;
+    assert.ok(await f.open().load());
+  }
+});
+test('봇 댓글 조회는 표식이 있는 행만 작성자와 ID를 요구한다', () => {
+  const bot = { id: 1, user: { login: 'github-actions[bot]' }, body: 'mark 상태' };
+  const marked = (body) => body.startsWith('mark');
+  const other = { body: '일반 댓글', user: null };
+  const quoted = { id: 2, body: 'mark 인용', user: { login: 'someone' } };
+  assert.deepEqual(botComments([other, bot, quoted], marked), [bot]);
+  assert.deepEqual(botComments([], marked), []);
+  for (const row of [{ ...bot, user: undefined }, { ...bot, id: undefined }, { id: 3 }])
+    assert.throws(() => botComments([other, row], marked), { code: 'api_contract' });
+});
+test('작성자가 빠진 상위 진행 댓글이 있으면 새 댓글을 만들거나 이슈를 닫지 않는다', async (t) => {
+  const f = fixture(t);
+  const { repo, key, policySHA } = f.rt;
+  const parent = { ...f.local.issue, number: 33, labels: [], state: 'open' };
+  const child = { ...parent, number: 1, state: 'closed', state_reason: 'completed' };
+  const { call } = repo;
+  let writes = 0;
+  repo.list = async (path) =>
+    path.endsWith('/sub_issues')
+      ? [child]
+      : path === '/issues/33/comments'
+        ? [{ id: 5, body: '<!-- ai-sequence:33 -->\n이전 진행' }]
+        : [];
+  repo.call = async (path, method, ...rest) => {
+    if (method === 'POST' || method === 'PATCH') return (writes++, {});
+    if (path === '/issues/33') return structuredClone(parent);
+    if (path === '/issues/1') return child;
+    return call(path, method, ...rest);
+  };
+  await assert.rejects(summarize(repo, f.rt.config, key, policySHA, 33), { code: 'api_contract' });
+  assert.equal(writes, 0);
 });
 test('머지의 불완전한 성공 응답은 완료도 미적용도 아닌 예약으로 남긴다', async (t) => {
   t.mock.method(console, 'error', () => {});

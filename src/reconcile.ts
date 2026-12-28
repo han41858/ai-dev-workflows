@@ -2,7 +2,14 @@ import { dispatchInput } from './outcome.ts';
 import { CheckpointJournal } from './github/checkpoint.ts';
 import { current, dispatchKey } from './v3/live.ts';
 import { completion } from './v3/completion.ts';
-import { developmentLabel, GitHub, has, approval, type Json } from './github/client.ts';
+import {
+  botComments,
+  developmentLabel,
+  GitHub,
+  has,
+  approval,
+  type Json,
+} from './github/client.ts';
 import { Halt, hash, isSha, positive, requireThat, type Policy } from './policy.ts';
 import { errorCode, GithubUnavailable } from './diagnostic.ts';
 
@@ -165,9 +172,7 @@ export async function summarize(
     (plan.grant ? '**순차 개발 진행 ' : '**하위 이슈 진행 ') + done + '/' + rows.length + '**',
     ...rows,
   ].join('\n');
-  const comments = (await repo.list(path + '/comments')).filter(
-    (x) => x.user?.login === 'github-actions[bot]' && x.body?.startsWith(marker),
-  );
+  const comments = botComments(await repo.list(path + '/comments'), (x) => x.startsWith(marker));
   requireThat(comments.length <= 1, 'duplicate_summary', '상위 진행 댓글을 확인하세요.');
   const prev = comments[0];
   if (prev?.body !== body)
@@ -210,9 +215,7 @@ export async function summarize(
 async function reserveDispatch(repo: GitHub, id: number, token: string, now: number) {
   const path = '/issues/' + id + '/comments';
   const prefix = '<!-- ai-v3-dispatch:' + id + ':';
-  const rows = (await repo.list(path)).filter(
-    (x) => x.user?.login === 'github-actions[bot]' && x.body?.startsWith(prefix),
-  );
+  const rows = botComments(await repo.list(path), (x) => x.startsWith(prefix));
   requireThat(rows.length <= 1, 'duplicate_dispatch', '후속 요청 기록을 확인하세요.');
   const prev = rows[0];
   const body =
