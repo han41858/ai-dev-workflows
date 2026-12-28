@@ -359,7 +359,8 @@ export class Development {
       message + '\n\nRefs #' + s.issue + '\n\nCo-authored-by: ' + name + '\n',
     );
     requireThat(isSha(sha), 'invalid_commit', '커밋을 확인할 수 없습니다.');
-    await ctx.guard(true, step);
+    // Stop early on a visible change. The write below repeats the full check before the push.
+    await ctx.guard(true, step ?? 'entry');
     if (s.pullNumber)
       requireThat((await ctx.pull()).state === 'open', 'pr_closed', 'PR이 닫혔습니다.');
     if (ctx.rt.ciAttempt && s.reviewed === s.validated) await ctx.failedCI();
@@ -488,8 +489,10 @@ export class Development {
           checks: c.checks.map(({ name, command }) => ({ name, command, result: 'passed' })),
         },
       });
-      await ctx.guard();
-      requireThat((await ctx.pull()).state === 'open', 'pr_closed', 'PR이 닫혔습니다.');
+      const reviewed = await ctx.pull();
+      requireThat(reviewed.state === 'open', 'pr_closed', 'PR이 닫혔습니다.');
+      // A passed draft gets the full check below before it is marked ready.
+      await ctx.guard(true, result.status === 'pass' && reviewed.draft ? 'review' : undefined);
       recordReview(ctx, result, this.work);
       if (result.status === 'pass') {
         s.reviewed = s.validated;

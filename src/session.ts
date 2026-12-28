@@ -41,6 +41,8 @@ export interface Runtime {
   triggerLabel?: string;
   policySHA: string;
 }
+// Model steps, and the interval between a complete check and the first change that follows it.
+export type Phase = Step | 'entry';
 export abstract class Session {
   reviewChanged = false;
   observedCi?: { proof: string; result: Ci };
@@ -86,7 +88,7 @@ export abstract class Session {
   protected guardReader() {
     return this.repo;
   }
-  async guard(verifyHead = true, step?: Step) {
+  async guard(verifyHead = true, step?: Phase) {
     const { s } = this;
     const repo = this.guardReader();
     requireThat(
@@ -124,7 +126,7 @@ export abstract class Session {
     await this.verifyPreflight(repo, issue, step);
     return issue;
   }
-  protected async verifyPreflight(repo: GitHub, issue: Json, _step?: Step) {
+  protected async verifyPreflight(repo: GitHub, issue: Json, _step?: Phase) {
     const { s } = this;
     const label = developmentLabel(issue);
     const grant = label && (await approval(repo, issue, label));

@@ -5,15 +5,22 @@ import { decide, type Input } from './decide.ts';
 import { developmentLabel, GitHub, has, type Json } from '../github/client.ts';
 import { mergedOnBase, reachable } from '../dependencies.ts';
 import { result as preview } from '../preview.ts';
-import { hash, isSha, requireThat, type State } from '../policy.ts';
+import { hash, isSha, positive, requireThat, type State } from '../policy.ts';
 import type { Runtime } from '../session.ts';
 import type { Checkpoint } from '../github/checkpoint.ts';
 
 import type { EngineTrace } from '../github/engine-trace.ts';
 export type Execution = Runtime & { trace?: EngineTrace; actor?: string; abandon?: string };
 
+// Facts fixed by their own key: how two exact commits relate, and the passing jobs of one
+// completed CI attempt. Belongs to one execution. A merge never supplies it.
+export type Proofs = Map<string, Json>;
+const compared =
+  /^\/compare\/([0-9a-f]{40}|[0-9a-f]{64})\.\.\.(?:[0-9a-f]{40}|[0-9a-f]{64})\?per_page=1$/;
+
 // Scoped strictly to a single guard or current() observation; never shared across runs or writes.
-export function observationReader(api: GitHub): GitHub {
+// Only the immutable proofs outlive it, and only successful ones are kept.
+export function observationReader(api: GitHub, proofs?: Proofs): GitHub {
   const reads = new Map<string, Promise<Json | null>>();
   const lists = new Map<string, Promise<Json[]>>();
   const writers = new Map<string, Promise<boolean>>();
@@ -23,11 +30,36 @@ export function observationReader(api: GitHub): GitHub {
     const id = (optional ? 'optional:' : 'required:') + path;
     let pending = reads.get(id);
     if (!pending) {
-      pending = api.call(path, 'GET', undefined, optional);
+      const from = proofs && compared.exec(path)?.[1];
+      const known = from && proofs.get(path);
+      pending = known ? Promise.resolve(known) : api.call(path, 'GET', undefined, optional);
       reads.set(id, pending);
+      if (from && !known) {
+        const value = await pending;
+        const { status, merge_base_commit: common } = value ?? {};
+        // The response can carry hundreds of files. Keep only what the ancestry check reads.
+        if (status === 'ahead' && common?.sha === from)
+          proofs.set(path, { status, merge_base_commit: { sha: from } });
+      }
     }
     return structuredClone(await pending);
   };
+  if (proofs && api.ciJobs === GitHub.prototype.ciJobs)
+    // The caller has just selected this run. A rerun changes its attempt, and so the key.
+    proxy.ciJobs = async (policy, head, run) => {
+      const { id, run_attempt: attempt, head_sha } = run ?? {};
+      const fixed =
+        run?.status === 'completed' &&
+        run.conclusion === 'success' &&
+        head_sha === head &&
+        positive(id) &&
+        positive(attempt);
+      const key = JSON.stringify([id, attempt, head, policy.ci.jobs]);
+      if (fixed && proofs.has(key)) return 'pass';
+      const result = await GitHub.prototype.ciJobs.call(proxy, policy, head, run);
+      if (fixed && result === 'pass') proofs.set(key, {});
+      return result;
+    };
   proxy.list =
     api.list === GitHub.prototype.list
       ? (path: string, key?: string) => GitHub.prototype.list.call(proxy, path, key)
@@ -58,7 +90,12 @@ export async function current(
   rt: Omit<Execution, 'pub' | 'runId'>,
   record: Checkpoint | null,
   turn: boolean,
-  options?: { relationsOnly?: boolean; reader?: GitHub; policies?: Map<string, string> },
+  options?: {
+    relationsOnly?: boolean;
+    reader?: GitHub;
+    policies?: Map<string, string>;
+    proofs?: Proofs;
+  },
 ) {
   const { config: c, issue: n } = rt;
   if (options?.reader)
@@ -67,7 +104,7 @@ export async function current(
       'api_contract',
       '검증의 GitHub 클라이언트가 다릅니다.',
     );
-  const repo = options?.reader ?? observationReader(rt.repo);
+  const repo = options?.reader ?? observationReader(rt.repo, options?.proofs);
   const relationsOnly =
     options?.relationsOnly === true &&
     !record?.evidence.mergedSha &&
