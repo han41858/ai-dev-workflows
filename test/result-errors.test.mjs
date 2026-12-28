@@ -106,6 +106,13 @@ test('응답 구조가 잘못되면 추가 호출 없이 응답 구성 오류로
   const codex = (output) => ({ status: 'completed', output });
   const claude = (content, stop_reason = 'end_turn') => ({ stop_reason, content });
   const text = (value) => [{ type: 'message', content: value }];
+  const codexCall = {
+    type: 'function_call',
+    call_id: 'a',
+    name: 'read_diff',
+    arguments: '{"line":1}',
+  };
+  const claudeCall = { type: 'tool_use', id: 'a', name: 'read_diff', input: { line: 1 } };
   for (const [agent, reply] of [
     ['codex', codex({ secret })],
     ['codex', codex(secret)],
@@ -139,10 +146,23 @@ test('응답 구조가 잘못되면 추가 호출 없이 응답 구성 오류로
     ['claude', claude([{}])],
     ['claude', claude([{ type: 'tool_use', name: 'read_diff', input: {} }], 'tool_use')],
     ['claude', claude([{ type: 'tool_use', id: 'a', input: {} }], 'tool_use')],
+    // Valid arguments, so only the damaged identifier or input can stop the tool.
+    ...['', '  '].flatMap((blank) => [
+      ['codex', codex([{ ...codexCall, call_id: blank }])],
+      ['codex', codex([{ ...codexCall, name: blank }])],
+      ['claude', claude([{ ...claudeCall, id: blank }], 'tool_use')],
+      ['claude', claude([{ ...claudeCall, name: blank }], 'tool_use')],
+    ]),
+    ...[undefined, null, [], '{"line":1}'].map((input) => [
+      'claude',
+      claude([{ ...claudeCall, input }], 'tool_use'),
+    ]),
     ['claude', null],
   ])
     for (const mode of ['development', 'review']) {
       let calls = 0;
+      let inspected = 0;
+      const inspect = () => (inspected++, '');
       const model = createModels({
         keys: { codex: 'test', claude: 'test' },
         modelNames: { codex: 'openai-test', claude: 'anthropic-test' },
@@ -150,7 +170,7 @@ test('응답 구조가 잘못되면 추가 호출 없이 응답 구성 오류로
         log: () => {},
         request: async () => (calls++, Response.json(reply)),
       });
-      const run = model.run({ mode, agent, instructions: '', context: '', inspect: () => '' });
+      const run = model.run({ mode, agent, instructions: '', context: '', inspect });
       await assert.rejects(run, (error) => {
         assert.equal(error.code, 'invalid_result', JSON.stringify(reply));
         assert.equal(error.resultError, 'invalid_response');
@@ -158,6 +178,7 @@ test('응답 구조가 잘못되면 추가 호출 없이 응답 구성 오류로
         return true;
       });
       assert.equal(calls, 1);
+      assert.equal(inspected, 0);
     }
 });
 

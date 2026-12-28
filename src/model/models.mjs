@@ -146,20 +146,22 @@ function claudeAssistantContent(blocks) {
 
 // Transport only guarantees a finished response. Check the blocks before reading them, so a
 // damaged response is not mistaken for an empty answer that a correction could fix.
+const isText = (value) => typeof value === 'string';
+// The next request links a tool result by these, so a blank one is as unusable as none.
+const isNamed = (value) => isText(value) && value.trim() !== '';
+const isObject = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
 const blockFields = {
-  text: ['text'],
-  output_text: ['text'],
-  tool_use: ['id', 'name'],
-  function_call: ['call_id', 'name', 'arguments'],
+  text: { text: isText },
+  output_text: { text: isText },
+  tool_use: { id: isNamed, name: isNamed, input: isObject },
+  function_call: { call_id: isNamed, name: isNamed, arguments: isText },
 };
 function responseBlocks(value) {
   const valid = (block) =>
-    block &&
-    typeof block === 'object' &&
-    typeof block.type === 'string' &&
-    block.type &&
+    isObject(block) &&
+    isNamed(block.type) &&
     (!Object.hasOwn(blockFields, block.type) ||
-      blockFields[block.type].every((field) => typeof block[field] === 'string'));
+      Object.entries(blockFields[block.type]).every(([field, check]) => check(block[field])));
   if (!Array.isArray(value) || !value.every(valid))
     throw new FormatError('응답 블록의 구조가 올바르지 않습니다.', 'invalid_response');
   for (const { type, content } of value) if (type === 'message') responseBlocks(content);
