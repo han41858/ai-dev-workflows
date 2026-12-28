@@ -1,3 +1,4 @@
+import { formatRun, type FormatRun } from './format-proof.ts';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -322,6 +323,8 @@ export function validate(
   c: Policy,
   runner: Runner = docker,
   baseDir = dir,
+  onFormat?: (run: FormatRun) => void,
+  previous: string[] = [],
 ) {
   for (const [path, value] of changes) {
     requireEditable(path, c);
@@ -338,6 +341,7 @@ export function validate(
     apply(candidate, changes);
     const changed = [...changes].filter(([, v]) => v !== null).map(([p]) => p);
     const fingerprints = new Map(files(candidate).map((p) => [p, fingerprint(join(candidate, p))]));
+    const evidence = onFormat && formatRun(candidate, changed, fingerprints, c, previous);
     if (changed.length) {
       const check = runner(candidate, c.image, c.format, changed, true);
       if (!check.ok) throw checkFailure(c.format.name, check);
@@ -373,6 +377,7 @@ export function validate(
         throw new Halt('baseline_failed', check.name + ' 기준 검사도 실패했습니다.');
       throw checkFailure(check.name, result);
     }
+    if (evidence) onFormat!(evidence);
     return final;
   } finally {
     fs.rmSync(candidate, { recursive: true, force: true });
