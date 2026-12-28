@@ -446,7 +446,10 @@ for (const stage of ['development', 'review']) {
 test('빈 요약은 기존 검증에서 거부하고 세부 코드가 없으면 기본 사유만 남긴다', async (t) => {
   const blocked = { status: 'needs_human', summary: '  ' };
   assert.throws(() => validateDevelopment({ ...blocked, title: '', edits: [] }, 1), /요약/);
-  assert.throws(() => validateReview({ ...blocked, verdict: 'hold', findings: [] }), /리뷰 상태/);
+  assert.throws(() => validateReview({ ...blocked, verdict: 'hold', findings: [] }), {
+    type: 'empty_summary',
+    message: /리뷰 요약/,
+  });
   const { local, rt, hooks } = project(t, 'automatic');
   local.respond = () => ({ ...blocked, title: '', edits: [], summary: '<>@#' });
   assert.equal((await run(rt, 'develop', hooks)).reason, '개발자가 사람 확인을 요청했습니다.');
