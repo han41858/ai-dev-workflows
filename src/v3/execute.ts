@@ -1,3 +1,4 @@
+import { contract, grant } from '../repair-context.ts';
 import { RateLimitError, requireRest } from '../github/rate-limit.ts';
 import { unconditional } from '../github/client.ts';
 import { CheckpointJournal, type Checkpoint } from '../github/checkpoint.ts';
@@ -48,6 +49,7 @@ function state(rt: Execution, c: Checkpoint | null, live: Live): State {
 // Reuse the guarded workspace, validation, edit policy and independent reviewer.
 // The checkpoint owns the request/write counters, including transport retries.
 class IssueSession extends Session {
+  declare rt: Execution;
   book: CheckpointJournal;
   policies?: Map<string, string>;
   proofs?: Proofs;
@@ -94,7 +96,7 @@ class IssueSession extends Session {
   protected override async verifyPreflight(repo: GitHub, issue: Json, step?: Phase) {
     // Only named phases opt in. Never carry a grant or dependency decision across a write.
     const stamp = this.stamp(issue, step);
-    if (stamp && stamp === this.verified) return;
+    if (!this.s.ciGrant && stamp && stamp === this.verified) return;
     this.verified = undefined;
     await super.verifyPreflight(repo, issue, step);
     this.verified = stamp;
@@ -216,8 +218,27 @@ async function work(ctx: IssueSession, live: Live, hooks: Hooks) {
   if (action === 'develop' && rt.developmentAttempt) {
     charge(s, 'manual_development', 1);
     s.manualDevelopment = { source: rt.developmentAttempt, runId: rt.runId };
-  } else if (action === 'repair') charge(s, 'manual_ci', 1);
-  else if (action === 'review' && rt.reviewHead) charge(s, 'manual_review', 1);
+  } else if (action === 'repair') {
+    const v = contract(rt.note);
+    requireThat(v !== false, 'ci_candidate', '추가 승인 입력을 확인하세요.');
+    if (v) {
+      const actor = rt.actor;
+      requireThat(
+        actor &&
+          rt.attempt === 1 &&
+          (await ctx.repo.writer(actor)) &&
+          v.head === s.head &&
+          v.base === s.base &&
+          v.issue === s.issue &&
+          v.pr === s.pullNumber &&
+          v.source === rt.ciAttempt,
+        'ci_candidate',
+        '추가 승인 대상을 확인하세요.',
+      );
+      s.ciGrant = grant(rt.key, s, actor, v);
+    }
+    charge(s, 'manual_ci', 1);
+  } else if (action === 'review' && rt.reviewHead) charge(s, 'manual_review', 1);
   else if (action === 'develop' || action === 'review')
     charge(s, 'development_runs', c.limits.attempts);
   await ctx.save('developing', 'preflight');

@@ -19,7 +19,13 @@ type Facts = Extract<Observation, { kind: 'observed' }>;
 type Manual = { actor: string } & (
   | { kind: 'resume' }
   | { kind: 'develop'; source: string }
-  | { kind: 'ci'; head: string; source: string; failureVerified: boolean }
+  | {
+      kind: 'ci';
+      head: string;
+      source: string;
+      contract?: import('../repair-context.ts').Contract | false;
+      failureVerified: boolean;
+    }
   | { kind: 'review'; head: string }
 );
 
@@ -216,6 +222,17 @@ export function decide(x: Input) {
     'ai:stop',
   );
   if (stop && stop.id > grant) target.stop = stop.id;
+  const ciGrant = e?.ciGrant;
+  if (
+    ciGrant &&
+    !f?.mergedSha &&
+    (!writers.includes(ciGrant.actor) ||
+      ciGrant.stop !== target.stop ||
+      (!pr?.merged && ciGrant.base !== base) ||
+      (f?.pullNumber !== undefined && ciGrant.pr !== pr?.number) ||
+      usage.manual_ci !== 1)
+  )
+    return hold('approval_changed');
   const authorized = manual && writers.includes(manual.actor);
   // A stop may arrive and be removed between observations, with the original
   // wait still recorded. Confirmation never replaces approval or plan checks.
@@ -403,6 +420,17 @@ export function decide(x: Input) {
   if (pr!.base.sha !== base) return result('wait', 'base_inconsistent', 'observation');
   const checks = ci(o, c);
   if (manual?.kind === 'ci') {
+    const v = manual.contract;
+    if (
+      v === false ||
+      (v &&
+        (v.issue !== n ||
+          v.pr !== pr?.number ||
+          v.head !== head ||
+          v.base !== base ||
+          v.source !== manual.source))
+    )
+      return human('ci_candidate');
     if (
       e.status !== 'ci_failed' ||
       !reviewed ||

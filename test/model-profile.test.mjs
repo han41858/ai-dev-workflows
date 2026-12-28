@@ -205,6 +205,8 @@ test('승인된 CI 보완은 Terra가 맡고 Sol이 새 HEAD를 리뷰한다', a
   });
   assert.equal(result.action, 'queue_merge');
   assert.deepEqual(f.models(), [terra, sol, terra, sol]);
+  for (const call of f.sent.slice(2))
+    assert.equal(JSON.parse(JSON.parse(call.body).input[1].content).approvedCI, undefined);
   assert.equal((await f.read()).usage.step_ci_repair, 1);
 });
 
@@ -756,4 +758,268 @@ test('긴 후보는 리뷰 반영에 diff 미리보기의 잘림을 알린다', 
   const context = JSON.parse(JSON.parse(f.sent[2].body).input[1].content);
   assert.equal(context.diffTruncated, true);
   assert.equal(context.diffStart.length, 12000);
+});
+
+test('승인 CI 조건은 보완과 새 HEAD 재리뷰에만 전달하고 원문을 기록하지 않는다', async (t) => {
+  const f = balanced(t, [
+    undefined,
+    undefined,
+    (r) => edit(r, 'excel'),
+    (r) => {
+      f.local.ci = 'pass';
+      return r;
+    },
+  ]);
+  await f.run();
+  f.local.ci = 'fail';
+  await f.run('followup');
+  const { evidence: e } = await f.read();
+  const note =
+    'approve-ci:' +
+    JSON.stringify({
+      issue: 7,
+      pr: e.pullNumber,
+      base: e.base,
+      head: e.head,
+      source: '91/1',
+      requirement: 'CSV 유지 및 Excel-compatibility-159 승인',
+    });
+  const d = await f.run('issue', { ...resume, ciAttempt: '91/1', note, runId: 124 });
+  assert.equal(d.action, 'queue_merge', d.reason);
+  assert.deepEqual(
+    f.sent.map((x) => x.body.includes('Excel-compatibility-159')),
+    [false, false, true, true],
+  );
+  const c = await f.read();
+  assert.notEqual(c.evidence.head, e.head);
+  assert.equal(c.evidence.reviewed, c.evidence.validated);
+  assert.doesNotMatch(JSON.stringify(c), /Excel-compatibility-159/);
+  await f.run('merge', { runId: 125 });
+  assert.equal(f.local.mergeCount, 1);
+  await f.run('followup', { runId: 126 });
+  assert.equal((await f.read()).execution.status, 'completed');
+  assert.equal(c.usage.manual_ci, 1);
+});
+test('다른 파일만 바꾸고 같은 원인을 바꾸어 표현하면 보완을 두 번 차감하지 않는다', async (t) => {
+  const f = balanced(t, [
+    undefined,
+    block,
+    (r) => edit(r, 'elsewhere'),
+    (r) => ({
+      ...block(r),
+      findings: [
+        {
+          ...blocker,
+          line: 3,
+          defect: '음수 입력이 아직 처리되지 않음',
+          evidence: 'src/sum.mjs:3',
+        },
+      ],
+    }),
+  ]);
+  await f.run();
+  const c = await f.read();
+  assert.equal(c.execution.reasonCode, 'repeated_review');
+  assert.match(f.sent[3].body, /previousBlockers/);
+  assert.equal(c.usage.repairs, 1);
+  assert.equal(c.usage.requests, 4);
+});
+
+const ciNote = (f, c, patch = {}) =>
+  'approve-ci:' +
+  JSON.stringify({
+    issue: f.rt.issue,
+    pr: c.evidence.pullNumber,
+    base: c.evidence.base,
+    head: c.evidence.head,
+    source: '91/1',
+    requirement: '승인 조건 conditional-159',
+    ...patch,
+  });
+async function failed(f) {
+  await f.run();
+  f.local.ci = 'fail';
+  assert.equal((await f.run('followup')).reason, 'ci_failed');
+  return f.read();
+}
+test('CI 명시 승인 대상 불일치·권한 부족·시도 변경은 예약 전에 거부한다', async (t) => {
+  const f = balanced(t);
+  const c = await failed(f);
+  for (const patch of [
+    { issue: 99 },
+    { head: c.evidence.base },
+    { base: c.evidence.head },
+    { pr: 99 },
+    { source: '91/2' },
+    { requirement: '  ' },
+    { requirement: 'password=bad' },
+  ]) {
+    const d = await f.run('issue', {
+      ...resume,
+      ciAttempt: '91/1',
+      note: ciNote(f, c, patch),
+      runId: 124,
+    });
+    assert.equal(d.reason, 'ci_candidate');
+  }
+  for (const extra of [{ actor: 'reader' }, { ciAttempt: '91/2' }]) {
+    await f.run('issue', {
+      ...resume,
+      ciAttempt: '91/1',
+      note: ciNote(f, c),
+      runId: 125,
+      ...extra,
+    });
+  }
+  assert.equal(f.sent.length, 2);
+  assert.equal((await f.read()).usage.manual_ci, undefined);
+});
+const reviewHold = (r) => ({
+  ...r,
+  status: 'needs_human',
+  verdict: 'hold',
+  reasonDetailCode: 'human_decision',
+});
+test('CI 조건은 로컬 검사 보완과 보류 후 재개에도 동일하고 중복 예약과 철회를 막는다', async (t) => {
+  const f = balanced(t, [
+    undefined,
+    undefined,
+    (r) => edit(r, 'first'),
+    (r) => edit(r, 'second'),
+    reviewHold,
+    (r) => {
+      f.local.ci = 'pass';
+      return r;
+    },
+  ]);
+  f.rt.config.limits.attempts = 3;
+  const c = await failed(f);
+  failOnce(f, 1);
+  const input = { ...resume, ciAttempt: '91/1', note: ciNote(f, c), runId: 124 };
+  await f.run('issue', input);
+  assert.equal((await f.read()).execution.reasonCode, 'review_blocked');
+  await f.run('issue', { ...input, runId: 125 });
+  assert.equal(f.sent.length, 5);
+  const d = await f.run('issue', { ...resume, runId: 126 });
+  assert.equal(d.action, 'queue_merge', d.reason);
+  const approvals = f.sent
+    .slice(2)
+    .map((x) => JSON.parse(JSON.parse(x.body).input[1].content).approvedCI);
+  assert.equal(approvals.length, 4);
+  for (const a of approvals) {
+    assert.equal(a.actor, 'maintainer');
+    assert.equal(a.head, c.evidence.head);
+    assert.deepEqual(a, approvals[0]);
+  }
+  const saved = await f.read();
+  assert.equal(saved.usage.manual_ci, 1);
+  assert.equal(saved.usage.repairs, 1);
+  f.events.push(
+    { ...f.events[0], id: 2, label: { name: 'ai:stop' }, event: 'labeled' },
+    { ...f.events[0], id: 3, label: { name: 'ai:stop' }, event: 'unlabeled' },
+  );
+  assert.equal((await f.run('issue', { ...resume, runId: 127 })).action, 'hold');
+  assert.equal(f.sent.length, 6);
+});
+test('병렬 중복 지적을 한 번 반영하고 보류 후 재개해도 같은 근거로 중단한다', async (t) => {
+  const f = balanced(t, [
+    undefined,
+    block,
+    block,
+    (r) => edit(r, 'tryagain'),
+    reviewHold,
+    undefined,
+    block,
+    block,
+  ]);
+  f.rt.config.modelProfile = 'quality';
+  f.rt.config.limits.attempts = 3;
+  await f.run();
+  const c = await f.read();
+  assert.equal(c.execution.reasonCode, 'review_blocked');
+  assert.doesNotMatch(JSON.stringify(c), /음수 처리/);
+  await f.run('issue', { ...resume, runId: 124 });
+  const x = await f.read();
+  assert.equal(x.usage.repairs, 1);
+  assert.equal(x.execution.reasonCode, 'repeated_review');
+  for (const call of f.sent.slice(4)) {
+    const p = JSON.parse(JSON.parse(call.body).input[1].content).previousBlockers;
+    assert.equal(p.items.length, 1);
+    assert.equal(p.to, x.evidence.head);
+    assert.notEqual(p.from, p.to);
+  }
+});
+
+test('두 지적 중 일부만 남으면 계속하고 해결된 뒤의 회귀도 새 지적으로 처리한다', async (t) => {
+  const other = { ...blocker, defect: '정수 오버플로', impact: '범위 초과', fix: '정수 검사' };
+  const both = (r) => ({ ...block(r), findings: [blocker, other] });
+  const next = (r) => ({ ...block(r), findings: [other] });
+  const f = balanced(t, [
+    undefined,
+    both,
+    (r) => edit(r, 'a'),
+    next,
+    (r) => edit(r, 'b'),
+    block,
+    (r) => edit(r, 'c'),
+  ]);
+  Object.assign(f.rt.config.limits, { requests: 20, repairs: 6 });
+  const d = await f.run();
+  assert.equal(d.action, 'queue_merge', d.reason);
+  const c = await f.read();
+  assert.equal(c.usage.repairs, 3);
+  assert.equal(c.execution.priorReview, undefined);
+  assert.equal(c.execution.lastFinding, undefined);
+  assert.deepEqual(c.execution.comparison.states, ['resolved']);
+});
+test('위치·순서가 바뀐 재요청과 부분 수정·새 회귀를 구분한다', async () => {
+  const { compareBlockers, prior, comparison } = await import('../src/review-comparison.ts');
+  const s = { base: 'b', head: 'a' },
+    key = 'fixture-only';
+  const b = { ...blocker, defect: '오버플로', fix: '범위 검사', evidence: '범위 누락' };
+  compareBlockers(s, key, [blocker, b]);
+  s.head = 'c';
+  const p = prior(key, s);
+  const previous = comparison(
+    p,
+    'c',
+    '+++ b/src/sum.mjs\n' + 'x'.repeat(9000),
+    new Set([blocker.path]),
+  );
+  assert.equal(previous.deltaStart.length, 3200);
+  assert(previous.truncated);
+  const changed = {
+    ...blocker,
+    line: 7,
+    defect: '음수 처리 실패',
+    evidence: '[R1:unchanged] 확인',
+  };
+  assert(
+    compareBlockers(
+      { ...s },
+      key,
+      [{ ...b, evidence: '[R2:unchanged] 범위 누락' }, changed],
+      previous,
+      p,
+    ),
+  );
+  assert(
+    !compareBlockers(
+      { ...s },
+      key,
+      [{ ...b, evidence: '[R2:partial] 범위 일부만 검사' }, changed],
+      previous,
+      p,
+    ),
+  );
+  assert(
+    !compareBlockers(
+      { ...s },
+      key,
+      [{ ...b, defect: '0 오인', fix: '0 허용' }, changed],
+      previous,
+      p,
+    ),
+  );
+  assert.throws(() => prior('another-key', s), { code: 'checkpoint_invalid' });
 });

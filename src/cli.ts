@@ -121,6 +121,11 @@ async function main() {
     'manual_input',
     '수동 재개와 하나의 승인 대상을 선택하세요.',
   );
+  requireThat(
+    !note?.startsWith('approve-ci:') || ciAttempt,
+    'manual_input',
+    '추가 조건은 수동 CI 보완에서만 승인할 수 있습니다.',
+  );
   const pub = new GitHub(repo.repo, req('AI_GITHUB_TOKEN'), fetch, counts);
   const rt = {
     trace,

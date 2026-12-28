@@ -402,6 +402,15 @@ export interface State {
   summary?: string;
   counts: Record<string, number>;
   lastFinding?: string;
+  ciGrant?: ReturnType<typeof import('./repair-context.ts').grant>;
+  priorReview?: string;
+  comparison?: {
+    states: ('partial' | 'open' | 'absent' | 'resolved')[];
+    remaining: number;
+    absent: number;
+    added: number;
+    repeated: boolean;
+  };
   failureKind?: 'environment' | 'timeout' | 'validation' | 'model_step' | 'unknown';
   lastRepair?: {
     phase: string;
