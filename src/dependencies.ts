@@ -2,24 +2,33 @@ import { hash, proof, isSha, positive, requireThat, type Policy, type State } fr
 import { has, matchesPull, type GitHub, type Json } from './github/client.ts';
 
 // Markdown list, quote, task and heading markers and emphasis do not change what a line declares.
-const marker = /^(?:>\s*|[-*+]\s+|\d{1,9}[.)]\s+|\[[ xX]\]\s+|#{1,6}\s+)/;
+const markers = /^(?:>\s*|[-*+]\s+|\d{1,9}[.)]\s+|\[[ xX]\]\s+|#{1,6}\s+)+/;
 // Emphasis wraps words. A whole run of markers between two letters or digits is part of the
-// text, as in #1_2 or #1**2, so it stays and the reference fails the format check.
+// text, as in #1_2 or #1**2, so it stays and the reference fails the format check. So do an
+// underscore without its pair, as in #12_, and a strikethrough that covers only part of a line.
 const emphasis = /[*_`~]+/g;
+const underscores = /(?<![\p{L}\p{N}_])(_+)([^_]+)\1(?![\p{L}\p{N}])/gu;
 const word = /[\p{L}\p{N}]/u;
-function undecorated(line: string) {
-  let text = line.trim();
-  for (let i = 0; i < 8; i++) {
-    const next = text.replace(marker, '');
-    if (next === text) break;
-    text = next;
-  }
-  return text
-    .replace(emphasis, (run, at: number) =>
+const undecorated = (content: string) =>
+  content
+    .replace(underscores, '$2')
+    .replace(/[*`]+/g, (run, at: number, text: string) =>
       word.test(text[at - 1] ?? '') && word.test(text[at + run.length] ?? '') ? run : '',
     )
     .trim();
-}
+// One strikethrough around the whole content withdraws the line.
+const withdrawn = /^[*_]*(~~?)(?![\s~])[^~]*[^\s~\\]\1[*_]*$/;
+// A comment on one line is hidden from readers, such as guidance in an issue template.
+const comment = /^<!--(?:(?!-->).)*-->$/;
+const sectionName = /^선행\s*(?:이슈|PR)\s*[:：]?$/i;
+const mention = /[#＃]\d|\/(?:issues|pull)\/\d/;
+const label = /^선행\s*(?:이슈|PR)/i;
+// The label inside a link, table cell or other punctuation.
+const wrappedLabel = /^[^\p{L}\p{N}]+선행\s*(?:이슈|PR)/iu;
+// A complete sentence without a number, link or colon. "…입니다" may name a predecessor by title.
+const sentence = /^\s+\p{L}[\p{L}\s,.!?()'"·]*(?:(?<!입니|이)다|[세해어아돼]요)[.!?]?$/u;
+// A wrong or misplaced separator, or a number attached to the label.
+const misplaced = /^(?:\p{L}+\s*[:：;；]|[^\p{L}\p{N}]*\p{N})/u;
 const format = '선행 이슈: #번호 또는 선행 PR: #번호 형식과 자기 참조 여부를 확인하세요.';
 const sectionFormat =
   '선행 이슈 제목 아래에 선행 이슈: #번호 또는 선행 PR: #번호를 한 줄에 하나씩 적으세요.';
@@ -27,34 +36,66 @@ const sectionFormat =
 export function references(issue: Json) {
   const issues = new Set<number>(),
     pulls = new Set<number>();
-  // Declarations found under the current "선행 이슈" or "선행 PR" heading, if one is open.
-  let section: number | undefined;
-  const close = () => requireThat(section !== 0, 'dependency_reference', sectionFormat);
-  for (const line of (issue.body ?? '').split('\n')) {
-    const heading = /^#{1,6}\s/.test(line.trim());
-    const text = undecorated(line);
+  // Open headings by quote depth. Declarations are counted under a "선행 이슈" or "선행 PR" one.
+  const sections: { depth: number; count?: number }[] = [];
+  const close = (depth: number) => {
+    while (sections.length && sections.at(-1)!.depth >= depth)
+      requireThat(sections.pop()!.count !== 0, 'dependency_reference', sectionFormat);
+  };
+  // Quote depth of a sentence about predecessors. It lasts until the next heading.
+  let explained: number | undefined;
+  for (const raw of (issue.body ?? '').split('\n')) {
+    const line = raw.trim();
+    if (/^[>\s]*$/.test(line)) continue;
+    const quotes = /^[>\s]*/.exec(line)![0];
+    const depth = quotes.replace(/\s/g, '').length;
+    const heading = /^#{1,6}\s/.test(line.slice(quotes.length));
+    const content = line.replace(markers, '');
+    const text = undecorated(content);
+    // Detect with every marker removed, then parse the conservative text, so a marker inside
+    // the label or the number halts instead of hiding the line.
+    const plain = content.replace(emphasis, '').trim();
+    const struck = withdrawn.test(content);
+    // A heading ends the sections of its own quote, and leaving a quote ends those inside it.
+    close(heading ? depth : depth + 1);
     if (heading) {
-      close();
-      // A heading that only names the section is not a declaration, but it must not stay empty.
-      section = /^선행\s*(?:이슈|PR)\s*[:：]?$/i.test(text) ? 0 : undefined;
-      if (section === 0) continue;
+      if (explained !== undefined && depth <= explained) explained = undefined;
+      // A heading that only names the section is not a declaration, but it must not stay empty
+      // unless it is struck.
+      const named = sectionName.test(struck ? plain : text);
+      sections.push({ depth, count: named ? Number(struck) : undefined });
+      if (named) continue;
     }
-    // A bare number under the heading reads as a predecessor but is not a supported declaration.
-    requireThat(
-      section === undefined || !/^#\d+(?:[\s,]+#\d+)*$/.test(text),
-      'dependency_reference',
-      sectionFormat,
-    );
-    // Detect a declaration with every marker removed, then parse the conservative text, so a
-    // marker inside the label or the number halts instead of hiding the line.
-    if (!/^선행\s*(?:이슈|PR)(?=\s|[:：#]|$)/i.test(text.replace(emphasis, ''))) continue;
+    if (struck || comment.test(content)) continue;
+    const found = label.exec(plain);
+    if (!found) {
+      // Under the heading, after a sentence about predecessors or beside the label, any
+      // reference may name a predecessor. Prose cannot be told apart reliably, so it halts.
+      requireThat(
+        !mention.test(plain) ||
+          (explained === undefined &&
+            sections.at(-1)?.count === undefined &&
+            !wrappedLabel.test(plain)),
+        'dependency_reference',
+        sectionFormat,
+      );
+      continue;
+    }
+    const rest = plain.slice(found[0].length);
+    if (!heading && sentence.test(rest)) {
+      explained = Math.min(depth, explained ?? depth);
+      continue;
+    }
+    // Other words that only begin like the label are prose unless they name a reference.
+    if (!/^(?:[\s:：#]|$)/.test(rest) && !misplaced.test(rest) && !mention.test(rest)) continue;
     const match = /^선행 (이슈|PR)\s*:\s*#([1-9]\d*)$/.exec(text);
     const n = Number(match?.[2]);
     requireThat(match && positive(n) && n !== issue.number, 'dependency_reference', format);
     (match[1] === 'PR' ? pulls : issues).add(n);
-    if (section !== undefined) section++;
+    const section = sections.findLast((s) => s.count !== undefined);
+    if (section) section.count!++;
   }
-  close();
+  close(0);
   return { issues, pulls };
 }
 
