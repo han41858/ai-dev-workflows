@@ -7,6 +7,7 @@ import {
   requireThat,
   positive,
   summaryStatus,
+  repairSummary,
   canRetryReview,
   proof,
   canExtendDevelopment,
@@ -137,12 +138,6 @@ export function display(s: State, limits?: Limits) {
   // Counts are limits. Token figures are observations and never stop a run.
   const of = (key: string, max?: number) =>
     (s.counts[key] ?? 0) + (max === undefined ? '' : '/' + max) + '회';
-  const stage = Math.max(
-    0,
-    ...Object.entries(s.counts)
-      .filter(([key]) => key.startsWith('check_') || key === 'anchor')
-      .map(([, n]) => n),
-  );
   const counts =
     '요청 ' +
     of('requests', limits?.requests) +
@@ -154,9 +149,6 @@ export function display(s: State, limits?: Limits) {
         '회'
       : '') +
     (limits ? ' · 개발 실행 ' + of('development_runs', limits.attempts) : '') +
-    ' · 보완 ' +
-    of('repairs', limits?.repairs) +
-    (limits && stage ? ' · 단계별 보완 최대 ' + stage + '/' + limits.stageRepairs + '회' : '') +
     ' · 기준 갱신 ' +
     of('base_refresh', limits?.refreshes) +
     ' · 토큰 관측 ' +
@@ -186,6 +178,8 @@ export function display(s: State, limits?: Limits) {
     links.join(' · ') +
     '\n\n' +
     counts +
+    '\n\n' +
+    repairSummary(s.counts, limits) +
     (actors.length
       ? '\n\n모델 구성 ' + (s.models?.profile ?? 'legacy') + ' · ' + actors.join(' · ')
       : '') +
