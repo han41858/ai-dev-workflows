@@ -394,6 +394,7 @@ export interface State {
   base?: string;
   head?: string;
   validated?: string;
+  formatProof?: { scope: string; run: import('./format-proof.ts').FormatRun };
   reviewed?: string;
   pullNumber?: number;
   mergedSha?: string;

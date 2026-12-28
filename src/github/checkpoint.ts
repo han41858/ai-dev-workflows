@@ -67,7 +67,10 @@ type Snapshot = {
     receipts?: string[];
     abandoned?: string[];
   };
-  evidence: Pick<State, 'base' | 'head' | 'pullNumber' | 'validated' | 'reviewed' | 'mergedSha'> & {
+  evidence: Pick<
+    State,
+    'formatProof' | 'base' | 'head' | 'pullNumber' | 'validated' | 'reviewed' | 'mergedSha'
+  > & {
     preview?: {
       head: string;
       identityHash?: string;
@@ -198,6 +201,35 @@ function pending(intent: Intent): Intent {
 }
 
 // Only project structured fields. Never serialize a caller's State or a provider report wholesale.
+function formatEvidence(s: State) {
+  const f = s.formatProof;
+  if (!f || f.scope !== s.validated) return;
+  const { total, files } = f.run;
+  valid(
+    Number.isSafeInteger(total) &&
+      total >= 0 &&
+      Array.isArray(files) &&
+      files.length === Math.min(total, 32),
+  );
+  return {
+    scope: f.scope,
+    run: {
+      total,
+      files: files.map(({ id, printWidth, source }) => {
+        valid(
+          typeof id === 'string' &&
+            /^[a-f0-9]{64}$/.test(id) &&
+            (source === 'unknown'
+              ? printWidth === null
+              : ['command', 'json'].includes(source) &&
+                positive(printWidth) &&
+                printWidth <= 99999),
+        );
+        return { id, printWidth, source };
+      }),
+    },
+  };
+}
 function project(s: State): Snapshot {
   const {
     repo,
@@ -298,6 +330,7 @@ function project(s: State): Snapshot {
       pullNumber,
       mergedSha,
       validated,
+      formatProof: formatEvidence(s),
       reviewed,
       preview: preview && {
         head: preview.head,
