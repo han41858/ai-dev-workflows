@@ -67,6 +67,7 @@ function connectionCode(error: unknown) {
 }
 export type Json = Record<string, any>;
 const senders = new WeakMap<RateLimitError, string>();
+const timeoutMs = 30000;
 export class GitHub {
   repo: string;
   token: string;
@@ -98,6 +99,22 @@ export class GitHub {
   async call(path: string, method = 'GET', body?: unknown, optional = false): Promise<any> {
     return this.send(path, method, body, optional, false);
   }
+  async waitForGraphBudget() {
+    const until = this.graphExhaustedUntil;
+    if (!until) return;
+    const pause = until - this.wallNow();
+    if (pause <= 0) return;
+    const limit = new RateLimitError(until, 'primary');
+    if (until + timeoutMs >= this.deadline || pause > 2147483647 - timeoutMs) throw limit;
+    try {
+      await this.clock.sleep(pause, AbortSignal.timeout(pause + timeoutMs));
+    } catch {
+      throw limit;
+    }
+    const now = this.wallNow();
+    if (now < until || now + timeoutMs >= this.deadline) throw limit;
+    this.waits++;
+  }
   async query(body: { query: string; variables: Json }): Promise<Json> {
     requireThat(body.query.startsWith('query('), 'api_contract', '읽기 전용 쿼리를 확인하세요.');
     return this.send('/graphql', 'POST', body, false, true);
@@ -114,7 +131,6 @@ export class GitHub {
     const endpoint = graphql
       ? 'https://api.github.com/graphql'
       : 'https://api.github.com/repos/' + this.repo + path;
-    const timeoutMs = 30000;
     const { now, sleep } = this.clock;
     const started = now();
     const elapsed = () => now() - started;

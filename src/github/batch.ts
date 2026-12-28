@@ -137,8 +137,7 @@ function put(seeds: Seeds, item: Json, node: Json, repo: string) {
 
 async function read(api: GitHub, query: string, variables: Json) {
   try {
-    if (api.graphExhaustedUntil && api.graphExhaustedUntil > api.wallNow())
-      throw new RateLimitError(api.graphExhaustedUntil, 'primary');
+    if (api.graphExhaustedUntil) await api.waitForGraphBudget();
     const reply = await api.query({ query, variables });
     // Data beside an error may be partial. Treat the whole reply as unknown.
     return reply?.errors ? undefined : reply?.data;
