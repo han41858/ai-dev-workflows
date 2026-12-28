@@ -102,6 +102,57 @@ test('마지막 턴의 응답 오류는 교정 요청 없이 유형을 남긴다
   }
 });
 
+test('응답 구조가 잘못되면 추가 호출 없이 응답 구성 오류로 중단한다', async (t) => {
+  const codex = (output) => ({ status: 'completed', output });
+  const claude = (content, stop_reason = 'end_turn') => ({ stop_reason, content });
+  const text = (value) => [{ type: 'message', content: value }];
+  for (const [agent, reply] of [
+    ['codex', codex({ secret })],
+    ['codex', codex(secret)],
+    ['codex', codex([null])],
+    ['codex', codex([secret])],
+    ['codex', codex(text({ secret }))],
+    ['codex', codex(text([null]))],
+    ['codex', codex(text([{ type: 'output_text', text: { secret } }]))],
+    ['codex', null],
+    ['claude', claude({ secret })],
+    ['claude', claude({ secret }, 'tool_use')],
+    ['claude', claude([null])],
+    ['claude', claude([{ type: 'text', text: { secret } }])],
+    ['claude', null],
+  ])
+    for (const mode of ['development', 'review']) {
+      let calls = 0;
+      const model = createModels({
+        keys: { codex: 'test', claude: 'test' },
+        modelNames: { codex: 'openai-test', claude: 'anthropic-test' },
+        limits: { ...JSON.parse(readConfig('manual')).limits, codexEffort: 'medium' },
+        log: () => {},
+        request: async () => (calls++, Response.json(reply)),
+      });
+      const run = model.run({ mode, agent, instructions: '', context: '', inspect: () => '' });
+      await assert.rejects(run, (error) => {
+        assert.equal(error.code, 'invalid_result', JSON.stringify(reply));
+        assert.equal(error.resultError, 'invalid_response');
+        assert.doesNotMatch(error.message, new RegExp(secret));
+        return true;
+      });
+      assert.equal(calls, 1);
+    }
+});
+
+test('마지막 턴의 정상 중간 제출은 형식 교정 실패로 남기지 않는다', async () => {
+  for (const agent of ['codex', 'claude']) {
+    const run = develop(agent, [done([]), partial([edit])], { turns: 2 });
+    await assert.rejects(run.go(), (error) => {
+      assert.equal(error.code, 'budget_exhausted');
+      assert.equal(error.resultError, undefined);
+      return true;
+    });
+    assert.equal(run.bodies.length, 2);
+  }
+});
+
 test('교정 뒤 정상 중간 제출을 받으면 이후 한도 중단에 이전 오류 유형을 남기지 않는다', async () => {
   const settled = develop('codex', [done([]), partial([edit]), partial([])], { turns: 3 });
   await assert.rejects(settled.go(), (error) => {

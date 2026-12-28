@@ -144,6 +144,22 @@ function claudeAssistantContent(blocks) {
   });
 }
 
+// Transport only guarantees a finished response. Check the blocks before reading them.
+function responseBlocks(value = [], nested = false) {
+  if (
+    !Array.isArray(value) ||
+    value.some(
+      (block) =>
+        !block ||
+        typeof block !== 'object' ||
+        (['text', 'output_text'].includes(block.type) && typeof block.text !== 'string'),
+    )
+  )
+    throw new FormatError('응답 블록의 구조가 올바르지 않습니다.', 'invalid_response');
+  if (nested) for (const { content } of value) responseBlocks(content ?? undefined);
+  return value;
+}
+
 // Older responses may omit this display-only field. Never retry to classify a hold.
 function validateResult(value, schema, label) {
   if (value && typeof value === 'object' && !Array.isArray(value))
@@ -462,6 +478,8 @@ export function createModels({
                 : ' 줄일 수 있는 이전 조회 결과가 없습니다.';
             throw error;
           });
+          if (!data || typeof data !== 'object')
+            throw new FormatError('응답 본문의 구조가 올바르지 않습니다.', 'invalid_response');
           const usage = modelUsageFields(data.usage);
           log(
             JSON.stringify({
@@ -488,9 +506,9 @@ export function createModels({
           let text;
           let remember;
           if (isCodex) {
-            const output = data.output ?? [];
             if (data.status !== 'completed')
               throw new FormatError('Codex 응답이 완료되지 않았습니다.', 'invalid_response');
+            const output = responseBlocks(data.output ?? undefined, true);
             const calls = output.filter(({ type }) => type === 'function_call');
             if (calls.length) {
               if (finalOutput)
@@ -516,7 +534,7 @@ export function createModels({
               input.push(...output);
             };
           } else {
-            const output = data.content ?? [];
+            const output = responseBlocks(data.content ?? undefined);
             remember = () => {
               const content = claudeAssistantContent(output);
               meter.response(content);
@@ -625,6 +643,8 @@ export function createModels({
             continue;
           }
           // Only in_progress reaches here. A model's explicit needs_human stays distinct.
+          // It passed validation, so running out of turns now is not a failed correction.
+          unresolved = undefined;
           if (finalTurn)
             throw Object.assign(
               new Halt(
@@ -633,7 +653,6 @@ export function createModels({
               ),
               { progress: progress() },
             );
-          unresolved = undefined;
           if (value.edits.length) {
             submitted.push(...value.edits);
             submissions++;
