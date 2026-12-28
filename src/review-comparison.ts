@@ -1,0 +1,92 @@
+import { hash, type State } from './policy.ts';
+import type { Json } from './github/client.ts';
+import { open, seal } from './repair-context.ts';
+
+export const comparisonGuide =
+  'previousBlockers는 이전 판단을 검증할 참고 자료입니다. 현재 후보 전체와 검사 결과를 독립 평가하세요. 해결된 지적은 다시 요구하지 마세요. 같은 원인이 남으면 evidence 첫머리에 [R1:unchanged] 또는 [R1:partial]처럼 해당 번호와 진전 여부를 적고 현재 근거를 제시하세요. 새 결함은 번호 없이 독립적으로 기록하세요. 판단 불가는 승인하지 마세요.';
+function finding(f: Json) {
+  const text = (v: string) => v.replace(/^\[R\d+:(unchanged|partial)\]\s*/, '').trim();
+  const evidence = text(f.evidence).replaceAll(f.path + ':' + f.line, f.path + ':line');
+  return {
+    path: f.path as string,
+    line: f.line as number,
+    defect: f.defect.slice(0, 110) as string,
+    fix: f.fix.slice(0, 100) as string,
+    evidence: evidence.slice(0, 90),
+    cause: hash(JSON.stringify([f.path, evidence, f.impact, f.fix])),
+  };
+}
+type Prior = { head: string; base: string; items: ReturnType<typeof finding>[] };
+export function prior(key: string, s: State) {
+  if (!s.priorReview) return;
+  const p = open<Prior>(key, s, 'review', s.priorReview);
+  if (p.base === s.base && p.head !== s.head) return p;
+}
+export function comparison(p: Prior, head: string, delta: string, paths: ReadonlySet<string>) {
+  return {
+    from: p.head,
+    to: head,
+    items: p.items.map(({ cause, ...item }, i) => ({
+      ...item,
+      id: 'R' + (i + 1),
+      changed: paths.has(item.path),
+    })),
+    deltaStart: delta.slice(0, 3200),
+    truncated: delta.length > 3200,
+  };
+}
+export function compareBlockers(
+  s: State,
+  key: string,
+  blockers: Json[],
+  previous?: ReturnType<typeof comparison>,
+  old?: Prior,
+) {
+  const mark = hash(JSON.stringify(blockers.map((v) => [v.path, v.defect]).sort()));
+  const items = blockers.map(finding);
+  const matched = new Set<number>();
+  const pending = new Set<number>();
+  let added = 0;
+  let unchanged = true;
+  for (const [index, item] of items.entries()) {
+    const tag = /^\[R(\d+):(unchanged|partial)\]/.exec(blockers[index].evidence);
+    const possible =
+      old?.items.flatMap((v, i) => (v.path === item.path && v.cause === item.cause ? [i] : [])) ??
+      [];
+    const i = tag ? Number(tag[1]) - 1 : possible.length === 1 ? possible[0] : -1;
+    const before = previous?.items[i];
+    if (!before || before.path !== item.path) {
+      added++;
+      unchanged = false;
+      continue;
+    }
+    matched.add(i);
+    if (tag?.[2] === 'partial') pending.add(i);
+    if (tag ? tag[2] !== 'unchanged' : before.changed) unchanged = false;
+  }
+  const remaining = matched.size;
+  const absent = (old?.items.length ?? 0) - remaining;
+  const repeated = !!(
+    old &&
+    previous &&
+    old.head !== s.head &&
+    (mark === s.lastFinding || (unchanged && !absent))
+  );
+  if (old)
+    s.comparison = {
+      remaining,
+      absent,
+      added,
+      repeated,
+      states: old.items.map((_, i) =>
+        pending.has(i) ? 'partial' : matched.has(i) ? 'open' : 'absent',
+      ),
+    };
+  if (!repeated) {
+    s.lastFinding = mark;
+    // Original findings, provider conversations and raw diffs never enter the journal.
+    const snapshot: Prior = { head: s.head!, base: s.base!, items };
+    if (key) s.priorReview = seal(key, s, 'review', snapshot);
+  }
+  return repeated;
+}

@@ -1,3 +1,4 @@
+import { matchesGrantBase } from './repair-context.ts';
 import type { Step } from './model/profile.ts';
 import type { CheckpointJournal } from './github/checkpoint.ts';
 import { scope, branch } from './dependencies.ts';
@@ -128,6 +129,19 @@ export abstract class Session {
         'head_changed',
         '작업 브랜치가 수동으로 변경됐습니다.',
       );
+    const grant = s.ciGrant;
+    if (grant && !s.mergedSha) {
+      requireThat(
+        grant.stop === s.confirmedStop &&
+          grant.pr === s.pullNumber &&
+          matchesGrantBase(grant, s.base, s.head, s.counts) &&
+          (await repo.writer(grant.actor)) &&
+          (s.head !== grant.head || (await repo.head(this.config.base)) === s.base),
+        'scope_changed',
+        'CI 추가 승인이 철회되었거나 기준이 변경됐습니다.',
+      );
+      if (s.head === grant.head) await this.failedCI();
+    }
     await this.verifyPreflight(repo, issue, step);
     return issue;
   }

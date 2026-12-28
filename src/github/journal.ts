@@ -184,6 +184,27 @@ export function display(s: State, limits?: Limits) {
       ? '\n\n모델 구성 ' + (s.models?.profile ?? 'legacy') + ' · ' + actors.join(' · ')
       : '') +
     (s.failureKind ? '\n\n오류 분류 · ' + s.failureKind : '') +
+    (s.comparison
+      ? '\n\n재리뷰 대조 · 이전 목록에서 제외 ' +
+        s.comparison.absent +
+        '건 · 미해결 ' +
+        s.comparison.remaining +
+        '건 · 신규 또는 미분류 ' +
+        s.comparison.added +
+        '건' +
+        ' (' +
+        s.comparison.states
+          .map(
+            (v, i) =>
+              'R' +
+              (i + 1) +
+              ' ' +
+              { partial: '부분 수정', open: '미해결', absent: '미보고', resolved: '해결' }[v],
+          )
+          .join(', ') +
+        ')' +
+        (s.comparison.repeated ? ' · 같은 차단 지적 반복으로 차감 전 중단' : '')
+      : '') +
     (s.lastRepair
       ? '\n\n최근 보완 · ' +
         s.lastRepair.phase +
