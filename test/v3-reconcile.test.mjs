@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture } from './v3-fixture.mjs';
+import { fixture, resign } from './v3-fixture.mjs';
 import { parentSignalChild, reconcileV3, summarize, reconcileSignal } from '../src/reconcile.ts';
 import { handoverFixture, key, comment, now, state } from './reconciliation-fixtures.mjs';
 import { hash } from '../src/policy.ts';
@@ -632,4 +632,19 @@ test('서명이 맞지 않는 하위는 상위 진행표에서만 격리하고 �
   await f.scan();
   assert.equal(f.parent.state, 'open');
   assert.match(f.writes[0].b.body, /1\/2.*\n- #1 · 기록 확인 필요\n- #7 · 완료/);
+});
+test('모델 구성이 바뀐 작업은 한 번만 실행해 중단 사유를 남긴다', async (t) => {
+  const f = graph(t, 7);
+  f.rt.config.modelProfile = 'balanced';
+  await f.run();
+  resign(f, 'f'.repeat(64));
+  f.local.advance();
+  await f.scan();
+  assert.equal(f.sent.length, 1);
+  const opts = { checkpoint: f.sent[0].checkpoint, triggerLabel: undefined };
+  assert.equal((await f.run('issue', opts)).reason, 'model_profile_changed');
+  assert.equal((await f.read()).execution.reasonCode, 'model_profile_changed');
+  await f.scan();
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.local.modelCalls, 2);
 });

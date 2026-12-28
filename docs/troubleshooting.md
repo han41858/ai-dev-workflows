@@ -22,39 +22,43 @@
 
 ## 사유별 조치
 
-| 주요 사유 코드                                                                              | 우선 확인할 조치                                                                                                                 |
-| ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `input_limit`                                                                               | 요청 입력 바이트와 상한을 비교하고 탐색 범위와 누적 맥락 확인                                                                    |
-| `output_limit`                                                                              | 응답이 출력 토큰 상한에서 잘림. 사유의 확인된 진행 범위를 보고 이슈를 독립 검증 단위로 나눠 다시 승인                            |
-| `merge_ci`                                                                                  | [머지 후 필수 CI 확인](#머지-후-필수-ci-확인)                                                                                    |
-| `dependency_reference`, `dependency_order`                                                  | [선행 작업 호환성](#선행-작업-호환성)                                                                                            |
-| `dispatch_incomplete`                                                                       | 대조 로그와 요약에서 거부된 이슈와 사유를 찾고 기존 실행을 대조한 뒤 누락분만 처리                                               |
-| `strict_checks`                                                                             | [Ruleset](adoption.md#연동-목록)의 최신 기준 강제와 필수 Job 등록을 확인                                                         |
-| `manual_input`                                                                              | 새 수동 실행, 재개 선택, 서명 상태와 미확정 쓰기, 승인 대상 중복을 확인합니다.                                                   |
-| `ci_candidate`, `ci_attempt`                                                                | 최신 기준·HEAD의 리뷰와 실패 실행 ID/시도, 실패 요약과 요청 잔여량을 확인합니다.                                                 |
-| `review_candidate`                                                                          | 전체 HEAD, 검증 증거, 실행 횟수 소진과 모델 요청 잔여량을 확인합니다.                                                            |
-| `missing_validation`                                                                        | 기준과 HEAD에 맞는 게시 전 검증 증명이 필요합니다. 검증되지 않은 후보를 승인하지 마세요.                                         |
-| `building_preview`, `preview_limit`                                                         | 현재 HEAD의 CI 산출물·배포 상태를 확인합니다. 한도에 도달하면 결과물을 준비한 뒤 수동 재개합니다.                                |
-| `waiting_preview`                                                                           | 이슈에 게시된 현재 결과물을 확인하고 라벨을 제거합니다. 이미 제거했으면 다시 붙여 제거합니다.                                    |
-| `manual_release`                                                                            | 쓰기 권한자가 수동 머지 보류 라벨을 다시 붙여 해제한 뒤 수동 재개합니다.                                                         |
-| `preview_config`, `preview_host`                                                            | 산출물 이름·배포 환경·호스트와 아래 Vercel 점검 항목을 확인합니다. 정책 변경 시 기존 작업을 인계합니다.                          |
-| `review_read_only`                                                                          | 리뷰 전용 경로가 protect에 포함된 정확한 파일인지, 내장 보호 대상인지 확인합니다.                                                |
-| `existing_only`                                                                             | 기준 커밋의 기존 파일 내용만 변경하도록 요청 범위를 확인합니다.                                                                  |
-| `edit_config`, `dependency_config`                                                          | 편집 경로·중첩 패턴과 선행 작업 옵션의 형식을 확인합니다.                                                                        |
-| `policy_version`                                                                            | 정책 파일의 설정 형식 `version: 2`를 확인합니다.                                                                                 |
-| `duplicate_summary`                                                                         | 상위 진행 댓글이 여러 개입니다. 담당자가 원본과 이력을 대조해 진행 표시를 하나만 남긴 뒤 다시 대조합니다.                        |
-| `missing_model`, `missing_key`, `target_access`, `github_401`, `github_403`                 | 변수, Environment 범위와 역할별 권한 확인                                                                                        |
-| `provider_quota`, `provider_timeout`, `provider_transport`, `provider_<HTTP 상태>`          | 결제·한도 또는 실패한 시도 확인. 짧은 일시적 429·503·529만 한 번 재시도                                                          |
-| `api_contract`                                                                              | GitHub 성공 응답의 본문이나 필수 값이 없음. 조회면 재개하고 쓰기면 실제 결과를 먼저 대조                                         |
-| `github_<HTTP 상태>`                                                                        | 받은 상태로 거부 원인 확인. 301·302·303·307·308은 저장소 이름·주소 변경 여부 확인                                                |
-| `github_unavailable`                                                                        | GitHub REST GET 재시도에서도 연결·DNS 오류 등이 발생함. 연결 복구와 마지막 상태를 확인하고 수동 재개                             |
-| `validation_missing`, `validation_unavailable`, `baseline_failed`, `format_scope`           | 검증 명령·이미지·기준의 실패·포맷 범위 확인. 게시 전 검사를 생략하지 않음                                                        |
-| `budget_exhausted`, `repeated_review`, `developer_blocked`, `review_blocked`                | 범위 축소와 직접 검토. 남은 예산이 없으면 기존 작업을 정리하고 별도 승인                                                         |
-| `scope_changed`, `policy_changed`, `sequence_changed`, `dependency_cycle`                   | 변경 전 요청·정책·선행 관계와 비교. 기존 결과를 새 요청에 재사용하지 않음                                                        |
-| `checkpoint_legacy`                                                                         | 이전 실행 기록입니다. 재실행을 멈추고 [수동 처리](v3-transition.md#문제-발생-시) 절차에 따라 미확정 쓰기와 실제 PR을 대조하세요. |
-| `state_incompatible`, `duplicate_state`, `head_changed`, `pr_changed`                       | 자동 재시도 중지. 기존 기록과 실제 원격 상태를 확인한 뒤 담당자가 인계                                                           |
-| `uncertain_push`, `uncertain_pr`, `uncertain_ready`, `uncertain_merge`, `close_unconfirmed` | 실제 브랜치, PR 대상·HEAD, Draft 여부, 머지 SHA와 완료 종료를 확인                                                               |
-| `manual_merge`, `ci_running`, `ci_unknown`, `required_ci_failed`                            | 수동 머지 여부, 해당 HEAD의 최신 PR 실행과 필수 Job 확인                                                                         |
+| 주요 사유 코드                                                                              | 우선 확인할 조치                                                                                                                              |
+| ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `input_limit`                                                                               | 요청 입력 바이트와 상한을 비교하고 탐색 범위와 누적 맥락 확인                                                                                 |
+| `output_limit`                                                                              | 응답이 출력 토큰 상한에서 잘림. 사유의 확인된 진행 범위를 보고 이슈를 독립 검증 단위로 나눠 다시 승인                                         |
+| `merge_ci`                                                                                  | [머지 후 필수 CI 확인](#머지-후-필수-ci-확인)                                                                                                 |
+| `dependency_reference`, `dependency_order`                                                  | [선행 작업 호환성](#선행-작업-호환성)                                                                                                         |
+| `dispatch_incomplete`                                                                       | 대조 로그와 요약에서 거부된 이슈와 사유를 찾고 기존 실행을 대조한 뒤 누락분만 처리                                                            |
+| `strict_checks`                                                                             | [Ruleset](adoption.md#연동-목록)의 최신 기준 강제와 필수 Job 등록을 확인                                                                      |
+| `manual_input`                                                                              | 새 수동 실행, 재개 선택, 서명 상태와 미확정 쓰기, 승인 대상 중복을 확인합니다.                                                                |
+| `ci_candidate`, `ci_attempt`                                                                | 최신 기준·HEAD의 리뷰와 실패 실행 ID/시도, 실패 요약과 요청 잔여량을 확인합니다.                                                              |
+| `review_candidate`                                                                          | 전체 HEAD, 검증 증거, 실행 횟수 소진과 모델 요청 잔여량을 확인합니다.                                                                         |
+| `missing_validation`                                                                        | 기준과 HEAD에 맞는 게시 전 검증 증명이 필요합니다. 검증되지 않은 후보를 승인하지 마세요.                                                      |
+| `building_preview`, `preview_limit`                                                         | 현재 HEAD의 CI 산출물·배포 상태를 확인합니다. 한도에 도달하면 결과물을 준비한 뒤 수동 재개합니다.                                             |
+| `waiting_preview`                                                                           | 이슈에 게시된 현재 결과물을 확인하고 라벨을 제거합니다. 이미 제거했으면 다시 붙여 제거합니다.                                                 |
+| `manual_release`                                                                            | 쓰기 권한자가 수동 머지 보류 라벨을 다시 붙여 해제한 뒤 수동 재개합니다.                                                                      |
+| `preview_config`, `preview_host`                                                            | 산출물 이름·배포 환경·호스트와 아래 Vercel 점검 항목을 확인합니다. 정책 변경 시 기존 작업을 인계합니다.                                       |
+| `review_read_only`                                                                          | 리뷰 전용 경로가 protect에 포함된 정확한 파일인지, 내장 보호 대상인지 확인합니다.                                                             |
+| `existing_only`                                                                             | 기준 커밋의 기존 파일 내용만 변경하도록 요청 범위를 확인합니다.                                                                               |
+| `edit_config`, `dependency_config`                                                          | 편집 경로·중첩 패턴과 선행 작업 옵션의 형식을 확인합니다.                                                                                     |
+| `policy_version`                                                                            | 정책 파일의 설정 형식 `version: 2`를 확인합니다.                                                                                              |
+| `duplicate_summary`                                                                         | 상위 진행 댓글이 여러 개입니다. 담당자가 원본과 이력을 대조해 진행 표시를 하나만 남긴 뒤 다시 대조합니다.                                     |
+| `missing_model`, `missing_key`, `target_access`, `github_401`, `github_403`                 | 변수, Environment 범위와 역할별 권한 확인. 필요한 키와 변수는 [모델 프로필](configuration.md#모델-프로필)에 따라 다름                         |
+| `model_profile`                                                                             | 설정의 `modelProfile`을 `legacy` 또는 `balanced`로 지정하거나 삭제합니다.                                                                     |
+| `model_profile_changed`                                                                     | 승인 당시와 엔진의 모델 구성이 다릅니다. [모델 프로필 전환](updates.md#모델-프로필-전환)에 따라 이전 엔진 SHA를 복원하고 수동 재개합니다.     |
+| `self_review`                                                                               | 리뷰 응답의 모델이 후보를 작성하거나 보완한 모델과 같습니다. 승인으로 기록하지 않았으므로 공급자의 응답 모델을 확인하고 PR을 직접 검토합니다. |
+| `model_unconfirmed`                                                                         | 응답한 모델을 확인할 수 없어 독립 리뷰를 보장하지 못합니다. 공급자 응답을 확인하고 새 이슈로 승인합니다.                                      |
+| `provider_quota`, `provider_timeout`, `provider_transport`, `provider_<HTTP 상태>`          | 결제·한도 또는 실패한 시도 확인. 짧은 일시적 429·503·529만 한 번 재시도                                                                       |
+| `api_contract`                                                                              | GitHub 성공 응답의 본문이나 필수 값이 없음. 조회면 재개하고 쓰기면 실제 결과를 먼저 대조                                                      |
+| `github_<HTTP 상태>`                                                                        | 받은 상태로 거부 원인 확인. 301·302·303·307·308은 저장소 이름·주소 변경 여부 확인                                                             |
+| `github_unavailable`                                                                        | GitHub REST GET 재시도에서도 연결·DNS 오류 등이 발생함. 연결 복구와 마지막 상태를 확인하고 수동 재개                                          |
+| `validation_missing`, `validation_unavailable`, `baseline_failed`, `format_scope`           | 검증 명령·이미지·기준의 실패·포맷 범위 확인. 게시 전 검사를 생략하지 않음                                                                     |
+| `budget_exhausted`, `repeated_review`, `developer_blocked`, `review_blocked`                | 범위 축소와 직접 검토. 남은 예산이 없으면 기존 작업을 정리하고 별도 승인                                                                      |
+| `scope_changed`, `policy_changed`, `sequence_changed`, `dependency_cycle`                   | 변경 전 요청·정책·선행 관계와 비교. 기존 결과를 새 요청에 재사용하지 않음                                                                     |
+| `checkpoint_legacy`                                                                         | 이전 실행 기록입니다. 재실행을 멈추고 [수동 처리](v3-transition.md#문제-발생-시) 절차에 따라 미확정 쓰기와 실제 PR을 대조하세요.              |
+| `state_incompatible`, `duplicate_state`, `head_changed`, `pr_changed`                       | 자동 재시도 중지. 기존 기록과 실제 원격 상태를 확인한 뒤 담당자가 인계                                                                        |
+| `uncertain_push`, `uncertain_pr`, `uncertain_ready`, `uncertain_merge`, `close_unconfirmed` | 실제 브랜치, PR 대상·HEAD, Draft 여부, 머지 SHA와 완료 종료를 확인                                                                            |
+| `manual_merge`, `ci_running`, `ci_unknown`, `required_ci_failed`                            | 수동 머지 여부, 해당 HEAD의 최신 PR 실행과 필수 Job 확인                                                                                      |
 
 ## 모델 응답 오류
 

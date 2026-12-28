@@ -5,6 +5,7 @@ import { modelUsageFields } from './model-usage.mjs';
 import { setTimeout as wait } from 'node:timers/promises';
 import { Halt } from '../policy.ts';
 const agents = { codex: { name: 'Codex' }, claude: { name: 'Claude' } };
+const keyVariables = { codex: 'OPENAI_API_KEY', claude: 'ANTHROPIC_API_KEY' };
 const modelVariables = { codex: 'AI_CODEX_MODEL', claude: 'AI_CLAUDE_MODEL' };
 class FormatError extends Error {
   // One of the fixed types in result-error.ts.
@@ -261,7 +262,20 @@ export function createModels({
       );
   }
 
-  function verify() {
+  // Routes name the models themselves, so only the keys of the providers they use are needed.
+  function verify(routes) {
+    if (routes) {
+      requireModelNames(routes.filter(({ model }) => !model).map(({ agent }) => agent));
+      const missing = [...new Set(routes.map(({ agent }) => agent))].filter(
+        (agent) => !keys[agent]?.trim(),
+      );
+      if (missing.length)
+        throw new Halt(
+          'missing_key',
+          `${missing.map((agent) => keyVariables[agent]).join(', ')} Actions Secret을 설정한 뒤 수동 재개하세요.`,
+        );
+      return;
+    }
     requireModelNames(Object.keys(modelVariables));
     if (!keys.codex || !keys.claude)
       throw new Halt(
@@ -270,8 +284,9 @@ export function createModels({
       );
   }
 
-  function call(agent, body, mode, turn, inputBudget) {
+  function call(agent, body, mode, turn, inputBudget, step) {
     return callProvider({
+      step,
       inputBudget,
       provider: agent === 'codex' ? 'openai' : 'anthropic',
       key: keys[agent],
@@ -293,7 +308,7 @@ export function createModels({
 
   return {
     verify,
-    async run({ agent, mode, instructions, context, inspect }) {
+    async run({ agent, model: assigned, step, mode, instructions, context, inspect }) {
       const schema = mode === 'development' ? developmentSchema : reviewSchema;
       const verifyResult =
         mode === 'development'
@@ -324,8 +339,8 @@ export function createModels({
           mode === 'development' ? { progress: progress() } : {},
         );
       const isCodex = agent === 'codex';
-      requireModelNames([agent]);
-      const model = names[agent];
+      if (!assigned) requireModelNames([agent]);
+      const model = assigned ?? names[agent];
       const turnLimit = mode === 'review' ? (limits.reviewTurns ?? limits.turns) : limits.turns;
       const reserve = mode === 'development' ? inputReserve(limits) : 0;
       let compacted = 0;
@@ -460,7 +475,7 @@ export function createModels({
           correcting = false;
           input = isCodex ? body.input.slice(0, -1) : body.messages;
           nextMessage = undefined;
-          const data = await call(agent, body, mode, turn, inputBudget).catch((error) => {
+          const data = await call(agent, body, mode, turn, inputBudget, step).catch((error) => {
             // A refused request also discards the submissions. Report what they covered.
             if (
               error instanceof Halt &&

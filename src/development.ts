@@ -3,6 +3,17 @@ import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createModels, maxReviewFindings, maxDevelopmentSummary } from './model/models.mjs';
 import { createModelUsageTracker, normalizeUsage } from './model/model-usage.mjs';
+import { estimate } from './model/pricing.mjs';
+import {
+  assignment,
+  codexEffort,
+  dependence,
+  modelId,
+  recordAuthor,
+  stepLabels,
+  steps,
+  type Step,
+} from './model/profile.ts';
 import {
   allowed,
   requireEditable,
@@ -14,12 +25,11 @@ import {
   hash,
   Halt,
   isSha,
-  other,
   positive,
   proof,
   requireThat,
-  type Agent,
   type Policy,
+  type State,
 } from './policy.ts';
 import { Snapshot, edit, explorer, validate, type Edit, type Runner } from './workspace.ts';
 import { ModelHold } from './model/hold.ts';
@@ -72,21 +82,32 @@ function checkedPaths(work: Snapshot, config: Policy, base: string, tree: string
 }
 
 export const verifiedProgress = new WeakMap<Error, LimitInput['progress']>();
+// Stops before another request, and before a reply is applied or counted as an approval.
+function requireIndependent(s: State, answers: (string | undefined)[]) {
+  const code = dependence(s, answers);
+  if (code === 'self_review')
+    throw new Halt(code, '후보를 작성하거나 보완한 모델은 같은 후보를 승인할 수 없습니다.');
+  if (code) throw new Halt(code, '응답한 모델을 확인할 수 없어 독립 리뷰를 보장할 수 없습니다.');
+}
 export class Development {
   ctx: Session;
   work: Snapshot;
   hooks: Hooks;
   model: ReturnType<typeof createModels>;
-  usage = createModelUsageTracker();
+  usage = createModelUsageTracker({ stepLabels, price: estimate });
+  step: Step = 'development';
+  // Models that answered in the current review conversation.
+  answers: (string | undefined)[] = [];
   constructor(ctx: Session, hooks: Hooks = {}) {
     this.ctx = ctx;
     this.hooks = hooks;
     const { s, config } = ctx;
     const limits = config.limits;
+    const modelNames = { codex: process.env.AI_CODEX_MODEL, claude: process.env.AI_CLAUDE_MODEL };
     this.model = createModels({
-      modelNames: { codex: process.env.AI_CODEX_MODEL, claude: process.env.AI_CLAUDE_MODEL },
+      modelNames,
       keys: { codex: process.env.OPENAI_API_KEY, claude: process.env.ANTHROPIC_API_KEY },
-      limits: { ...limits, codexEffort: 'medium' },
+      limits: { ...limits, codexEffort },
       request: hooks.request ?? fetch,
       usageTracker: this.usage,
       log: () => {},
@@ -98,6 +119,14 @@ export class Development {
         if (role === 'development' && ctx.rt.note)
           s.lastNote = { runId: s.runId, digest: hash(ctx.rt.note) };
         s.counts[role] = (s.counts[role] ?? 0) + 1;
+        const key = 'step_' + this.step;
+        s.counts[key] = (s.counts[key] ?? 0) + 1;
+        const { agent, model } = assignment(s, this.step);
+        s.actors = {
+          ...s.actors,
+          [this.step]: { agent, requested: modelId(model ?? modelNames[agent]?.trim()) },
+        };
+        if (this.step !== 'review') recordAuthor(s, agent, s.actors[this.step]!.requested);
         await ctx.save();
         await ctx.beforeModel?.(role === 'review' ? 'review' : 'develop');
       },
@@ -108,12 +137,21 @@ export class Development {
           s.counts[field] = (s.counts[field] ?? 0) + tokens.total;
           s.counts.measured = (s.counts.measured ?? 0) + 1;
         }
-        if (row.responseModel) s.model = row.responseModel;
+        if (row.responseModel) {
+          s.model = row.responseModel;
+          s.actors![this.step]!.response = modelId(row.responseModel);
+        }
+        if (row.complete || row.responseModel) {
+          if (this.step === 'review') this.answers.push(row.responseModel);
+          else recordAuthor(s, row.agent, row.responseModel);
+        }
         if (ctx.afterModel) await ctx.afterModel(row.complete || row.httpStatus >= 400);
         else await ctx.save();
+        // The usage and the author are saved, so stop before another request is paid for.
+        requireIndependent(s, this.answers);
       },
     });
-    this.model.verify();
+    this.model.verify(s.models && steps.map((step) => assignment(s, step)));
     this.work =
       hooks.snapshot?.() ?? new Snapshot('https://github.com/' + s.repo + '.git', ctx.pub.token);
   }
@@ -136,11 +174,14 @@ export class Development {
     this.work.checkout(s.head ?? s.base);
     this.work.checkPush(branch, s.head ?? s.base);
   }
-  async ask(phase: DevelopmentPhase | 'review', extra: object) {
+  async ask(phase: DevelopmentPhase | 'review', extra: object, step: Step = phase) {
     const mode = phase === 'review' ? 'review' : 'development';
     const { s, config } = this.ctx;
     const issue = await this.ctx.guard();
-    const agent: Agent = mode === 'review' ? other(s.developer) : s.developer;
+    const { agent, model } = assignment(s, step);
+    this.step = step;
+    this.answers = [];
+    requireIndependent(s, this.answers);
     await this.ctx.save(mode === 'review' ? 'reviewing' : 'developing', phase);
     const file = join(this.work.dir, 'AGENTS.md');
     const rules = existsSync(file) ? readFileSync(file, 'utf8') : '';
@@ -151,6 +192,8 @@ export class Development {
       return await this.model.run({
         mode,
         agent,
+        model,
+        step,
         instructions: guide + '\n' + (mode === 'review' ? review : build(config.limits.edits)),
         context: JSON.stringify({
           title: issue.title,
@@ -287,7 +330,12 @@ export class Development {
     let failed: unknown;
     let previous: string | undefined;
     for (;;) {
-      const result = await this.ask(phase, { feedback, previousCandidate: failed });
+      // A candidate the local checks refused is a separate task from the one that produced it.
+      const result = await this.ask(
+        phase,
+        { feedback, previousCandidate: failed },
+        failed ? 'validation_repair' : phase,
+      );
       if (result.status !== 'completed')
         throw new ModelHold('developer_blocked', result.reasonDetailCode);
       const edits: Edit[] = result.edits;

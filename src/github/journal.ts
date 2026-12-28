@@ -4,7 +4,6 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import {
   requireThat,
   positive,
-  other,
   summaryStatus,
   canRetryReview,
   proof,
@@ -14,6 +13,7 @@ import {
   type Policy,
   type State,
 } from '../policy.ts';
+import { reviewer, stepLabels, steps } from '../model/profile.ts';
 import { GitHub, botComments, type Json } from './client.ts';
 
 type Limits = Policy['limits'];
@@ -39,6 +39,11 @@ function recovery(s: State, limits?: Limits) {
       text:
         '기존 승인 범위, 정책과 작업 HEAD를 복원한 뒤 다시 확인하세요.' +
         (extend ? ' 복원 후 ' + approval : ''),
+    };
+  if (s.reasonCode === 'model_profile_changed')
+    return {
+      resumable: false,
+      text: '승인 당시 모델 구성을 쓰는 엔진 SHA로 호출부를 복원한 뒤 수동으로 재개하세요. 새 구성을 쓰려면 현재 후보를 직접 마무리하고 새 이슈로 승인하세요.',
     };
   // Reconciliation and completion of a reviewed PR do not require a new model request.
   if (limits && !s.pending) {
@@ -151,6 +156,13 @@ export function display(s: State, limits?: Limits) {
       ? ' · 확인된 토큰 ' +
         ((s.counts.codex_observed_tokens ?? 0) + (s.counts.claude_observed_tokens ?? 0))
       : '');
+  const actors = steps.flatMap((step) => {
+    const actor = s.actors?.[step];
+    if (!actor) return [];
+    const { requested = '미확인', response = '미확인' } = actor;
+    const name = requested === response ? requested : '요청 ' + requested + ' → 응답 ' + response;
+    return [stepLabels[step] + ' ' + name + ' (' + of('step_' + step) + ')'];
+  });
   return (
     '**' +
     summaryStatus(s) +
@@ -162,6 +174,9 @@ export function display(s: State, limits?: Limits) {
     links.join(' · ') +
     '\n\n' +
     counts +
+    (actors.length
+      ? '\n\n모델 구성 ' + (s.models?.profile ?? 'legacy') + ' · ' + actors.join(' · ')
+      : '') +
     (s.failureKind ? '\n\n오류 분류 · ' + s.failureKind : '') +
     (s.lastRepair
       ? '\n\n최근 보완 · ' +
@@ -202,7 +217,7 @@ export function signedComment(
     head: s.head,
     phase: s.phase,
     developer: s.developer,
-    reviewer: other(s.developer),
+    reviewer: reviewer(s),
     model: s.model,
     reasonCode: s.reasonCode,
     reasonDetailCode: s.reasonDetailCode,

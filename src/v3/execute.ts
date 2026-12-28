@@ -5,6 +5,7 @@ import { Development, verifiedProgress, type Hooks } from '../development.ts';
 import { charge, Halt, proof, requireThat, positive, type State, type Intent } from '../policy.ts';
 import { observationReader, current, dispatchKey, type Execution } from './live.ts';
 import { publishReview } from '../review-report.ts';
+import { profileFor } from '../model/profile.ts';
 import { ModelHold } from '../model/hold.ts';
 import { resultError } from '../model/result-error.ts';
 import { failureKind, GithubUnavailable, reportError, reportHalt } from '../diagnostic.ts';
@@ -24,6 +25,8 @@ function state(rt: Execution, c: Checkpoint | null, live: Live): State {
     issue: rt.issue,
     approval: target.approval!,
     developer: target.developer!,
+    // An earlier record without a profile keeps the pair it was approved with.
+    models: c ? c.approval.models : profileFor(rt.config, target.developer!),
     scope: scope(live.issue),
     policy: rt.policySHA,
     plan: target.plan,
@@ -300,6 +303,12 @@ export async function execute(rt: Execution, stage: Stage, hooks: Hooks = {}) {
         await ctx.save('waiting_merge', 'merge', 'manual_merge');
       if (c && d.reason === 'ci_pending' && (confirmed || s.status !== 'waiting_ci'))
         await ctx.save('waiting_ci', 'ci', 'ci_running');
+      if (c && d.reason === 'model_profile_changed' && (confirmed || s.reasonCode !== d.reason))
+        await ctx.save(
+          s.status === 'ci_failed' ? 'ci_failed' : 'needs_human',
+          undefined,
+          'model_profile_changed',
+        );
       if (
         d.reason === 'waiting_dependency' &&
         (!c || (c.execution.status === 'waiting_dependency' && confirmed))

@@ -218,10 +218,10 @@ export function project(t, name, format = 'sha1') {
         codex
           ? {
               status: 'completed',
-              model: 'test-codex',
+              model: v.model,
               output: [{ type: 'message', content: [{ type: 'output_text', text }] }],
             }
-          : { stop_reason: 'end_turn', model: 'test-claude', content: [{ type: 'text', text }] },
+          : { stop_reason: 'end_turn', model: v.model, content: [{ type: 'text', text }] },
       );
     },
   };
