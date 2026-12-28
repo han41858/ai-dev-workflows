@@ -252,3 +252,41 @@ test('상위 진행표는 대조의 근거를 쓰고 종료 직전에는 하위 
     assert.equal(w.issues.get(500).state, changed ? 'open' : 'closed');
   }
 });
+
+test('Issue 타입이 다르거나 식별자가 충돌하면 같은 대조에서도 사실을 채우지 않는다', async (t) => {
+  const w = await world(t);
+  const item = w.issues.get(301);
+  w.issueNode = (n) => ({ ...n, __typename: 'PullRequest' });
+  assert.equal((await readIssues(w.client(), [item])).size, 0);
+  w.issueNode = undefined;
+  for (const conflict of [
+    { ...item, number: 302 },
+    { ...item, node_id: 'I302' },
+  ]) {
+    const seeds = new Seeds();
+    assert.equal((await readIssues(w.client(), [item, conflict], seeds)).size, 0);
+    assert.equal(seeds.calls.size, 0);
+  }
+});
+test('라벨 페이지만 누락돼도 개별 이슈 재조회 예산부터 검사한다', async (t) => {
+  const w = await world(t);
+  w.unknown = true;
+  w.issueNode = (n) => ({ ...n, labels: { ...n.labels, pageInfo: { hasNextPage: true } } });
+  assert.equal((await w.scan()).result.code, 'completion_unverified');
+  assert.equal(w.rest.filter((p) => /^GET \/issues\/\d+$/.test(p)).length, 0);
+  assert.equal(w.dispatched.length, 0);
+});
+
+test('GraphQL 마지막 성공은 사용하고 초기화 전 다음 묶음은 전송하지 않는다', async (t) => {
+  const w = await world(t);
+  w.graphRemaining = 0;
+  const api = w.client(),
+    rows = [...w.issues.values()];
+  const seeds = new Seeds();
+  await assert.rejects(readIssues(api, rows, seeds), { code: 'github_rate_limit' });
+  assert.equal(w.queries, 1);
+  assert.equal(seeds.calls.get('/issues/' + rows[0].number).number, rows[0].number);
+  api.wallNow = () => w.reset + 10;
+  assert.equal((await readIssues(api, rows.slice(0, 1))).size, 1);
+  assert.equal(w.queries, 2);
+});

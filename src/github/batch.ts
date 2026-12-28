@@ -48,7 +48,7 @@ const complete = (page: Json | undefined, size: number): page is Json =>
   page.totalCount === page.nodes.length;
 const time = (value: unknown) => typeof value === 'string' && Number.isFinite(Date.parse(value));
 
-const issueQuery = `query($ids:[ID!]!){rateLimit{cost} nodes(ids:$ids){... on Issue{
+const issueQuery = `query($ids:[ID!]!){rateLimit{cost} nodes(ids:$ids){__typename ... on Issue{
  id number title state stateReason updatedAt lastEditedAt repository{nameWithOwner}
  labels(first:30){totalCount pageInfo{hasNextPage} nodes{name}}
  parent{number} subIssues(first:1){totalCount} blockedBy(first:1){totalCount}
@@ -58,7 +58,7 @@ const issueQuery = `query($ids:[ID!]!){rateLimit{cost} nodes(ids:$ids){... on Is
 
 function matches(item: Json, node: Json | null | undefined, repo: string): node is Json {
   return (
-    !!node &&
+    node?.__typename === 'Issue' &&
     node.id === item.node_id &&
     node.number === item.number &&
     node.repository?.nameWithOwner === repo
@@ -102,7 +102,9 @@ function confirms(item: Json, node: Json) {
   const names = (rows: Json[]) => JSON.stringify(rows.map((l) => l.name).sort());
   return (
     node.title === item.title &&
+    ['OPEN', 'CLOSED'].includes(node.state) &&
     node.state === item.state?.toUpperCase() &&
+    Object.hasOwn(node, 'stateReason') &&
     (node.stateReason ?? null) === (item.state_reason?.toUpperCase() ?? null) &&
     Date.parse(node.updatedAt) === Date.parse(item.updated_at) &&
     names(node.labels.nodes) === names(item.labels)
@@ -135,6 +137,8 @@ function put(seeds: Seeds, item: Json, node: Json, repo: string) {
 
 async function read(api: GitHub, query: string, variables: Json) {
   try {
+    if (api.graphExhaustedUntil && api.graphExhaustedUntil > api.wallNow())
+      throw new RateLimitError(api.graphExhaustedUntil, 'primary');
     const reply = await api.query({ query, variables });
     // Data beside an error may be partial. Treat the whole reply as unknown.
     return reply?.errors ? undefined : reply?.data;
@@ -153,10 +157,21 @@ export async function readIssues(
 ) {
   const found = new Map<number, Json>();
   const unique = new Map<string, Json>();
-  for (const item of items)
-    if (typeof item.node_id === 'string' && item.node_id && positive(item.number))
-      unique.set(item.node_id, item);
-  const all = [...unique.values()];
+  const numbers = new Map<number, string>();
+  const conflicts = new Set<number>();
+  for (const item of items) {
+    const { node_id: id, number: n } = item;
+    if (typeof id !== 'string' || !id || !positive(n)) continue;
+    const existing = unique.get(id);
+    if (existing && existing.number !== n) {
+      conflicts.add(existing.number);
+      conflicts.add(n);
+    }
+    if (numbers.has(n) && numbers.get(n) !== id) conflicts.add(n);
+    numbers.set(n, id);
+    unique.set(id, item);
+  }
+  const all = [...unique.values()].filter((item) => !conflicts.has(item.number));
   for (let i = 0; i < all.length; i += issueUnit) {
     const batch = all.slice(i, i + issueUnit);
     const data = await read(api, issueQuery, { ids: batch.map((x) => x.node_id) });
@@ -255,8 +270,12 @@ export async function prefetchIssues(api: GitHub, items: Iterable<Json>, seeds: 
   requireRecords(api, fresh, seeds);
 }
 export function requireRecords(api: GitHub, items: Json[], seeds: Seeds) {
-  const missing = items
-    .map((x) => '/issues/' + x.number + '/comments')
-    .filter((path) => !seeds.lists.has(path));
+  const missing: string[] = [];
+  for (const x of items) {
+    const path = '/issues/' + x.number;
+    if (!seeds.lists.has(path + '/comments')) missing.push(path + '/comments');
+    // A usable signed record does not establish the current labels or state.
+    if (x.node_id && !seeds.calls.has(path)) missing.push(path);
+  }
   seeds.fallback.require(api, missing);
 }

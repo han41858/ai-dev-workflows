@@ -78,6 +78,7 @@ export class GitHub {
   role: 'reader' | 'publisher' = 'reader';
   restRemaining?: number;
   restReset?: number;
+  graphExhaustedUntil?: number;
   // When the secondary limit of each token ends. Clients of one execution share it.
   #limits = new Map<string, number>();
   waits = 0;
@@ -235,12 +236,15 @@ export class GitHub {
         if (row) row.requestMs += now() - sent;
       }
       this.counts?.observe(graphql ? 'graphql' : 'core', response.headers, this.role);
+      const remaining = response.headers?.get?.('x-ratelimit-remaining');
+      const reset = response.headers?.get?.('x-ratelimit-reset');
+      const resetAt = reset && /^\d{1,12}$/.test(reset) ? Number(reset) * 1000 : undefined;
       if (!graphql) {
-        const remaining = response.headers?.get?.('x-ratelimit-remaining');
-        const reset = response.headers?.get?.('x-ratelimit-reset');
-        this.restReset = reset && /^\d{1,12}$/.test(reset) ? Number(reset) * 1000 : undefined;
+        this.restReset = resetAt;
         this.restRemaining =
           remaining && /^\d{1,12}$/.test(remaining) ? Number(remaining) : undefined;
+      } else if (response.ok && remaining === '0' && resetAt) {
+        this.graphExhaustedUntil = Math.max(this.graphExhaustedUntil ?? 0, resetAt);
       }
       data = graphql && response.ok ? await parse(response, row) : undefined;
       if (graphql) this.counts?.charge(data?.data?.rateLimit?.cost);
