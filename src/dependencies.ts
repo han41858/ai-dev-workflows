@@ -19,16 +19,14 @@ const undecorated = (content: string) =>
 // One strikethrough around the whole content withdraws the line.
 const withdrawn = /^[*_]*(~~?)(?![\s~])[^~]*[^\s~\\]\1[*_]*$/;
 const sectionName = /^선행\s*(?:이슈|PR)\s*[:：]?$/i;
-const listItem = /^(?:[-*+]|\d{1,9}[.)])\s/;
 const mention = /[#＃]\d|\/(?:issues|pull)\/\d/;
-const leadingMention = /^[^\p{L}\p{N}]*(?:[#＃]\d|https?:\/\/\S+\/(?:issues|pull)\/\d)/iu;
-const sentenceEnd = /[다요][.!?]?$/;
 const label = /^선행\s*(?:이슈|PR)/i;
+// The label inside a link, table cell or other punctuation.
+const wrappedLabel = /^[^\p{L}\p{N}]+선행\s*(?:이슈|PR)/iu;
 // A complete sentence without a number, link or colon. "…입니다" may name a predecessor by title.
 const sentence = /^\s+\p{L}[\p{L}\s,.!?()'"·]*(?:(?<!입니|이)다|[세해어아돼]요)[.!?]?$/u;
-// A reference after a wrong separator, or directly after a word attached to the label.
-const misplaced =
-  /^(?:[^\p{L}].*(?:[#＃]\s*\d|\/(?:issues|pull)\/\d)|[^\p{L}\p{N}]*\p{N}|\p{L}+[^\p{L}\p{N}]*[#＃]\d+[^\p{L}]*$)/u;
+// A wrong or misplaced separator, or a number attached to the label.
+const misplaced = /^(?:\p{L}+\s*[:：;；]|[^\p{L}\p{N}]*\p{N})/u;
 const format = '선행 이슈: #번호 또는 선행 PR: #번호 형식과 자기 참조 여부를 확인하세요.';
 const sectionFormat =
   '선행 이슈 제목 아래에 선행 이슈: #번호 또는 선행 PR: #번호를 한 줄에 하나씩 적으세요.';
@@ -69,14 +67,13 @@ export function references(issue: Json) {
     if (struck) continue;
     const found = label.exec(plain);
     if (!found) {
-      // Under the heading, or after a sentence about predecessors, a reference reads as a
-      // predecessor but is not a supported declaration. Only a prose sentence may mention one.
+      // Under the heading, after a sentence about predecessors or beside the label, any reference may name a
+      // predecessor. Prose cannot be told apart reliably, so it needs a declaration or a heading.
       requireThat(
-        !(explained !== undefined || sections.at(-1)?.count !== undefined) ||
-          !mention.test(plain) ||
-          (!listItem.test(line.slice(quotes.length)) &&
-            !leadingMention.test(plain) &&
-            sentenceEnd.test(plain)),
+        !mention.test(plain) ||
+          (explained === undefined &&
+            sections.at(-1)?.count === undefined &&
+            !wrappedLabel.test(plain)),
         'dependency_reference',
         sectionFormat,
       );
@@ -87,7 +84,8 @@ export function references(issue: Json) {
       explained = Math.min(depth, explained ?? depth);
       continue;
     }
-    if (!/^(?:[\s:：#]|$)/.test(rest) && !misplaced.test(rest)) continue;
+    // Other words that only begin like the label are prose unless they name a reference.
+    if (!/^(?:[\s:：#]|$)/.test(rest) && !misplaced.test(rest) && !mention.test(rest)) continue;
     const match = /^선행 (이슈|PR)\s*:\s*#([1-9]\d*)$/.exec(text);
     const n = Number(match?.[2]);
     requireThat(match && positive(n) && n !== issue.number, 'dependency_reference', format);
