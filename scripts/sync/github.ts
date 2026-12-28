@@ -1,4 +1,11 @@
-import { githubFailure } from './diagnostics.ts';
+import { complete } from './contract.ts';
+import {
+  connectionFailure,
+  githubFailure,
+  GitHubFailure,
+  operationOf,
+  transient,
+} from './diagnostics.ts';
 import { strict as assert } from 'node:assert';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,14 +19,18 @@ export const engine = 'ai-dev-workflows',
   native = 'ai-native';
 type Entry = { path: string; mode: string; type: string; sha: string };
 export type Api = (path: string, method?: string, body?: unknown) => Promise<any>;
+export const clock = { sleep: (ms: number): Promise<unknown> => sleep(ms) };
+// A read is repeated at most twice, and never starts again after this much time.
+const retryWindow = 30000;
 export function api(token: string, write = false): Api {
   assert(token, 'token-missing');
-  return async (path, method = 'GET', body) => {
-    assert(method === 'GET' || write);
-    for (let i = 0; ; i++) {
-      const r = await fetch('https://api.github.com/' + path, {
+  async function send(path: string, method: string, body: unknown) {
+    let r, text;
+    try {
+      r = await fetch('https://api.github.com/' + path, {
         method,
-        redirect: 'error',
+        // Never followed. The status separates a redirect from a connection failure.
+        redirect: 'manual',
         signal: AbortSignal.timeout(25000),
         headers: {
           Authorization: 'Bearer ' + token,
@@ -28,12 +39,41 @@ export function api(token: string, write = false): Api {
         },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
-      if (method === 'GET' && i < 2 && [429, 502, 503, 504].includes(r.status)) {
-        await sleep(2000 * (i + 1));
-        continue;
+      if (r.ok) text = await r.text();
+    } catch (error) {
+      throw connectionFailure(method, path, error);
+    }
+    if (text === undefined) throw await githubFailure(method, path, r);
+    const operation = operationOf(method, path);
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      throw new GitHubFailure('invalid-response', operation, 'body');
+    }
+    if (data === null || typeof data !== 'object')
+      throw new GitHubFailure('invalid-response', operation, 'body');
+    if (!complete(operation, data))
+      throw new GitHubFailure('invalid-response', operation, 'fields');
+    return data;
+  }
+  return async (path, method = 'GET', body) => {
+    assert(method === 'GET' || write);
+    const started = Date.now();
+    for (let i = 0; ; i++) {
+      try {
+        return await send(path, method, body);
+      } catch (error) {
+        const wait = 2000 * (i + 1);
+        if (
+          method !== 'GET' ||
+          i >= 2 ||
+          !transient(error) ||
+          Date.now() - started + wait > retryWindow
+        )
+          throw error;
+        await clock.sleep(wait);
       }
-      if (!r.ok) throw await githubFailure(method, path, r);
-      return r.json();
     }
   };
 }
@@ -82,7 +122,7 @@ export async function source(
     const run = runs[0];
     assert(
       run?.head_sha === sha &&
-        run.head_repository.full_name === owner + '/' + repo &&
+        run.head_repository?.full_name === owner + '/' + repo &&
         run.event === 'push' &&
         run.head_branch === 'main' &&
         run.path === '.github/workflows/' + workflow,

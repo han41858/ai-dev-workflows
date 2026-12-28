@@ -1,4 +1,4 @@
-import { sharedFailure } from './diagnostics.ts';
+import { failure, sharedFailure } from './diagnostics.ts';
 import { appendFileSync } from 'node:fs';
 import { prefix, type Api } from './github.ts';
 import { isSha } from '../../src/policy.ts';
@@ -11,6 +11,7 @@ type Row = {
   engine?: Engine;
   changed?: boolean;
   manual?: boolean;
+  uncertain?: boolean;
   pr: string;
   opened?: number;
   history: string;
@@ -42,6 +43,13 @@ export function proposal(row: Row, pr?: { number: number; created_at: string }, 
       (row.public && Number.isSafeInteger(pr.number) ? ' #' + pr.number : '')
     : '없음';
   if (pr) row.opened = Date.parse(pr.created_at);
+}
+// A write whose result was not read back must not appear as a plain failure.
+export function uncertain(row: Row, error: unknown) {
+  const { code, operation, outcome } = failure(error);
+  if (outcome === 'unconfirmed' && operation === 'create-pull') row.pr = '확인 필요';
+  if (outcome === 'applied' || code === 'merge-result') row.uncertain = true;
+  if (outcome === 'unconfirmed' && operation === 'merge-pull') row.uncertain = true;
 }
 // merge() has verified both the resulting tree and the default branch tip.
 export function applied(row: Row) {
@@ -146,13 +154,15 @@ export function render(rows: Row[], now = Date.now()) {
     const elapsed = r.changed && r.opened && r.opened <= now ? now - r.opened : undefined;
     const status = r.manual
       ? '호출부 수동 확인 필요'
-      : r.changed === undefined
-        ? '조회 불가'
-        : !r.changed
-          ? '반영 완료'
-          : elapsed !== undefined && elapsed >= day
-            ? '장기 대기'
-            : '미반영';
+      : r.uncertain
+        ? '머지 결과 확인 필요'
+        : r.changed === undefined
+          ? '조회 불가'
+          : !r.changed
+            ? '반영 완료'
+            : elapsed !== undefined && elapsed >= day
+              ? '장기 대기'
+              : '미반영';
     const version = e && r.public ? short(e.pin) + ' → ' + short(e.target) : e ? '비공개' : '—';
     const age =
       elapsed === undefined

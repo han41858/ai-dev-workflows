@@ -9,11 +9,11 @@ import {
 import { candidates } from './rollout.ts';
 import { createHash } from 'node:crypto';
 import { guidanceChecks } from './guidance.ts';
-import { Blocked } from './diagnostics.ts';
+import { Blocked, diagnostic, GitHubFailure, rejected } from './diagnostics.ts';
 import { strict as assert } from 'node:assert';
-import { type Api, prefix, owner, engine, native, head, snapshot } from './github.ts';
+import { type Api, clock, prefix, owner, engine, native, head, snapshot } from './github.ts';
 import type { Files, Sources } from './plan.ts';
-import { isSha } from '../../src/policy.ts';
+import { isSha, positive } from '../../src/policy.ts';
 
 type CI = { workflow: string; jobs: string[] };
 export type Change = {
@@ -34,8 +34,8 @@ export function owned(pr: any, change: Change, ref: string) {
     pr.state === 'open' &&
     !pr.draft &&
     (!change.pat || (pr.title === title && pr.body?.startsWith(marker + '\n'))) &&
-    pr.user.login === change.actor &&
-    pr.head.repo.full_name === owner + '/' + change.repo &&
+    pr.user?.login === change.actor &&
+    pr.head.repo?.full_name === owner + '/' + change.repo &&
     pr.head.ref === ref &&
     pr.base.ref === change.branch &&
     pr.base.sha === change.base &&
@@ -62,6 +62,101 @@ async function writeTree(get: Api, path: string, baseTree: string, changes: File
   ).sha;
   assert(isSha(tree));
   return tree;
+}
+
+const absent = Symbol('absent');
+// Sends a write once. If its result is unknown, reads the actual state instead of sending again.
+// look returns the applied value, absent, or undefined when neither can be shown.
+async function settle<T>(
+  operation: string,
+  send: () => Promise<any>,
+  accept: (response: any) => T | undefined,
+  look: () => Promise<T | typeof absent | undefined>,
+): Promise<T> {
+  let cause: GitHubFailure;
+  try {
+    const value = accept(await send());
+    if (value !== undefined) return value;
+    cause = new GitHubFailure('invalid-response', operation, 'fields');
+  } catch (error) {
+    if (rejected(error)) throw error;
+    cause =
+      error instanceof GitHubFailure ? error : new GitHubFailure(diagnostic(error), operation);
+  }
+  // The request may still be running when its response is lost, so absence is read three times.
+  for (const wait of [0, 2000, 4000]) {
+    if (wait) await clock.sleep(wait);
+    let seen;
+    try {
+      seen = await look();
+    } catch (error) {
+      cause.readback = error;
+    }
+    if (seen === undefined) {
+      cause.outcome = 'unconfirmed';
+      throw cause;
+    }
+    if (seen !== absent) {
+      console.log({ code: 'write-confirmed', operation, cause: cause.code });
+      return seen as T;
+    }
+  }
+  cause.outcome = 'not-applied';
+  throw cause;
+}
+// undefined means that the branch does not exist. A longer name with this prefix is not it.
+async function tip(get: Api, path: string, ref: string): Promise<string | undefined> {
+  const refs = await get(path + 'git/matching-refs/heads/' + ref);
+  const found = refs.filter((r: any) => r.ref === 'refs/heads/' + ref);
+  if (found.length !== refs.length || found.length > 1) throw new Blocked('branch-exists');
+  if (found.length) assert(isSha(found[0].object?.sha));
+  return found[0]?.object.sha;
+}
+async function openPull(get: Api, c: Change, ref: string, sha: string) {
+  const path = prefix(c.repo);
+  return settle(
+    'create-pull',
+    () =>
+      get(path + 'pulls', 'POST', {
+        base: c.branch,
+        head: ref,
+        title,
+        body:
+          marker +
+          '\n' +
+          '관리 대상의 변경분만 반영합니다. 현재 커밋의 제품 CI와 호환성 검사를 확인하세요.',
+      }),
+    (pr) => (positive(pr?.number) ? pr : undefined),
+    async () => {
+      const pulls = await get(path + 'pulls?state=open&per_page=100');
+      const found = candidates(pulls, c.repo);
+      if (pulls.length >= 100 || found.length > 1) return;
+      if (!found.length) return absent;
+      return owned(found[0], c, ref) && found[0].head.sha === sha ? found[0] : undefined;
+    },
+  );
+}
+// An earlier run may have created the branch and stopped before its PR. Resume only from the
+// single commit this account made on the same base, and never after a person closed its PR.
+async function leftover(get: Api, c: Change, ref: string, sha: string) {
+  const path = prefix(c.repo);
+  const past = await get(path + 'pulls?state=all&head=' + owner + ':' + ref + '&per_page=100');
+  if (past.length) throw new Blocked('branch-exists');
+  const diff = await get(path + 'compare/' + c.base + '...' + sha);
+  const [commit] = diff.commits;
+  if (
+    diff.status !== 'ahead' ||
+    diff.total_commits !== 1 ||
+    diff.commits.length !== 1 ||
+    commit.sha !== sha ||
+    commit.parents.length !== 1 ||
+    commit.parents[0].sha !== c.base ||
+    commit.author?.login !== c.actor ||
+    commit.committer?.login !== c.actor ||
+    commit.commit.message !== title
+  )
+    throw new Blocked('branch-exists');
+  return { sha, tree: commit.commit.tree.sha as string };
 }
 
 type ComparedFile = { filename: string; sha: string };
@@ -151,9 +246,10 @@ export async function publish(
   let parent = c.base;
   let previous = '';
   let files: ComparedFile[] = [];
+  let left: Awaited<ReturnType<typeof leftover>> | undefined;
   if (pr) {
     if (
-      pr.user.login === c.actor &&
+      pr.user?.login === c.actor &&
       pr.base.ref === c.branch &&
       isSha(pr.head.ref.slice('sync/common-'.length)) &&
       (pr.head.ref !== ref || pr.base.sha !== c.base)
@@ -187,8 +283,8 @@ export async function publish(
     }
     previous = diff.commits.at(-1).commit.tree.sha;
   } else {
-    const refs = await get(path + 'git/matching-refs/heads/' + ref);
-    if (refs.length) throw new Blocked('branch-exists');
+    const existing = await tip(get, path, ref);
+    if (existing) left = await leftover(get, c, ref, existing);
   }
   await fresh(get, c, s);
   if (mergeOnly) {
@@ -206,22 +302,35 @@ export async function publish(
     const current = await get(path + 'pulls/' + pr.number);
     if (!owned(current, c, ref) || current.head.sha !== parent) throw new Blocked('pat-pr-changed');
   }
-  if (previous !== tree) {
+  if (left) {
+    // Another source version or a manual edit produces a different tree.
+    if (left.tree !== tree) throw new Blocked('branch-exists');
+    sha = left.sha;
+    pr = await openPull(get, c, ref, sha);
+  } else if (previous !== tree) {
     sha = (await get(path + 'git/commits', 'POST', { message: title, tree, parents: [parent] }))
       .sha;
     assert(isSha(sha));
-    if (pr) await get(path + 'git/refs/heads/' + ref, 'PATCH', { sha, force: false });
+    const moved = (r: any) => (r?.object?.sha === sha ? sha : undefined);
+    const now = (before?: string) => async () => {
+      const current = await tip(get, path, ref);
+      return current === sha ? sha : current === before ? absent : undefined;
+    };
+    if (pr)
+      await settle(
+        'update-ref',
+        () => get(path + 'git/refs/heads/' + ref, 'PATCH', { sha, force: false }),
+        moved,
+        now(parent),
+      );
     else {
-      await get(path + 'git/refs', 'POST', { ref: 'refs/heads/' + ref, sha });
-      pr = await get(path + 'pulls', 'POST', {
-        base: c.branch,
-        head: ref,
-        title,
-        body:
-          marker +
-          '\n' +
-          '관리 대상의 변경분만 반영합니다. 현재 커밋의 제품 CI와 호환성 검사를 확인하세요.',
-      });
+      await settle(
+        'create-ref',
+        () => get(path + 'git/refs', 'POST', { ref: 'refs/heads/' + ref, sha }),
+        moved,
+        now(),
+      );
+      pr = await openPull(get, c, ref, sha);
     }
   }
   if (!existing.length) observePR?.(pr, true);
@@ -230,10 +339,12 @@ export async function publish(
 }
 
 export function changesRequested(reviews: any[]) {
-  const latest = new Map<string | number, string>();
+  const latest = new Map<string, string>();
   for (const r of reviews) {
-    const reviewer = r?.user?.id ?? r?.user?.login;
-    if (!reviewer) {
+    const { id, login } = r?.user ?? {};
+    // One ID under two names is not the same reviewer.
+    const reviewer = JSON.stringify([id, login]);
+    if (!id && !login) {
       if (r?.state === 'CHANGES_REQUESTED') return true;
       continue;
     }
@@ -327,12 +438,25 @@ export async function merge(
   assert(owned(pr, p, p.ref) && pr.head.sha === p.sha, 'unowned-pr');
   if (pr.mergeable === null || pr.mergeable_state === 'unstable') return false;
   assert(pr.mergeable === true && pr.mergeable_state === 'clean', 'merge-policy');
-  const result = await get(path + 'pulls/' + p.number + '/merge', 'PUT', {
-    sha: p.sha,
-    merge_method: 'squash',
-  });
-  assert(result.merged && isSha(result.sha), 'merge-result');
-  assert((await get(path + 'git/commits/' + result.sha)).tree.sha === p.tree);
-  assert((await head(get, p.repo, p.branch)) === result.sha);
+  const merged = await settle(
+    'merge-pull',
+    () => get(path + 'pulls/' + p.number + '/merge', 'PUT', { sha: p.sha, merge_method: 'squash' }),
+    (r) => (r?.merged === true && isSha(r.sha) ? (r.sha as string) : undefined),
+    async () => {
+      const now = await get(path + 'pulls/' + p.number);
+      if (now.merged === false) return absent;
+      return now.merged === true && now.head?.sha === p.sha && isSha(now.merge_commit_sha)
+        ? now.merge_commit_sha
+        : undefined;
+    },
+  );
+  try {
+    assert((await get(path + 'git/commits/' + merged)).tree.sha === p.tree, 'merge-result');
+    assert((await head(get, p.repo, p.branch)) === merged, 'merge-result');
+  } catch (error) {
+    // The merge itself is confirmed. Only its verification failed.
+    if (error instanceof GitHubFailure) error.outcome = 'applied';
+    throw error;
+  }
   return true;
 }

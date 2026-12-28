@@ -180,7 +180,7 @@ function fixture(over = {}) {
     if (path.endsWith('git/trees')) return { sha: tree };
     if (path.endsWith('git/commits')) return { sha };
     if (path.includes('git/commits/')) return { tree: { sha: tree } };
-    if (path.endsWith('git/refs')) return {};
+    if (path.endsWith('git/refs')) return { ref: body.ref, object: { sha: body.sha } };
     if (path.includes('reviews?')) return over.reviews ?? [];
     if (path.endsWith('/merge')) return { merged: true, sha: old };
     if (path.endsWith('/pulls') || path.endsWith('/pulls/7')) return over.pr ?? pr;
@@ -651,7 +651,7 @@ test('PAT 지침 PR을 같은 브랜치에서 갱신하고 재실행은 새 커�
       }
       if (method === 'PATCH') {
         f.writes.push([method, path, data]);
-        return {};
+        return { ref: 'refs/heads/' + ref, object: { sha: data.sha } };
       }
       return f.get(path, method, data);
     };
@@ -751,7 +751,7 @@ test('이전 엔진 PR과 엔진·지침 동시 갱신 PR 모두 기존 트리�
       if (method === 'PATCH') {
         patched++;
         assert.equal(data.force, false);
-        return {};
+        return { ref: 'refs/heads/' + ref, object: { sha: data.sha } };
       }
       if (path.endsWith('git/commits')) return { sha: old };
       return f.get(path, method, data);
