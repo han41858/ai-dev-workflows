@@ -15,6 +15,7 @@ import { CommentStore, readSigned, signedComment } from './journal.ts';
 import {
   charge,
   hash,
+  interrupted,
   isSha,
   positive,
   proof,
@@ -71,8 +72,6 @@ type Snapshot = {
 };
 export type Checkpoint = Snapshot & { version: 3 };
 
-const interrupted = (status: State['status']) =>
-  ['failed', 'ci_failed', 'stopped', 'needs_human'].includes(status);
 const failureKinds = new Set(['environment', 'timeout', 'validation', 'model_step', 'unknown']);
 const repairPhases = new Set(['ci_repair', 'validation', 'review']);
 const repairResults = new Set(['pending', 'passed', 'failed', 'repeated', 'interrupted']);
