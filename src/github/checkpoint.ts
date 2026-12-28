@@ -562,9 +562,11 @@ export class CheckpointJournal extends CommentStore {
     op: Operation,
     run: () => Promise<T>,
     preflight?: () => Promise<boolean>,
+    // state joins the reservation. settled joins the confirmation of the write.
+    record?: { state?: State; settled?: State },
   ) {
     return singleWriter(this.api.repo, this.issue, async () => {
-      const started = await this.#begin(rt, op);
+      const started = await this.#begin(rt, op, 1, record?.state);
       if (!started) return { status: 'duplicate' } as const;
       const { model } = started;
       // Cancellation is only possible before the transport is entered.
@@ -621,7 +623,7 @@ export class CheckpointJournal extends CommentStore {
           /* GitHub may have applied the write. */
         }
       }
-      await this.#finish(rt);
+      await this.#finish(rt, record?.settled);
       return { status: 'confirmed', value } as const;
     });
   }
@@ -679,8 +681,8 @@ export class CheckpointJournal extends CommentStore {
     });
   }
 
-  async #finish(rt: Context) {
-    const c = this.#current(rt);
+  async #finish(rt: Context, settled?: State) {
+    let c = this.#current(rt);
     const e = c.execution;
     if (e.pending) {
       try {
@@ -699,6 +701,14 @@ export class CheckpointJournal extends CommentStore {
     delete e.pending;
     delete e.reservation;
     e.updatedAt = new Date().toISOString();
+    if (settled) {
+      const { head, base, pullNumber } = c.evidence;
+      compatible(
+        head === settled.head && base === settled.base && pullNumber === settled.pullNumber,
+      );
+      c = next(c, { ...settled, pending: undefined, updatedAt: e.updatedAt });
+      c.limit = limitFacts(settled, rt.config.limits);
+    }
     await this.#persist(c, rt.config.limits);
   }
 

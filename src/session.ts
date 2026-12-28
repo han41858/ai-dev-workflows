@@ -83,6 +83,11 @@ export abstract class Session {
     }
     await this.journal.save(this.s, this.config.limits);
   }
+  // A step shown only for progress. An engine that can store it with the next durable
+  // record overrides this, and must still save every fact that affects a resumption.
+  async mark(status: Status, phase: string) {
+    await this.save(status, phase);
+  }
   protected guardReader() {
     return this.repo;
   }
@@ -215,6 +220,8 @@ export abstract class Session {
     intent: Intent,
     send: () => Promise<void>,
     before?: () => Promise<unknown>,
+    // Stored in the same record that confirms the write. Never applied to an unconfirmed one.
+    settled?: Partial<State>,
   ): Promise<void>;
   beforeModel?: (kind: 'develop' | 'review', count: number) => Promise<void>;
   afterModel?: (known: boolean) => Promise<void>;

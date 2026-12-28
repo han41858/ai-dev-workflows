@@ -28,7 +28,41 @@ test('요청 수와 모델은 예약과 함께 저장하고 같은 단계를 다
         assert.equal(c.execution.reservation?.kind, kind);
     }
   }
-  assert.ok(rows.length <= 18, rows.length);
+  // Each write stores a fact that a resumption needs. A phase alone never causes one.
+  const facts = (c) => {
+    const { reservation, receipts, model, status, lastRepair } = c?.execution ?? {};
+    return {
+      reserved: reservation?.kind,
+      settled: receipts?.length ?? 0,
+      model,
+      waiting: status?.startsWith('waiting'),
+      lastRepair,
+      usage: c?.usage,
+      evidence: c?.evidence,
+    };
+  };
+  assert.deepEqual(
+    rows.map((c, i) => {
+      const now = facts(c),
+        last = facts(rows[i - 1]);
+      return Object.keys(now).filter((k) => JSON.stringify(now[k]) !== JSON.stringify(last[k]));
+    }),
+    [
+      ['waiting', 'usage', 'evidence'], // 승인·계획과 실행 횟수
+      ['reserved', 'usage', 'evidence'], // 개발 요청 예약과 기준
+      ['model'], // 개발 응답
+      ['reserved', 'settled', 'model'], // 응답 사용 확정
+      ['reserved', 'usage'], // 푸시 예약
+      ['reserved', 'settled', 'evidence'], // 푸시 결과와 검증 근거
+      ['reserved', 'usage'], // PR 예약
+      ['reserved', 'settled', 'evidence'], // PR 번호
+      ['reserved', 'usage'], // 리뷰 요청 예약
+      ['model'], // 리뷰 응답
+      ['reserved', 'settled', 'evidence'], // 리뷰 승인
+      ['reserved', 'usage'], // Draft 해제 예약
+      ['reserved', 'settled', 'model', 'waiting'], // 해제 결과와 CI 대기
+    ],
+  );
   assert.equal(rows.at(-1).usage.requests, 2);
   assert.equal(rows.at(-1).execution.receipts.length, 5);
 });
