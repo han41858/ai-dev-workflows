@@ -73,7 +73,9 @@ export function project(t, name, format = 'sha1') {
   api.writer = async (u) => u === 'maintainer';
   api.lastEdit = async () => null;
   // No batch is modelled here, so every fact stays unknown and is read over REST.
-  api.query = async () => ({ errors: [{}] });
+  const { query } = api;
+  api.query = async (body) =>
+    body.variables?.ids || body.variables?.owner ? { errors: [{}] } : query.call(api, body);
   api.list = async (path) => {
     if (path === '/issues/8/comments') return structuredClone(local.reports);
     if (path === '/issues/7/comments') return comment ? [comment] : [];
