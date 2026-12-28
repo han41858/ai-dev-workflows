@@ -82,6 +82,7 @@ test('독립 리뷰의 read_file만 현재 후보의 지정 파일을 요청할 
     config: policy([...routes, path, 'checks/data.bin', 'checks/missing']),
     guard: async () => ({}),
     save: async () => {},
+    mark: async () => {},
   };
   const ask = (mode) =>
     Development.prototype.ask.call({ ctx, work, model: { run: async (input) => input } }, mode, {});

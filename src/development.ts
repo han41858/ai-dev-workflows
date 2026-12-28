@@ -222,7 +222,10 @@ export class Development {
 
     this.answers = [];
     requireIndependent(s, this.answers);
-    await this.ctx.save(mode === 'review' ? 'reviewing' : 'developing', phase);
+    const status = mode === 'review' ? 'reviewing' : 'developing';
+    // A repair is charged before its request. The record must not wait for the reservation.
+    if (s.lastRepair?.result === 'pending') await this.ctx.save(status, phase);
+    else await this.ctx.mark(status, phase);
     const file = join(this.work.dir, 'AGENTS.md');
     const rules = existsSync(file) ? readFileSync(file, 'utf8') : '';
     const diff = s.head ? this.work.diff(s.base!, s.head) : '';
@@ -359,11 +362,12 @@ export class Development {
       message + '\n\nRefs #' + s.issue + '\n\nCo-authored-by: ' + name + '\n',
     );
     requireThat(isSha(sha), 'invalid_commit', '커밋을 확인할 수 없습니다.');
-    await ctx.guard(true, step);
+    // Stop early on a visible change. The write below repeats the full check before the push.
+    await ctx.guard(true, step ?? 'entry');
     if (s.pullNumber)
       requireThat((await ctx.pull()).state === 'open', 'pr_closed', 'PR이 닫혔습니다.');
     if (ctx.rt.ciAttempt && s.reviewed === s.validated) await ctx.failedCI();
-    await ctx.save('developing', 'publication');
+    await ctx.mark('developing', 'publication');
     await ctx.write(
       { kind: 'push', sha, previous: s.head ?? null, base },
       async () => {
@@ -488,8 +492,10 @@ export class Development {
           checks: c.checks.map(({ name, command }) => ({ name, command, result: 'passed' })),
         },
       });
-      await ctx.guard();
-      requireThat((await ctx.pull()).state === 'open', 'pr_closed', 'PR이 닫혔습니다.');
+      const reviewed = await ctx.pull();
+      requireThat(reviewed.state === 'open', 'pr_closed', 'PR이 닫혔습니다.');
+      // A passed draft gets the full check below before it is marked ready.
+      await ctx.guard(true, result.status === 'pass' && reviewed.draft ? 'review' : undefined);
       recordReview(ctx, result, this.work);
       if (result.status === 'pass') {
         s.reviewed = s.validated;
@@ -507,6 +513,7 @@ export class Development {
       await ctx.save('developing', 'revision');
       await this.develop('revision', blockers);
     }
+    s.queueAt ??= new Date().toISOString();
     if ((await ctx.pull()).draft) {
       await ctx.guard();
       let node: string;
@@ -518,10 +525,10 @@ export class Development {
         async () => {
           node = (await ctx.pull()).node_id;
         },
+        { status: 'waiting_merge', phase: 'ci', reasonCode: 'queued', model: undefined },
       );
       requireThat(!(await ctx.pull()).draft, 'uncertain_ready', 'Draft 해제 여부를 확인하세요.');
     }
-    s.queueAt ??= new Date().toISOString();
     await ctx.save('waiting_merge', 'ci', 'queued');
   }
   async revalidate() {

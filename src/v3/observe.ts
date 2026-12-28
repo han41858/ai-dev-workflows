@@ -140,7 +140,8 @@ async function events(r: Reader, n: number) {
   return rows;
 }
 
-async function graph(r: Reader, root: Json, body: boolean) {
+type Prefetch = (rows: Json[]) => Promise<unknown>;
+async function graph(r: Reader, root: Json, body: boolean, prefetch?: Prefetch) {
   const path = '/issues/' + root.number;
   const children = await r.list(path + '/sub_issues');
   if (root.sub_issues_summary)
@@ -199,8 +200,16 @@ async function graph(r: Reader, root: Json, body: boolean) {
         'dependency_order',
         '후속 작업에 의존합니다.',
       );
-      await visit(await dependency(issue(r, child)));
     }
+    // A listed row already carries the node id. Other references are read once first.
+    const waiting = issues.filter((child) => !nodes.has(child));
+    if (prefetch && waiting.length > 1) {
+      const rows = [];
+      for (const child of waiting)
+        rows.push(native.find((d) => d.number === child) ?? (await dependency(issue(r, child))));
+      await prefetch(rows);
+    }
+    for (const child of issues) await visit(await dependency(issue(r, child)));
     visiting.delete(n);
     nodes.set(n, { issue: item, issues, pulls: sorted(refs.pulls) });
   }
@@ -266,6 +275,7 @@ export async function observe(
   n: number,
   pr?: number,
   savedPreview = false,
+  prefetch?: Prefetch,
 ) {
   try {
     requireThat(
@@ -291,7 +301,7 @@ export async function observe(
       issue: root,
       base,
       events: history,
-      ...(await graph(r, root, c.dependencies?.body === true)),
+      ...(await graph(r, root, c.dependencies?.body === true, prefetch)),
       candidate: pr === undefined ? null : await candidate(r, c, pr, previewRequested),
     };
   } catch (error) {

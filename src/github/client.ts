@@ -66,6 +66,7 @@ function connectionCode(error: unknown) {
     : undefined;
 }
 export type Json = Record<string, any>;
+const senders = new WeakMap<RateLimitError, string>();
 export class GitHub {
   repo: string;
   token: string;
@@ -77,6 +78,8 @@ export class GitHub {
   role: 'reader' | 'publisher' = 'reader';
   restRemaining?: number;
   restReset?: number;
+  // When the secondary limit of each token ends. Clients of one execution share it.
+  #limits = new Map<string, number>();
   waits = 0;
   deadline = Date.now() + 30000;
   // Replaced in tests only.
@@ -105,6 +108,7 @@ export class GitHub {
     optional: boolean,
     query: boolean,
   ): Promise<any> {
+    this.#open(this.#limits.get(this.token) ?? 0);
     const graphql = path === '/graphql';
     const endpoint = graphql
       ? 'https://api.github.com/graphql'
@@ -297,7 +301,12 @@ export class GitHub {
         status,
         ok ? undefined : recovery(status, status >= 500 || !!rate),
       );
-    if (rate) throw rate;
+    if (rate) {
+      rate.refused = !read;
+      senders.set(rate, this.token);
+      this.hold(rate);
+      throw rate;
+    }
     if (optional && status === 404) return null;
     if (!ok)
       throw new Halt(
@@ -503,6 +512,76 @@ export class GitHub {
       '이슈 변경 시점을 확인하세요.',
     );
     return edit;
+  }
+  // A secondary limit covers every REST and GraphQL request of the same token, so nothing is
+  // sent until it ends. One of another token only forbids the GraphQL fallback here.
+  hold(error: RateLimitError) {
+    if (error.kind !== 'secondary') return;
+    const token = senders.get(error) ?? this.token;
+    this.#limits.set(token, Math.max(this.#limits.get(token) ?? 0, error.retryAt));
+  }
+  // A refusal of either client then counts for both, whichever step or handler sees it.
+  shareLimits(other: GitHub) {
+    for (const [token, until] of other.#limits)
+      this.#limits.set(token, Math.max(this.#limits.get(token) ?? 0, until));
+    other.#limits = this.#limits;
+  }
+  #open(until: number) {
+    if (until > this.wallNow()) throw new RateLimitError(until, 'secondary');
+  }
+  // Fallback for an existing bot comment when only the REST core quota is exhausted.
+  async commentBody(node: string, id: number, issue: number): Promise<string> {
+    this.#open(Math.max(0, ...this.#limits.values()));
+    const data = await this.query({
+      query: `query($id:ID!){rateLimit{cost} node(id:$id){... on IssueComment{
+     id fullDatabaseId body author{__typename login} issue{number} repository{nameWithOwner}
+    }}}`,
+      variables: { id: node },
+    });
+    const row = data.data?.node;
+    requireThat(
+      !data.errors && row && typeof row.body === 'string',
+      'api_contract',
+      '댓글 응답을 확인할 수 없습니다.',
+    );
+    requireThat(
+      row.id === node &&
+        String(row.fullDatabaseId) === String(id) &&
+        row.issue?.number === issue &&
+        row.repository?.nameWithOwner === this.repo &&
+        row.author?.__typename === 'Bot' &&
+        ['github-actions', 'github-actions[bot]'].includes(row.author.login),
+      'comment_changed',
+      '댓글의 대상과 작성자를 확인하세요.',
+    );
+    return row.body;
+  }
+  async replaceComment(node: string, id: number, issue: number, previous: string, body: string) {
+    const old = await this.commentBody(node, id, issue);
+    if (old === body) return;
+    requireThat(old === previous, 'stale_state', '이미 다른 실행이 상태를 갱신했습니다.');
+    let failure: { error: unknown } | undefined;
+    try {
+      const data = await this.send(
+        '/graphql',
+        'POST',
+        {
+          query:
+            'mutation($id:ID!,$body:String!){updateIssueComment(input:{id:$id,body:$body}){issueComment{id body}}}',
+          variables: { id: node, body },
+        },
+        false,
+        false,
+      );
+      const saved = data.data?.updateIssueComment?.issueComment;
+      if (!data.errors && saved?.id === node && saved.body === body) return;
+    } catch (error) {
+      failure = { error };
+    }
+    // Never resend. Only a read decides whether a lost or incomplete reply was applied.
+    if ((await this.commentBody(node, id, issue)) === body) return;
+    if (failure) throw failure.error;
+    throw new Halt('state_unconfirmed', '상태 댓글을 확인할 수 없습니다.');
   }
   async ready(node: string) {
     const data = await this.send(

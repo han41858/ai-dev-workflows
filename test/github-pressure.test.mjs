@@ -103,6 +103,8 @@ test('2차 한도, 한도 재발과 권한 거절, 쓰기 거절을 구분한다
     (e) => e instanceof RateLimitError && e.kind === 'secondary',
   );
   assert.equal(counts.summary().retryWaitMs, 2000);
+  await api.clock.sleep(60000);
+  api.deadline = api.wallNow() + 90000;
   await assert.rejects(api.call('/issues/7'), { code: 'github_403' });
   await assert.rejects(api.call('/pulls/7/merge', 'PUT', {}), { code: 'github_rate_limit' });
   assert.equal(counts.summary().total, 4);
@@ -202,6 +204,7 @@ test('GraphQL 부분 응답과 2차 한도는 200이어도 대기하고 mutation
     Response.json({ errors: [{ type: 'RATE_LIMITED' }] }),
   ]);
   await assert.rejects(api.lastEdit('a'), (e) => e.kind === 'secondary');
+  await api.clock.sleep(60000);
   await assert.rejects(api.ready('a'), (e) => e.kind === 'primary');
   assert.equal(calls.length, 2);
 });

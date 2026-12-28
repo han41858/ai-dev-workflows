@@ -1,9 +1,10 @@
-import { RateLimitError, requireRest } from './github/rate-limit.ts';
+import { RateLimitError, primaryLimit, requireRest } from './github/rate-limit.ts';
 import { unconditional } from './github/client.ts';
 import { completedIssues } from './github/completed.ts';
 import { dispatchInput } from './outcome.ts';
 import { CheckpointJournal } from './github/checkpoint.ts';
-import { current, dispatchKey } from './v3/live.ts';
+import { current, dispatchKey, observationReader, prefetchPulls } from './v3/live.ts';
+import { prefetchIssues, requireRecords, seedsOf } from './github/batch.ts';
 import { completion } from './v3/completion.ts';
 import {
   botComments,
@@ -84,7 +85,17 @@ async function mayClose(repo: GitHub, path: string, children: Json[]) {
     if ((await repo.list('/issues/' + c.number + '/events')).some(released)) return true;
   return false;
 }
-export async function summarize(repo: GitHub, c: Policy, key: string, policy: string, id: number) {
+// A scan may share its observation for the progress table. Closing never relies on it.
+export async function summarize(
+  repo: GitHub,
+  c: Policy,
+  key: string,
+  policy: string,
+  id: number,
+  scan?: GitHub,
+) {
+  const reader = scan ?? observationReader(repo);
+  const closing = c.dependencies?.githubCompletion === true;
   const path = '/issues/' + id;
   async function read() {
     const parent = await repo.call(path);
@@ -123,14 +134,9 @@ export async function summarize(repo: GitHub, c: Policy, key: string, policy: st
   }
   const plan = await read();
   if (!plan) return;
-  const rows = [];
-  let done = 0,
-    eligible = 0;
-  for (const child of [...plan.children].reverse()) {
-    const compatibility = child.state === 'closed' && c.dependencies?.githubCompletion === true;
-    let source, record;
-    const result = await completion(
-      repo,
+  const assess = async (from: GitHub, child: Json) =>
+    completion(
+      from,
       c,
       key,
       policy,
@@ -138,6 +144,18 @@ export async function summarize(repo: GitHub, c: Policy, key: string, policy: st
       'close_parent',
       plan.grant ? plan.order : undefined,
     );
+  const prefetch = async (from: GitHub, children: Json[]) => {
+    await prefetchIssues(repo, children, seedsOf(from)!);
+    await prefetchPulls(repo, from, children, key, closing);
+  };
+  await prefetch(reader, plan.children);
+  const rows = [];
+  let done = 0,
+    eligible = 0;
+  for (const child of [...plan.children].reverse()) {
+    const compatibility = child.state === 'closed' && c.dependencies?.githubCompletion === true;
+    let source, record;
+    const result = await assess(reader, child);
     if (!result.source && result.reason === 'checkpoint_legacy') {
       rows.unshift('- #' + child.number + ' · 이전 기록 수동 확인 필요');
       continue;
@@ -148,7 +166,8 @@ export async function summarize(repo: GitHub, c: Policy, key: string, policy: st
     }
     source = result.source;
     if (result.allowed) eligible++;
-    if (!source) record = (await new CheckpointJournal(repo, child.number, key).load())?.execution;
+    if (!source)
+      record = (await new CheckpointJournal(reader, child.number, key).load())?.execution;
     if (source) done++;
     let status: string;
     if (source === 'engine') status = '완료';
@@ -190,6 +209,14 @@ export async function summarize(repo: GitHub, c: Policy, key: string, policy: st
     )
   )
     return;
+  if (scan) {
+    const fresh = observationReader(repo);
+    await unconditional(async () => {
+      await prefetch(fresh, current.children);
+      for (const child of current.children) if (!(await assess(fresh, child)).allowed) eligible = 0;
+    });
+    if (!eligible) return;
+  }
   const latest = await repo.call(
     '/contents/.github/ai-development.json?ref=' + encodeURIComponent(c.base),
   );
@@ -239,13 +266,23 @@ async function reserveDispatch(repo: GitHub, id: number, token: string, now: num
     { body },
   );
   requireThat(saved?.body === body, 'dispatch_record', '후속 요청 기록을 확인하세요.');
-  return async (retryAt: number) => {
-    const match = await unconditional(() => repo.list(path));
-    const row = botComments(match, (x) => x === body);
-    if (row.length === 1 && row[0].id === saved.id && positive(saved.id))
-      await repo.call('/issues/comments/' + saved.id, 'PATCH', {
-        body: prefix + 'retry-' + retryAt + ' -->\nGitHub 한도 초기화 후 다시 대조합니다.',
+  return async (limit: RateLimitError) => {
+    // A secondary refusal forbids every further request until then. The reservation stays.
+    if (limit.kind === 'secondary' && limit.retryAt > repo.wallNow()) throw limit;
+    const waiting =
+      prefix + 'retry-' + limit.retryAt + ' -->\nGitHub 한도 초기화 후 다시 대조합니다.';
+    try {
+      const match = await unconditional(() => repo.list(path));
+      const row = botComments(match, (x) => x === body);
+      if (row.length === 1 && row[0].id === saved.id && positive(saved.id))
+        await repo.call('/issues/comments/' + saved.id, 'PATCH', { body: waiting });
+    } catch (error) {
+      if (!primaryLimit(error) || !positive(saved.id) || !saved.node_id) throw error;
+      // The receipt read back above identifies the comment. GraphQL has its own quota.
+      await repo.replaceComment(saved.node_id, saved.id, id, body, waiting).catch(() => {
+        throw error;
       });
+    }
   };
 }
 
@@ -280,7 +317,30 @@ export async function reconcileV3(
       }
     }
   }
-  const { done: completed, beforeRead } = await completedIssues(repo, issues.values(), key);
+  const running = (id: number) =>
+    runs.some(
+      (r) =>
+        r.head_branch === c.base &&
+        r.display_title?.match(/이슈 #(\d+)\b/)?.[1] === String(id) &&
+        r.status !== 'completed',
+    );
+  // One observation for the whole scan. It only decides whether to wake a run, which checks
+  // everything again. Receipts, comments and closures below read GitHub directly.
+  const reader = observationReader(repo);
+  const seeds = seedsOf(reader)!;
+  const active = [...issues.values()].filter(
+    (x) => x.state === 'open' && !has(x, 'ai:stop') && !running(x.number),
+  );
+  for (const x of active) seeds.tried.add('issue:' + x.number);
+  const { done: completed, beforeRead } = await completedIssues(
+    repo,
+    issues.values(),
+    key,
+    active,
+    seeds,
+  );
+  requireRecords(repo, active, seeds);
+  await prefetchPulls(repo, reader, active, key, false);
   const sent: number[] = [];
   let errors = 0;
   summary(
@@ -293,20 +353,13 @@ export async function reconcileV3(
         note('중단 유지');
         continue;
       }
-      if (
-        runs.some(
-          (r) =>
-            r.head_branch === c.base &&
-            r.display_title?.match(/이슈 #(\d+)\b/)?.[1] === String(id) &&
-            r.status !== 'completed',
-        )
-      ) {
+      if (running(id)) {
         note('이미 실행 중');
         continue;
       }
       if (completed.has(id)) continue;
       beforeRead(id);
-      const state = await new CheckpointJournal(repo, id, key).load();
+      const state = await new CheckpointJournal(reader, id, key).load();
       if (!state) {
         note(
           '서명된 상태가 없습니다. 기존 작업과 사용량을 확인한 뒤 필요한 경우 개발 라벨을 다시 부여하세요.',
@@ -331,6 +384,7 @@ export async function reconcileV3(
         },
         state,
         false,
+        { reader },
       );
       // These verdicts change nothing on GitHub, so one run has to record them.
       const failed =
@@ -376,14 +430,13 @@ export async function reconcileV3(
           },
         });
       } catch (error) {
-        if (error instanceof RateLimitError) await defer(error.retryAt);
+        if (error instanceof RateLimitError) await defer(error);
         throw error;
       }
       sent.push(id);
       note(d.reason + ' · 재확인 요청');
     } catch (error) {
       if (error instanceof RateLimitError) throw error;
-      if (error instanceof Halt && error.code === 'completion_unverified') throw error;
       if (error instanceof Halt && error.code === 'checkpoint_legacy') {
         note('이전 실행 기록을 수동으로 확인하세요.');
         continue;
@@ -397,7 +450,7 @@ export async function reconcileV3(
     if (!positive(parent.number) || parent.pull_request) continue;
     try {
       if (parent.sub_issues_summary?.total > 0 || (c.sequential && has(parent, 'ai:sequential')))
-        await summarize(repo, c, key, policy, parent.number);
+        await summarize(repo, c, key, policy, parent.number, reader);
     } catch (error) {
       if (error instanceof RateLimitError) throw error;
       errors++;

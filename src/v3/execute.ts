@@ -2,12 +2,12 @@ import { RateLimitError, requireRest } from '../github/rate-limit.ts';
 import { unconditional } from '../github/client.ts';
 import { CheckpointJournal, type Checkpoint } from '../github/checkpoint.ts';
 import { scope } from '../dependencies.ts';
-import { Session } from '../session.ts';
+import { Session, type Phase } from '../session.ts';
 import { Development, verifiedProgress, type Hooks } from '../development.ts';
 import { charge, Halt, proof, requireThat, positive, type State, type Intent } from '../policy.ts';
-import { observationReader, current, dispatchKey, type Execution } from './live.ts';
+import { observationReader, current, dispatchKey, type Execution, type Proofs } from './live.ts';
 import { publishReview } from '../review-report.ts';
-import { profileFor, type Step } from '../model/profile.ts';
+import { profileFor } from '../model/profile.ts';
 import { ModelHold } from '../model/hold.ts';
 import { resultError } from '../model/result-error.ts';
 import { failureKind, GithubUnavailable, reportError, reportHalt } from '../diagnostic.ts';
@@ -50,12 +50,13 @@ function state(rt: Execution, c: Checkpoint | null, live: Live): State {
 class IssueSession extends Session {
   book: CheckpointJournal;
   policies?: Map<string, string>;
+  proofs?: Proofs;
   private verified?: string;
   protected override async verifyPolicy(repo: GitHub) {
     // When the plan is present, current() verifies policy against its observed base.
     if (!this.s.plan) await super.verifyPolicy(repo);
   }
-  private stamp(issue: Json, step?: Step) {
+  private stamp(issue: Json, step?: Phase) {
     return step && this.s.plan
       ? JSON.stringify([
           step,
@@ -71,6 +72,13 @@ class IssueSession extends Session {
         ])
       : undefined;
   }
+  // current() has just checked the complete plan, authorizations and edit history. Re-read only
+  // the target instead of repeating that observation. Unless the caller names the same phase
+  // again, the next guard is a full check.
+  async begin(live: Live, verifyHead = true, step: Phase = 'entry') {
+    this.verified = this.stamp(live.issue, step);
+    return this.guard(verifyHead, step);
+  }
   async beginPhase(live: Live) {
     const { action } = live.decision;
     const step =
@@ -81,12 +89,10 @@ class IssueSession extends Session {
           : action === 'repair'
             ? 'ci_repair'
             : undefined;
-    // current() has just checked the complete plan, authorizations and edit history.
-    this.verified = this.stamp(live.issue, step);
-    await this.guard(true, step);
+    await this.begin(live, true, step);
   }
-  protected override async verifyPreflight(repo: GitHub, issue: Json, step?: Step) {
-    // Only model turns opt in. Never carry a grant or dependency decision across a write.
+  protected override async verifyPreflight(repo: GitHub, issue: Json, step?: Phase) {
+    // Only named phases opt in. Never carry a grant or dependency decision across a write.
     const stamp = this.stamp(issue, step);
     if (stamp && stamp === this.verified) return;
     this.verified = undefined;
@@ -105,7 +111,7 @@ class IssueSession extends Session {
     this.afterModel = async (known) => book.endModel(rt, id, known, s);
   }
   protected override guardReader() {
-    return observationReader(this.repo);
+    return observationReader(this.repo, this.proofs);
   }
   override async plan(_issue: Json, reader = this.guardReader()) {
     const last = this.book.last;
@@ -128,21 +134,47 @@ class IssueSession extends Session {
         decision.reason !== 'state_conflict',
     };
   }
-  override async write(intent: Intent, send: () => Promise<void>, before?: () => Promise<unknown>) {
+  // The next reservation or durable save carries it. A failure still saves the whole state.
+  override async mark(status: State['status'], phase: string) {
+    const { s } = this;
+    s.status = status;
+    s.phase = phase;
+    delete s.failureKind;
+    delete s.reasonCode;
+    delete s.reasonDetailCode;
+    delete s.reason;
+    delete s.model;
+  }
+  override async write(
+    intent: Intent,
+    send: () => Promise<void>,
+    before?: () => Promise<unknown>,
+    settled?: Partial<State>,
+  ) {
     await before?.();
     const { s, rt, book } = this;
     const key = 'write_' + intent.kind;
     const sequence = (s.counts[key] ?? 0) + 1;
-    const result = await book.perform(rt, { ...intent, sequence }, send);
+    const after: State = { ...s, ...settled, counts: { ...s.counts, [key]: sequence } };
+    if (intent.kind === 'push') {
+      after.base = intent.base;
+      after.head = intent.sha;
+      after.validated = proof(intent.base, intent.sha);
+      delete after.reviewed;
+      delete after.preview;
+    }
+    const result = await book.perform(rt, { ...intent, sequence }, send, undefined, {
+      state: intent.kind === 'close' ? undefined : s,
+      settled: settled || intent.kind === 'push' ? after : undefined,
+    });
     requireThat(result.status === 'confirmed', 'duplicate', '이미 처리한 요청입니다.');
     s.counts[key] = sequence;
     if (intent.kind === 'push') {
-      s.base = intent.base;
-      s.head = intent.sha;
-      s.validated = proof(intent.base, intent.sha);
+      s.base = after.base;
+      s.head = after.head;
+      s.validated = after.validated;
       delete s.reviewed;
       delete s.preview;
-      await this.save();
     } else if (intent.kind === 'pr') s.pullNumber = (await load(book))!.evidence.pullNumber;
   }
 }
@@ -222,8 +254,9 @@ async function work(ctx: IssueSession, live: Live, hooks: Hooks) {
 async function merge(ctx: IssueSession, live: Live) {
   const { s, rt, book } = ctx;
   const { head, base, pull } = live.decision.target;
-  await ctx.guard();
-  await ctx.save('waiting_merge', 'merge');
+  // The full check runs again below, after the reservation and just before the transport.
+  await ctx.begin(live);
+  await ctx.mark('waiting_merge', 'merge');
   const approved = await load(book);
   const outcome = await book.perform(
     rt,
@@ -250,6 +283,7 @@ async function merge(ctx: IssueSession, live: Live) {
         pubBefore === ctx.pub.waits
       );
     },
+    { state: s },
   );
   return outcome.status === 'confirmed';
 }
@@ -265,6 +299,7 @@ export async function execute(rt: Execution, stage: Stage, hooks: Hooks = {}) {
     'target',
     '실행 대상을 확인하세요.',
   );
+  repo.shareLimits(rt.pub);
   const book = new CheckpointJournal(repo, issue, key);
   try {
     const run = () => advance(rt, stage, hooks, book);
@@ -290,6 +325,7 @@ function waiting(rt: Execution): Live['decision'] {
 async function advance(rt: Execution, stage: Stage, hooks: Hooks, book: CheckpointJournal) {
   const { repo, issue } = rt;
   const policies = stage === 'merge' ? undefined : new Map<string, string>();
+  const proofs: Proofs | undefined = stage === 'merge' ? undefined : new Map();
   book.trace = rt.trace;
   let task = rt;
   for (let step = 0; step < 8; step++) {
@@ -304,7 +340,7 @@ async function advance(rt: Execution, stage: Stage, hooks: Hooks, book: Checkpoi
       await book.abandon(rt, rt.abandon, rt.actor);
       return (await current({ ...rt, resume: false }, await load(book), false)).decision;
     }
-    const live = await current(task, c, stage === 'merge', { policies });
+    const live = await current(task, c, stage === 'merge', { policies, proofs });
     const d = live.decision;
     if (
       step === 0 &&
@@ -380,6 +416,7 @@ async function advance(rt: Execution, stage: Stage, hooks: Hooks, book: Checkpoi
     if (!d.target.plan || !d.target.approval || d.reason === 'sequence_changed') return d;
     const ctx = new IssueSession(task, book, state(task, c, live));
     ctx.policies = policies;
+    ctx.proofs = proofs;
     const s = ctx.s;
     if (d.action === 'hold' || d.action === 'wait' || d.action === 'human') {
       if (c && d.reason === 'manual_merge' && (confirmed || s.reasonCode !== 'manual_merge'))
@@ -431,7 +468,7 @@ async function advance(rt: Execution, stage: Stage, hooks: Hooks, book: Checkpoi
       continue;
     }
     if (d.action === 'close') {
-      await ctx.guard(false);
+      await ctx.begin(live, false);
       // Reserve and confirm the close, including both signed comment updates.
       requireRest(repo, 8);
       await ctx.write({ kind: 'close', sha: s.head! }, async () => {
