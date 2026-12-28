@@ -1,8 +1,9 @@
-import { RateLimitError } from './rate-limit.ts';
+import { RateLimitError, primaryLimit } from './rate-limit.ts';
 import { engineLines } from './engine-trace.ts';
 import type { Checkpoint } from './checkpoint.ts';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import {
+  Halt,
   requireThat,
   positive,
   summaryStatus,
@@ -287,6 +288,7 @@ export class CommentStore {
   issue: number;
   key: string;
   id?: number;
+  node?: string;
   last?: string;
   constructor(api: GitHub, issue: number, key: string) {
     requireThat(key?.length >= 32, 'state_key', '상태 서명 키를 확인하세요.');
@@ -301,10 +303,24 @@ export class CommentStore {
     requireThat(matches.length < 2, 'duplicate_state', '중복 상태 댓글을 확인하세요.');
     return matches[0];
   }
+  // Only an existing comment can be saved this way. Its identity was read over REST.
+  async #graph<T>(error: unknown, run: (node: string, id: number) => Promise<T>) {
+    if (!primaryLimit(error) || !this.id || !this.node) throw error;
+    try {
+      return await run(this.node, this.id);
+    } catch (other) {
+      if (other instanceof Halt && ['stale_state', 'comment_changed'].includes(other.code))
+        throw other;
+      throw error;
+    }
+  }
   protected async publish(makeBody: () => string, retry = true): Promise<void> {
     const target = this.id ? '/issues/comments/' + this.id : '/issues/' + this.issue + '/comments';
-    const old = await unconditional(() => (this.id ? this.api.call(target) : this.find()));
-    requireThat(old?.body === this.last, 'stale_state', '이미 다른 실행이 상태를 갱신했습니다.');
+    const old = await unconditional(() => (this.id ? this.api.call(target) : this.find())).then(
+      (row) => row?.body,
+      (error) => this.#graph(error, (node, id) => this.api.commentBody(node, id, this.issue)),
+    );
+    requireThat(old === this.last, 'stale_state', '이미 다른 실행이 상태를 갱신했습니다.');
     const body = makeBody();
     if (body === this.last) return;
     const matches = (row?: Json) =>
@@ -318,7 +334,25 @@ export class CommentStore {
     }
     // A lost or incomplete response does not decide whether the comment was written.
     if (!matches(written)) {
-      written = await unconditional(() => this.find());
+      const settle = async (error: unknown) => {
+        await this.#graph(error, async (node, id) => {
+          // Only an explicit refusal may be written again.
+          if (failure?.error instanceof RateLimitError)
+            await this.api.replaceComment(node, id, this.issue, this.last!, body);
+          else
+            requireThat(
+              (await this.api.commentBody(node, id, this.issue)) === body,
+              'state_unconfirmed',
+              '상태 댓글을 확인할 수 없습니다.',
+            );
+        });
+        this.last = body;
+      };
+      try {
+        written = await unconditional(() => this.find());
+      } catch (error) {
+        return settle(error);
+      }
       if (failure && !matches(written)) {
         const error = failure.error;
         if (
@@ -330,7 +364,7 @@ export class CommentStore {
           written?.id === this.id
         )
           return this.publish(() => body, false);
-        throw error;
+        return settle(error);
       }
     }
     requireThat(
@@ -339,6 +373,7 @@ export class CommentStore {
       '상태 댓글을 확인할 수 없습니다.',
     );
     this.id = written.id;
+    this.node = written.node_id ?? this.node;
     this.last = written.body;
   }
 }
