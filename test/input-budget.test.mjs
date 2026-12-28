@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createModels } from '../src/model/models.mjs';
+import { inputMeter } from '../src/model/input-budget.mjs';
 import { createModelUsageTracker } from '../src/model/model-usage.mjs';
 import { explorer } from '../src/workspace.ts';
 import { parsePolicy } from '../src/policy.ts';
@@ -502,3 +503,183 @@ for (const agent of ['codex', 'claude']) {
     assert.equal(tight.bodies.length, 1);
   });
 }
+
+// Drives the meter directly. Each call reports only what that call added to the counters.
+function metered() {
+  const meter = inputMeter('', 1);
+  const size = Buffer.byteLength;
+  const read = () => structuredClone(meter.snapshot(false)(0, 0).tools);
+  return {
+    read,
+    call(name, args, result) {
+      const before = read()[name];
+      meter.tool(name, args, result, result, true);
+      const after = read()[name];
+      const added = (key) => after[key] - (before?.[key] ?? 0);
+      const [repeatCalls, repeatBytes, overlapCalls, overlapBytes] = [
+        'repeatCalls',
+        'repeatBytes',
+        'overlapCalls',
+        'overlapBytes',
+      ].map(added);
+      assert.equal(added('bytes'), size(result));
+      assert.ok(repeatBytes + overlapBytes <= size(result), '중복량이 반환량을 넘지 않는다');
+      assert.ok(repeatCalls + overlapCalls <= 1, '한 호출은 한 종류로만 센다');
+      return [repeatCalls, repeatBytes, overlapCalls, overlapBytes];
+    },
+  };
+}
+const none = [0, 0, 0, 0];
+const file = (line, count) => ({ path: 'a.txt', line, count });
+const size = Buffer.byteLength;
+
+test('중복 집계: 동일 범위, 부분 겹침, 서로 다른 범위를 UTF-8 바이트로 구분한다', () => {
+  const source = '가나\nabc\n12 숫자로 시작\n\n끝😀';
+  const lookup = explorer('examples/manual', policy, source);
+  const { call, read } = metered();
+  const at = (line, count) =>
+    call('read_diff', { line, count }, lookup('read_diff', { line, count }));
+  assert.deepEqual(at(1, 2), none);
+  assert.deepEqual(at(3, 1), none);
+  // Only line 2 and 3 were returned before. The newline between rows is not counted.
+  assert.deepEqual(at(2, 3), [0, 0, 1, size('2 abc') + size('3 12 숫자로 시작')]);
+  // Same request again, after a partial overlap: the whole result, newlines included.
+  assert.deepEqual(at(2, 3), [1, size('2 abc\n3 12 숫자로 시작\n4 '), 0, 0]);
+  assert.deepEqual(at(5, 1), none);
+  // The same rows through other arguments are an overlap, counted once per row.
+  assert.deepEqual(at(-1, 1), [0, 0, 1, size('5 끝😀')]);
+  assert.deepEqual(at(1, null), [0, 0, 1, size(lookup('read_diff', { line: 1 })) - 4]);
+  assert.deepEqual(at(1, 150), [1, size(lookup('read_diff', { line: 1 })), 0, 0]);
+  assert.deepEqual(at(99, 1), none);
+  assert.deepEqual(at(99, 1), [1, 0, 0, 0]);
+  assert.equal(read().read_diff.repeatCalls, 3);
+});
+
+test('중복 집계: 내용이 바뀐 줄은 길이가 같아도 세지 않는다', () => {
+  const { call } = metered();
+  assert.deepEqual(call('read_file', file(1, 2), '1 가나\n2 abc'), none);
+  // Other arguments, same length, different text.
+  assert.deepEqual(call('read_file', file(1, 1), '1 다라'), none);
+  // Same arguments, one of two rows changed: still a repeated call, one duplicate row.
+  assert.deepEqual(call('read_file', file(1, 2), '1 마바\n2 abc'), [1, 5, 0, 0]);
+  assert.deepEqual(call('read_file', file(1, 2), '1 xx\n2 yy'), [1, 0, 0, 0]);
+  // Rows of a changed repeat are remembered, and an earlier version still counts.
+  assert.deepEqual(call('read_file', file(2, 1), '2 yy'), [0, 0, 1, 4]);
+  assert.deepEqual(call('read_file', file(-1, 1), '2 abc'), [0, 0, 1, 5]);
+  assert.deepEqual(call('read_file', file(1, 2), '1 가나\n2 abc'), [
+    1,
+    size('1 가나\n2 abc'),
+    0,
+    0,
+  ]);
+  // Another file or tool never shares rows.
+  assert.deepEqual(call('read_file', { ...file(1, 2), path: 'b.txt' }, '1 가나'), none);
+  assert.deepEqual(call('read_diff', { line: 1, count: 2 }, '1 가나'), none);
+});
+
+test('중복 집계: 한 결과 안에서 되풀이된 줄은 이전 반환과의 중복이 아니다', () => {
+  const { call } = metered();
+  assert.deepEqual(call('read_file', file(1, 2), '1 가\n1 가'), none);
+  assert.deepEqual(call('read_file', file(1, 1), '1 가'), [0, 0, 1, 5]);
+});
+
+test('중복 집계: 검색과 목록은 같은 요청의 같은 결과만 센다', () => {
+  for (const name of ['search_text', 'list_files']) {
+    const { call } = metered();
+    assert.deepEqual(call(name, { query: '가', offset: 0 }, 'a:1 가'), none);
+    assert.deepEqual(call(name, { query: '가', offset: 0 }, 'a:1 가'), [1, size('a:1 가'), 0, 0]);
+    assert.deepEqual(call(name, { query: '가', offset: 80 }, 'a:1 가'), none);
+    assert.deepEqual(call(name, { query: '가', offset: 0 }, 'b:1 나'), [1, 0, 0, 0]);
+  }
+});
+
+test('중복 집계: 글자 수 상한에서 잘린 마지막 줄은 실제 반환한 접두부만 센다', () => {
+  for (const [char, prefix] of [
+    ['한', ''],
+    ['😀', ''],
+    // An odd offset makes the cap split a surrogate pair.
+    ['😀', 'a'],
+  ]) {
+    const first = 'x'.repeat(17999);
+    const long = prefix + char.repeat(25000);
+    const lookup = explorer('examples/manual', policy, first + '\n' + long);
+    const get = (line, count) => lookup('read_diff', { line, count });
+    const both = get(1, 2),
+      alone = get(2, 1);
+    assert.equal(both.length, 24000);
+    assert.equal(alone.length, 24000);
+    const cut = both.split('\n')[1];
+    // Whole characters shared by the two UTF-8 results.
+    const [a, b] = [Buffer.from(cut), Buffer.from(alone)];
+    let shared = 0;
+    while (shared < a.length && a[shared] === b[shared]) shared++;
+    for (const order of [
+      [both, alone],
+      [alone, both],
+    ]) {
+      const { call } = metered();
+      assert.deepEqual(call('read_diff', { line: 1 }, order[0]), none);
+      assert.deepEqual(call('read_diff', { line: 2 }, order[1]), [0, 0, 1, shared]);
+    }
+  }
+  // Cut inside the line number: there is no complete row to compare.
+  const { call } = metered();
+  assert.deepEqual(call('read_file', file(9, 2), '9 a\n1'), none);
+  assert.deepEqual(call('read_file', file(1, 1), '1 b'), none);
+});
+
+test('중복 집계: 합성 조회 이력에서 줄 단위로 다시 센 값과 일치한다', () => {
+  let seed = 127;
+  const pick = (n) => (seed = (seed * 48271) % 2147483647) % n;
+  const words = ['가', '나다', 'ab', '12 ', '😀', ''];
+  const lines = Array.from({ length: 12 }, () => words[pick(6)] + '|' + pick(3) + '|');
+  const { call, read } = metered();
+  const rows = new Set(),
+    results = new Map();
+  let total = 0,
+    expected = 0;
+  for (let i = 0; i < 400; i++) {
+    if (pick(5) === 0) lines[pick(12)] = words[pick(6)] + '|' + pick(3) + '|';
+    const args = { path: 'a', line: pick(12) + 1, count: pick(6) + 1 };
+    const result = explorer('examples/manual', policy, lines.join('\n'))('read_diff', args);
+    const key = args.line + ':' + args.count;
+    const same = results.get(key)?.has(result);
+    const known = result.split('\n').filter((row) => rows.has(row));
+    const bytes = same ? size(result) : known.reduce((sum, row) => sum + size(row), 0);
+    assert.deepEqual(
+      call('read_file', args, result),
+      results.has(key) ? [1, bytes, 0, 0] : [0, 0, +(bytes > 0), bytes],
+    );
+    results.set(key, (results.get(key) ?? new Set()).add(result));
+    for (const row of result.split('\n')) rows.add(row);
+    total += size(result);
+    expected += bytes;
+  }
+  const stats = read().read_file;
+  assert.equal(stats.bytes, total);
+  assert.equal(stats.repeatBytes + stats.overlapBytes, expected);
+  assert.ok(expected < total);
+});
+
+test('중복 집계: 생략된 이전 결과를 다시 조회해도 실행 누적 기준의 반복으로 센다', async () => {
+  const run = scenario('codex', 'development', 70000, [readA, readB, readB, readA, finish], big());
+  await run.go();
+  const last = run.logs.at(-1).inputBudget;
+  assert.ok(last.compactedResults > 0);
+  const { calls, bytes, repeatCalls, repeatBytes, overlapBytes } = last.tools.read_diff;
+  assert.deepEqual([calls, repeatCalls, overlapBytes], [4, 2, 0]);
+  assert.equal(repeatBytes, 24000 + 18002);
+  assert.equal(bytes, repeatBytes * 2);
+  // Counters keep their names and types, and no returned text leaves the run.
+  assert.deepEqual(Object.keys(last.tools.read_diff), [
+    'calls',
+    'bytes',
+    'jsonBytes',
+    'repeatCalls',
+    'repeatBytes',
+    'overlapCalls',
+    'overlapBytes',
+  ]);
+  assert.ok(Object.values(last.tools.read_diff).every(Number.isSafeInteger));
+  assert.doesNotMatch(JSON.stringify(run.logs), /aaaa|bbbb/);
+});
