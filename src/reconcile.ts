@@ -190,7 +190,19 @@ export async function summarize(
     '/contents/.github/ai-development.json?ref=' + encodeURIComponent(c.base),
   );
   if (hash(Buffer.from(latest.content, 'base64').toString()) !== policy) return;
-  await repo.call(path, 'PATCH', { state: 'closed', state_reason: 'completed' });
+  const closed = (item?: Json) =>
+    item?.number === id && item.state === 'closed' && item.state_reason === 'completed';
+  let failure: { error: unknown } | undefined;
+  try {
+    if (closed(await repo.call(path, 'PATCH', { state: 'closed', state_reason: 'completed' })))
+      return;
+  } catch (error) {
+    failure = { error };
+  }
+  // Read the parent once instead of trusting or resending an unconfirmed write.
+  if (closed(await repo.call(path))) return;
+  if (failure) throw failure.error;
+  throw new Halt('close_unconfirmed', '상위 이슈의 완료 종료를 확인하세요.');
 }
 
 // The serialized reconciler owns only this receipt. It never edits an issue checkpoint.

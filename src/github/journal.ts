@@ -266,6 +266,12 @@ export class CommentStore {
   }
   async find() {
     const list = await this.api.list('/issues/' + this.issue + '/comments');
+    // A row without its body cannot prove that this issue has no saved state.
+    requireThat(
+      list.every((c) => typeof c.body === 'string'),
+      'api_contract',
+      '이슈 댓글 응답을 확인할 수 없습니다.',
+    );
     const matches = list.filter(
       (c) =>
         c.user?.login === 'github-actions[bot]' &&
@@ -279,18 +285,22 @@ export class CommentStore {
     const old = this.id ? await this.api.call(target) : await this.find();
     requireThat(old?.body === this.last, 'stale_state', '이미 다른 실행이 상태를 갱신했습니다.');
     const body = makeBody();
-    let written: Json;
+    const matches = (row?: Json) =>
+      row?.body === body && row.user?.login === 'github-actions[bot]' && positive(row.id);
+    let written: Json | undefined;
+    let failure: { error: unknown } | undefined;
     try {
       written = await this.api.call(target, this.id ? 'PATCH' : 'POST', { body });
-    } catch (e) {
-      const found = await this.find();
-      if (found?.body !== body) throw e;
-      written = found;
+    } catch (error) {
+      failure = { error };
+    }
+    // A lost or incomplete response does not decide whether the comment was written.
+    if (!matches(written)) {
+      written = await this.find();
+      if (failure && !matches(written)) throw failure.error;
     }
     requireThat(
-      written?.body === body &&
-        written.user?.login === 'github-actions[bot]' &&
-        positive(written.id),
+      written && matches(written),
       'state_unconfirmed',
       '상태 댓글을 확인할 수 없습니다.',
     );

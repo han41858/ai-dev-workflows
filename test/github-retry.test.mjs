@@ -297,7 +297,10 @@ test('새 HTTPS 연결에서 분할된 JSON 본문을 읽고 리다이렉트를 
   assert.equal(initial.mock.calls[0].arguments[1].headers['user-agent'], 'ai-dev-workflows');
   const events = logs.mock.calls.map((c) => JSON.parse(c.arguments[0]));
   assert.equal(events.find((e) => e.result === 'response').httpStatus, 200);
-  assert.equal(events.find((e) => e.result === 'http_error').httpStatus, 403);
+  assert.deepEqual(
+    events.filter((e) => e.result === 'http_error').map((e) => e.httpStatus),
+    [302, 403],
+  );
   assert.doesNotMatch(JSON.stringify(events), /private-response|stub|issues\//);
 });
 

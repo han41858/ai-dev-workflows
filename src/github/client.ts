@@ -1,40 +1,50 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { HttpCounts } from './http-counts.ts';
+import type { IncomingMessage } from 'node:http';
 import https from 'node:https';
 import { Readable } from 'node:stream';
 import { GithubUnavailable, errorCode, isNetworkCode } from '../diagnostic.ts';
 import { isSha, positive, Halt, requireThat, type Policy, type Ci } from '../policy.ts';
+
+type Reply = Pick<Response, 'ok' | 'status' | 'headers' | 'body' | 'json'>;
 
 // A second fetch can reuse another stale pooled socket. Use a one-shot TLS
 // connection for this GET only. https.get never follows redirects.
 function freshGet(
   url: string,
   options: { headers: Record<string, string>; signal: AbortSignal },
-): Promise<Response> {
+): Promise<Reply> {
   return new Promise((resolve, reject) => {
-    https
-      .get(url, { headers: options.headers, signal: options.signal, agent: false }, (res) => {
-        const status = res.statusCode!;
-        if (status >= 300 && status < 400) {
-          res.resume();
-          reject(new TypeError('GitHub redirect'));
-          return;
-        }
-        const headers = new Headers();
-        for (const key of ['x-ratelimit-remaining', 'retry-after']) {
-          const value = res.headers[key];
-          if (typeof value === 'string') headers.set(key, value);
-        }
-        const empty = status >= 400 || status === 204 || status === 205;
-        if (empty) res.resume();
-        resolve(
-          new Response(empty ? null : (Readable.toWeb(res) as ReadableStream<Uint8Array>), {
-            status,
-            headers,
-          }),
-        );
-      })
-      .on('error', reject);
+    const receive = (res: IncomingMessage) => {
+      const status = res.statusCode ?? 0;
+      const headers = new Headers();
+      for (const key of ['x-ratelimit-remaining', 'retry-after']) {
+        const value = res.headers[key];
+        if (typeof value === 'string') headers.set(key, value);
+      }
+      const ok = status >= 200 && status < 300;
+      const empty = !ok || status === 204 || status === 205;
+      if (empty) res.resume();
+      // Response rejects statuses outside 200-599, so it only carries the body.
+      const content = new Response(
+        empty ? null : (Readable.toWeb(res) as ReadableStream<Uint8Array>),
+      );
+      resolve({ ok, status, headers, body: content.body, json: () => content.json() });
+    };
+    const request = https.get(
+      url,
+      { headers: options.headers, signal: options.signal, agent: false },
+      receive,
+    );
+    request.on('error', reject);
+    request.on('upgrade', (res, socket) => {
+      socket.destroy();
+      receive(res);
+    });
+    // Settle even when the connection ends without a response or an error.
+    request.on('close', () =>
+      reject(Object.assign(new TypeError('GitHub connection closed'), { code: 'ECONNRESET' })),
+    );
   });
 }
 function connectionCode(error: unknown) {
@@ -43,7 +53,9 @@ function connectionCode(error: unknown) {
     code === 'ECONNRESET' ||
     code === 'UND_ERR_SOCKET' ||
     code === 'ETIMEDOUT' ||
-    code === 'UND_ERR_CONNECT_TIMEOUT'
+    code === 'UND_ERR_CONNECT_TIMEOUT' ||
+    code === 'ENETUNREACH' ||
+    code === 'EHOSTUNREACH'
     ? code
     : undefined;
 }
@@ -74,7 +86,8 @@ export class GitHub {
     optional: boolean,
     query: boolean,
   ): Promise<any> {
-    const endpoint = query
+    const graphql = path === '/graphql';
+    const endpoint = graphql
       ? 'https://api.github.com/graphql'
       : 'https://api.github.com/repos/' + this.repo + path;
     const timeoutMs = 30000;
@@ -89,18 +102,36 @@ export class GitHub {
         'content-type': 'application/json',
       },
       body: body === undefined ? undefined : JSON.stringify(body),
-      redirect: 'error' as const,
+      // Never followed. The status separates a redirect from a transport failure.
+      redirect: 'manual' as const,
       signal: AbortSignal.timeout(timeoutMs),
     };
-    let response: Response;
-    const operation = query
+    let response: Reply;
+    const operation = graphql
       ? 'graphql'
       : /^\/issues\/\d+(?:\?|$)/.test(path)
         ? 'issue'
         : (path.match(
             /^\/(issues|pulls|actions|git|commits|deployments|branches|collaborators|rules)(?:[/?]|$)/,
           )?.[1] ?? 'repository');
-    const log = (result: string, retries: number, reason?: string, httpStatus?: number) =>
+    const safe = method === 'GET' && body === undefined;
+    const read = safe || query;
+    // A lost or malformed write result needs verification. Only a 4xx refusal is final.
+    const recovery = (httpStatus?: number, transient = true) =>
+      read
+        ? transient
+          ? 'retry'
+          : undefined
+        : httpStatus && httpStatus >= 400 && httpStatus < 500 && httpStatus !== 408
+          ? undefined
+          : 'verify';
+    const log = (
+      result: string,
+      retries: number,
+      reason?: string,
+      httpStatus?: number,
+      next?: string,
+    ) =>
       console.error(
         JSON.stringify({
           event: 'github_request',
@@ -112,10 +143,10 @@ export class GitHub {
           elapsedMs: Math.floor(elapsed()),
           code: reason,
           httpStatus,
+          recovery: next,
         }),
       );
 
-    const safe = method === 'GET' && body === undefined;
     let retries = 0,
       fresh = false;
     for (;;) {
@@ -140,12 +171,19 @@ export class GitHub {
           continue;
         }
         const last = errorCode(error);
-        log('failed', retries, last);
-        if (retries && isNetworkCode(last) && !options.signal.aborted)
+        const network = isNetworkCode(last);
+        log(
+          'failed',
+          retries,
+          last,
+          undefined,
+          recovery(undefined, network || options.signal.aborted),
+        );
+        if (retries && network && !options.signal.aborted)
           throw new GithubUnavailable('GitHub GET failed', { cause: error });
         throw error;
       }
-      if ((!safe && !query) || ![502, 503, 504].includes(response.status) || retries >= 2) break;
+      if (!read || ![502, 503, 504].includes(response.status) || retries >= 2) break;
       const pause = 500 * 2 ** retries;
       if (options.signal.aborted || elapsed() + pause >= timeoutMs) break;
       void response.body?.cancel().catch(() => {});
@@ -158,21 +196,47 @@ export class GitHub {
       if (options.signal.aborted || elapsed() >= timeoutMs) break;
       log('retry', ++retries, undefined, response.status);
     }
-    if (retries || (!response.ok && !(optional && response.status === 404)))
-      log(response.ok ? 'response' : 'http_error', retries, undefined, response.status);
-    if (optional && response.status === 404) return null;
-    if (!response.ok) {
-      const rate =
-        response.status === 429 ||
-        (response.status === 403 &&
-          (response.headers.get('x-ratelimit-remaining') === '0' ||
-            response.headers.has('retry-after')));
-      throw new Halt(
-        rate ? 'github_rate_limit' : 'github_' + response.status,
-        'GitHub ' + method + ' HTTP ' + response.status + (rate ? ' · API 한도' : ''),
+    const { ok, status } = response;
+    const rate =
+      status === 429 ||
+      (status === 403 &&
+        (response.headers.get('x-ratelimit-remaining') === '0' ||
+          response.headers.has('retry-after')));
+    if (retries || (!ok && !(optional && status === 404)))
+      log(
+        ok ? 'response' : 'http_error',
+        retries,
+        undefined,
+        status,
+        ok ? undefined : recovery(status, status >= 500 || rate),
       );
+    if (optional && status === 404) return null;
+    if (!ok)
+      throw new Halt(
+        rate ? 'github_rate_limit' : 'github_' + status,
+        'GitHub ' +
+          ([301, 302, 303, 307, 308].includes(status) ? 'redirect · ' : '') +
+          method +
+          ' HTTP ' +
+          status +
+          (rate ? ' · API 한도' : ''),
+      );
+    if (status === 204 && !read) return null;
+    let data: unknown;
+    try {
+      data = await response.json();
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) {
+        log('failed', retries, errorCode(error), status, recovery(status));
+        throw error;
+      }
     }
-    return response.status === 204 ? null : response.json();
+    // Every API used here returns an object or an array. Anything else proves nothing.
+    if (data === null || typeof data !== 'object') {
+      log('invalid_response', retries, undefined, status, recovery(status));
+      throw new Halt('api_contract', 'GitHub ' + method + ' 응답 본문을 확인할 수 없습니다.');
+    }
+    return data;
   }
   async list(path: string, key?: string): Promise<Json[]> {
     const all: Json[] = [];
@@ -186,7 +250,11 @@ export class GitHub {
         path + (path.includes('?') ? '&' : '?') + 'per_page=100&page=' + page,
       );
       const rows = key ? x[key] : x;
-      requireThat(Array.isArray(rows), 'api_contract', 'GitHub 목록을 확인할 수 없습니다.');
+      requireThat(
+        Array.isArray(rows) && rows.every((row) => row && typeof row === 'object'),
+        'api_contract',
+        'GitHub 목록을 확인할 수 없습니다.',
+      );
       if (page > 1 && rows.length)
         requireThat(
           rows[0].id !== all.at(-100)?.id,
@@ -199,7 +267,12 @@ export class GitHub {
   }
   async writer(login: string) {
     const result = await this.call('/collaborators/' + encodeURIComponent(login) + '/permission');
-    return ['admin', 'write', 'maintain'].includes(result?.permission);
+    requireThat(
+      typeof result?.permission === 'string',
+      'api_contract',
+      'GitHub 권한 응답을 확인할 수 없습니다.',
+    );
+    return ['admin', 'write', 'maintain'].includes(result.permission);
   }
   async access(base: string, write = false) {
     const repo = await this.call('');
@@ -212,12 +285,15 @@ export class GitHub {
     );
     const b = await this.call('/branches/' + encodeURIComponent(base));
     requireThat(b.protected === true, 'unprotected_base', '보호된 기준 브랜치가 필요합니다.');
+    requireThat(isSha(b.commit?.sha), 'api_contract', '기준 브랜치 응답을 확인할 수 없습니다.');
     return b.commit.sha as string;
   }
   async head(branch: string): Promise<string | null> {
-    return (
-      (await this.call('/git/ref/heads/' + branch, 'GET', undefined, true))?.object?.sha ?? null
-    );
+    const ref = await this.call('/git/ref/heads/' + branch, 'GET', undefined, true);
+    if (ref === null) return null;
+    // Only a 404 proves that the branch is absent.
+    requireThat(isSha(ref.object?.sha), 'api_contract', '브랜치 응답을 확인할 수 없습니다.');
+    return ref.object.sha;
   }
   async ciRun(policy: Policy, head: string, pr: number) {
     const url =
@@ -341,29 +417,26 @@ export class GitHub {
     return edit;
   }
   async ready(node: string) {
-    this.counts?.record('/graphql', 'POST');
-    const response = await this.fetcher('https://api.github.com/graphql', {
-      method: 'POST',
-      redirect: 'error',
-      signal: AbortSignal.timeout(30000),
-      headers: { authorization: 'Bearer ' + this.token, 'content-type': 'application/json' },
-      body: JSON.stringify({
+    const data = await this.send(
+      '/graphql',
+      'POST',
+      {
         query:
           'mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{id}}}',
         variables: { id: node },
-      }),
-    });
-    const data = (await response.json()) as Json;
+      },
+      false,
+      false,
+    );
     requireThat(
-      response.ok &&
-        !data.errors &&
-        data.data?.markPullRequestReadyForReview?.pullRequest?.id === node,
+      !data.errors && data.data?.markPullRequestReadyForReview?.pullRequest?.id === node,
       'ready_unconfirmed',
       'PR 준비 상태를 확인하세요.',
     );
   }
 }
 export function has(issue: Json, name: string) {
+  requireThat(Array.isArray(issue.labels), 'api_contract', '이슈 라벨을 확인할 수 없습니다.');
   return issue.labels.some((l: Json) => l.name === name);
 }
 export const labels = [
