@@ -44,6 +44,7 @@ for (const guidanceOnly of [false, true])
               : [
                   {
                     name: path.includes('/43/') ? '자동 개발 호환성' : 'secret',
+                    run_id: path.includes('/43/') ? 43 : 42,
                     run_attempt: 1,
                     head_sha: p.sha,
                     status: 'completed',
@@ -98,6 +99,8 @@ for (const guidanceOnly of [false, true])
     }
     for (const [jobChange, match] of [
       [{ head_sha: 'old' }, /ci-jobs.*작업 HEAD 불일치/],
+      [{ run_id: 44 }, /ci-jobs.*작업의 실행 번호 불일치/],
+      [{ run_id: undefined }, /ci-jobs.*작업의 실행 번호 불일치/],
       [{ run_attempt: 2 }, /ci-jobs.*작업 시도 불일치/],
       [{ status: 'in_progress' }, /ci-jobs.*작업 완료 미확인/],
     ]) {

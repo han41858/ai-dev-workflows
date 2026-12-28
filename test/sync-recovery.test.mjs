@@ -123,6 +123,7 @@ function server(t, { state = {}, faults = {} } = {}) {
           {
             name: route.includes('/1/') ? '검증' : '자동 개발 호환성',
             head_sha: sha,
+            run_id: Number(route.split('/').at(-2)),
             run_attempt: 1,
             status: 'completed',
             conclusion: 'success',
@@ -704,7 +705,7 @@ test('원본과 제품 CI는 완료 상태·커밋·실행 번호를 모두 확�
     path: '.github/workflows/ci.yml',
   };
   const name = '엔진 및 회귀 테스트';
-  const source = async (over, job = {}, extra = []) => {
+  const source = async (over, job = {}, extra = [], total = 1 + extra.length) => {
     const calls = [];
     t.mock.method(globalThis, 'fetch', async (url) => {
       calls.push(String(url));
@@ -713,13 +714,14 @@ test('원본과 제품 CI는 완료 상태·커밋·실행 번호를 모두 확�
         return Response.json({ total_count: 1, workflow_runs: [{ ...run, ...over }] });
       if (calls.at(-1).includes('actions/runs/123/jobs'))
         return Response.json({
-          total_count: 1 + extra.length,
+          total_count: total,
           jobs: [
             {
               name,
               status: 'completed',
               conclusion: 'success',
               head_sha: engineSha,
+              run_id: 123,
               run_attempt: 1,
               ...job,
             },
@@ -757,8 +759,9 @@ test('원본과 제품 CI는 완료 상태·커밋·실행 번호를 모두 확�
     invalid((await source({ head_sha })).info, 'list-workflow-runs');
     invalid((await source({}, { head_sha })).info, 'list-jobs');
   }
-  for (const run_attempt of badIds)
-    invalid((await source({}, { run_attempt })).info, 'list-jobs', JSON.stringify(run_attempt));
+  for (const key of ['run_id', 'run_attempt'])
+    for (const value of badIds)
+      invalid((await source({}, { [key]: value })).info, 'list-jobs', key + ' ' + value);
 
   // A well-formed answer that does not prove this commit passed.
   const job = {
@@ -766,9 +769,15 @@ test('원본과 제품 CI는 완료 상태·커밋·실행 번호를 모두 확�
     status: 'completed',
     conclusion: 'success',
     head_sha: engineSha,
+    run_id: 123,
     run_attempt: 1,
   };
-  for (const [over, changed, extra] of [
+  for (const [over, changed, extra, total] of [
+    // Another run of the same commit, also at its first attempt.
+    [{}, { run_id: 456 }],
+    // The rest of the list may hold a second job of that name.
+    [{}, {}, [], 101],
+    [{}, {}, [], null],
     [{ run_attempt: 2 }],
     [{}, { run_attempt: 2 }],
     [{}, { head_sha: nativeSha }],
@@ -781,9 +790,9 @@ test('원본과 제품 CI는 완료 상태·커밋·실행 번호를 모두 확�
     [{ status: null, conclusion: null }],
   ])
     assert.equal(
-      (await source(over, changed, extra)).info?.code,
+      (await source(over, changed, extra, total)).info?.code,
       'source-ci',
-      JSON.stringify([over, changed]),
+      JSON.stringify([over, changed, total]),
     );
   for (const status of states.filter(Boolean)) {
     const { info, jobs } = await source({ status, conclusion: null });
@@ -813,7 +822,7 @@ test('원본과 제품 CI는 완료 상태·커밋·실행 번호를 모두 확�
 
 test('지침 필수 검사는 PR 생성 시각이 손상되면 이전 실행을 인정하지 않는다', async (t) => {
   const name = '제품 검증';
-  const go = async (created_at, run = {}) => {
+  const go = async (created_at, run = {}, job = {}) => {
     const f = server(t, { state: { tip: sha } });
     const inner = globalThis.fetch;
     t.mock.method(globalThis, 'fetch', async (url, init) => {
@@ -849,7 +858,15 @@ test('지침 필수 검사는 PR 생성 시각이 손상되면 이전 실행을 
         return Response.json({
           total_count: 1,
           jobs: [
-            { name, status: 'completed', conclusion: 'success', head_sha: sha, run_attempt: 1 },
+            {
+              name,
+              status: 'completed',
+              conclusion: 'success',
+              head_sha: sha,
+              run_id: 123,
+              run_attempt: 1,
+              ...job,
+            },
           ],
         });
       if (path.endsWith('/pulls/7')) return Response.json(f.s.pull({ created_at }));
@@ -871,6 +888,8 @@ test('지침 필수 검사는 PR 생성 시각이 손상되면 이전 실행을 
     invalid(result, 'list-runs', JSON.stringify(run));
     assert.equal(puts, 0);
   }
+  const other = await go(opened, {}, { run_id: 456 });
+  assert.deepEqual([other.result.code, other.puts], ['ci-jobs', 0]);
 });
 
 test('원본 문서 목록에 파일 크기가 없으면 응답 오류로 구분한다', async (t) => {
@@ -913,6 +932,7 @@ test('원본 CI를 확인하지 못하면 제품을 조회하거나 쓰지 않�
     status: 'completed',
     conclusion: 'success',
     head_sha: engineSha,
+    run_id: 123,
     run_attempt: 2,
   };
   const calls = async (over, changed) => {
@@ -936,6 +956,8 @@ test('원본 CI를 확인하지 못하면 제품을 조회하거나 쓰지 않�
     [{ status: null }],
     [{}, { status: 'queued' }],
     [{}, { status: null }],
+    [{}, { run_id: 456 }],
+    [{}, { run_id: undefined }],
     [{}, { run_attempt: 1 }],
     [{}, { head_sha: nativeSha }],
   ]) {

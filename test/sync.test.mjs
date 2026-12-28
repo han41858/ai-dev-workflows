@@ -210,6 +210,7 @@ function fixture(over = {}) {
           {
             name: path.includes('/1/') ? '검증' : '자동 개발 호환성',
             head_sha: sha,
+            run_id: Number(path.split('/').at(-2)),
             run_attempt: 1,
             status: 'completed',
             conclusion: over.job ?? 'success',
@@ -769,6 +770,7 @@ test('지침 전용은 제품 규칙의 GitHub Actions 필수 작업만 현재 P
     status: 'completed',
     conclusion: 'success',
     head_sha: sha,
+    run_id: 123,
     run_attempt: 1,
   };
   const run = {
@@ -822,6 +824,7 @@ test('지침 전용은 제품 규칙의 GitHub Actions 필수 작업만 현재 P
     { jobs: [job, job] },
     { jobs: [{ ...job, conclusion: 'skipped' }] },
     { jobs: [{ ...job, run_attempt: 2 }] },
+    { jobs: [{ ...job, run_id: 456 }] },
     { reviews: [{ state: 'CHANGES_REQUESTED' }] },
   ]) {
     const bad = setup(over);

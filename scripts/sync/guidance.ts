@@ -88,6 +88,13 @@ export async function guidanceChecks(get: Api, p: Pending, d: Detail = {}) {
       );
       requireCheck(
         d,
+        job.run_id === run.id,
+        '작업의 실행 번호 불일치 또는 미확인',
+        '작업과 조회한 실행 대조',
+        'ci-jobs',
+      );
+      requireCheck(
+        d,
         job.run_attempt === run.run_attempt,
         '작업 시도 불일치 또는 미확인',
         '최신 시도 확인',

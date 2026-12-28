@@ -106,7 +106,12 @@ const contracts: Record<string, (v: any, path: string) => boolean> = {
   'list-jobs': (v) =>
     list(
       v.jobs,
-      (j) => named(j.name) && progress(j) && isSha(j.head_sha) && positive(j.run_attempt),
+      (j) =>
+        named(j.name) &&
+        progress(j) &&
+        isSha(j.head_sha) &&
+        positive(j.run_id) &&
+        positive(j.run_attempt),
     ),
   'create-tree': (v) => isSha(v.sha),
   'create-commit': (v) => isSha(v.sha),
