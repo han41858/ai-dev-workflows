@@ -62,7 +62,7 @@ const feedback = (agent, body) =>
 const failures = [
   ['빈 편집', done([]), 'empty_edits', /적용할 편집이 없습니다/],
   ['내용이 같은 편집', done([noop, noop]), 'no_effective_change', /내용을 바꾸지 않습니다/],
-  ['필수 필드 누락', missing, 'invalid_fields', /JSON 형식/],
+  ['필수 필드 누락', missing, 'missing_field', /JSON 형식/],
   ['잘못된 JSON', broken, 'invalid_json', /유효한 JSON/],
 ];
 for (const agent of ['codex', 'claude'])
@@ -277,7 +277,7 @@ async function halted(f, code) {
 for (const [label, bad, type, reason] of [
   ['빈 편집', done([]), 'empty_edits', /빈 편집/],
   ['내용이 같은 편집', done([noop]), 'no_effective_change', /실제 변경 없음/],
-  ['필수 필드 누락', missing, 'invalid_fields', /필드·값 오류/],
+  ['필수 필드 누락', missing, 'missing_field', /필수 필드 누락/],
   ['잘못된 JSON', broken, 'invalid_json', /JSON 해석 오류/],
 ])
   test('실행 기록 · ' + label + ' 유형을 공개 댓글에 남기고 게시하지 않는다', async (t) => {
@@ -409,4 +409,52 @@ test('검사 보완 · 실패한 후보는 적용되지 않으므로 빈 편집�
   assert.equal(c.usage.repairs, 1);
   assert.match(bodies[2], /previousCandidate가 있으면 이전 후보의 편집도 적용되지 않았습니다/);
   assert.equal(f.local.prCount, 1);
+});
+
+test('잘못된 응답을 검증 규칙별로 구분하고 외부 필드 이름과 값을 싣지 않는다', async () => {
+  const { validateDevelopment, validateReview } = await import('../src/model/models.mjs');
+  const { resultError, resultErrorMessage } = await import('../src/model/result-error.ts');
+  assert.equal(resultError('invalid_fields'), 'invalid_fields');
+  const good = done([edit]);
+  const pass = { status: 'pass', verdict: 'approve', summary: '승인', findings: [] };
+  for (const [patch, type, review] of [
+    [{ [secret]: true }, 'unexpected_field'],
+    [{ edits: [{ ...edit, after: 4 }] }, 'field_type'],
+    [{ status: secret }, 'field_enum'],
+    [{ title: secret }, 'invalid_title'],
+    [{ summary: ' ' }, 'empty_summary'],
+    [{ summary: 'a'.repeat(10000) }, 'summary_limit'],
+    [{ edits: [edit, edit] }, 'edit_limit'],
+    [{ verdict: 'minor' }, 'review_mismatch', true],
+    [
+      {
+        findings: [
+          {
+            level: 'suggestion',
+            path: secret,
+            line: 0,
+            defect: secret,
+            evidence: secret,
+            impact: secret,
+            fix: secret,
+          },
+        ],
+      },
+      'invalid_finding',
+      true,
+    ],
+  ]) {
+    assert.throws(
+      () =>
+        review
+          ? validateReview({ ...pass, ...patch })
+          : validateDevelopment({ ...good, ...patch }, 1),
+      (e) => {
+        assert.equal(e.type, type);
+        assert.equal(resultError(type), type);
+        assert.doesNotMatch(e.message + resultErrorMessage(type), new RegExp(secret));
+        return true;
+      },
+    );
+  }
 });

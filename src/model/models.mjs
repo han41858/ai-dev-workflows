@@ -98,27 +98,38 @@ function validate(value, schema, label) {
     typeof value === 'object' &&
     !Array.isArray(value)
   ) {
-    if (
-      Object.keys(value).length === schema.required.length &&
-      schema.required.every((key) => Object.hasOwn(value, key))
-    ) {
-      for (const [key, child] of Object.entries(schema.properties))
-        validate(value[key], child, `${label}.${key}`);
-      return;
+    for (const key of schema.required) {
+      if (!Object.hasOwn(value, key))
+        throw new FormatError(
+          `JSON 형식 오류 · 필수 필드 ${label}.${key}를 포함하세요.`,
+          'missing_field',
+        );
     }
+    if (Object.keys(value).length !== schema.required.length)
+      throw new FormatError(
+        `JSON 형식 오류 · ${label}에 정의된 필드만 제출하세요.`,
+        'unexpected_field',
+      );
+    for (const [key, child] of Object.entries(schema.properties))
+      validate(value[key], child, `${label}.${key}`);
+    return;
   } else if (schema.type === 'array' && Array.isArray(value)) {
     for (const item of value) validate(item, schema.items, label);
     return;
   } else if (schema.type === 'integer' && Number.isSafeInteger(value)) {
     return;
-  } else if (
-    schema.type === 'string' &&
-    typeof value === 'string' &&
-    (!schema.enum || schema.enum.includes(value))
-  ) {
+  } else if (schema.type === 'string' && typeof value === 'string') {
+    if (schema.enum && !schema.enum.includes(value))
+      throw new FormatError(
+        `JSON 형식 오류 · ${label}은 허용된 값 중 하나여야 합니다.`,
+        'field_enum',
+      );
     return;
   }
-  throw new FormatError(`AI 결과의 JSON 형식이 올바르지 않습니다 (${label}).`);
+  throw new FormatError(
+    `JSON 형식 오류 · ${label}의 자료형은 ${schema.type}이어야 합니다.`,
+    'field_type',
+  );
 }
 
 function claudeAssistantContent(blocks) {
@@ -184,21 +195,25 @@ export function validateReview(value) {
       'review_blocked',
       `리뷰 지적이 ${maxReviewFindings}건을 초과했습니다. 후보를 확인하고 재검토하세요.`,
     );
+  if (!value.summary.trim()) throw new FormatError('리뷰 요약이 비어 있습니다.', 'empty_summary');
+  if (value.summary.length > 900)
+    throw new FormatError('리뷰 요약은 900자 이하여야 합니다.', 'summary_limit');
   const blocking = value.findings.some((f) => f.level === 'blocker');
   const operational = value.findings.some((f) => f.level === 'operational');
   if (
-    !value.summary.trim() ||
-    value.summary.length > 900 ||
     (value.status === 'pass' && (value.verdict !== 'approve' || blocking || operational)) ||
     (value.status === 'changes_requested' &&
       (!['minor', 'major'].includes(value.verdict) || !blocking || operational)) ||
     (value.status === 'needs_human' && value.verdict !== 'hold')
   ) {
-    throw new FormatError('리뷰 상태와 지적 사항이 일치하지 않거나 결과가 너무 깁니다.');
+    throw new FormatError('리뷰 상태와 지적 사항이 일치하지 않습니다.', 'review_mismatch');
   }
   for (const { line, ...fields } of value.findings) {
     if (line < 1 || Object.values(fields).some((field) => !field.trim() || field.length > 350))
-      throw new FormatError('리뷰 지적에 유효한 파일·줄·결함·영향·근거·수정 방향이 필요합니다.');
+      throw new FormatError(
+        '리뷰 지적에 유효한 파일·줄·결함·영향·근거·수정 방향이 필요합니다.',
+        'invalid_finding',
+      );
   }
   return value;
 }
@@ -211,14 +226,25 @@ export function validateDevelopment(value, maxEdits) {
     errors.push(`요약 ${value.summary.length}자 제출, 최대 ${maxDevelopmentSummary}자입니다.`);
   if (value.edits.length > maxEdits)
     errors.push(`edits ${value.edits.length}개 제출, 최대 ${maxEdits}개입니다.`);
-  if (errors.length) throw new FormatError(errors.join(' '));
+  if (errors.length)
+    throw new FormatError(
+      errors.join(' '),
+      !value.summary.trim()
+        ? 'empty_summary'
+        : value.summary.length > maxDevelopmentSummary
+          ? 'summary_limit'
+          : 'edit_limit',
+    );
   if (
     value.status === 'completed' &&
     (value.title.length > 100 ||
       /[\r\n<>@\u202a-\u202e]/.test(value.title) ||
       !/^\p{Extended_Pictographic}.*? [^\n:]+: .*[가-힣]/u.test(value.title))
   )
-    throw new FormatError('개발 결과의 제목은 GitMoji와 한국어를 포함한 저장소 형식이어야 합니다.');
+    throw new FormatError(
+      '개발 결과의 제목은 GitMoji와 한국어를 포함한 저장소 형식이어야 합니다.',
+      'invalid_title',
+    );
   return value;
 }
 
@@ -619,6 +645,7 @@ export function createModels({
               if (total > limits.edits)
                 throw new FormatError(
                   `누적 edits ${total}개 제출(이전 중간 제출 ${submitted.length}개 포함), 최대 ${limits.edits}개입니다. 이번 응답의 편집만 다시 제출하세요.`,
+                  'edit_limit',
                 );
             }
             if (mode === 'development' && result.status === 'completed') {
