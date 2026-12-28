@@ -69,6 +69,7 @@ function server(t, { state = {}, faults = {} } = {}) {
     head_sha: sha,
     head_branch: ref,
     event: 'pull_request',
+    created_at: '2026-01-02T00:00:00Z',
     run_attempt: 1,
     head_repository: { full_name: 'han41858/sample' },
     path: '.github/workflows/' + path.split('/')[2],
@@ -650,4 +651,176 @@ test('리뷰어를 구분할 수 없으면 다른 사용자의 승인으로 변�
   }
   const f = run(alice, alice);
   assert.equal(await merge(f.get, pending, src), true);
+});
+
+const invalid = (info, operation, label) =>
+  assert.deepEqual(
+    [info.code, info.operation, info.reason],
+    ['invalid-response', operation, 'fields'],
+    label,
+  );
+const badIds = [undefined, null, 0, -1, 1.5, 2 ** 53, '123', '', {}, [123]];
+
+test('대상 저장소 목록은 토큰 종류에 맞는 형식만 받는다', async (t) => {
+  const item = {
+    name: 'sample',
+    owner: { login: 'han41858' },
+    size: 1,
+    archived: false,
+    disabled: false,
+    fork: false,
+  };
+  const list = (value, pat) => {
+    t.mock.method(globalThis, 'fetch', async () => Response.json(value));
+    return github.targets(api('token'), pat);
+  };
+  assert.deepEqual(await list([item], true), ['sample']);
+  assert.deepEqual(await list({ total_count: 1, repositories: [item] }, false), ['sample']);
+  for (const [value, pat] of [
+    [[], false],
+    [[item], false],
+    [{}, false],
+    [{ repositories: null }, false],
+    [{ repositories: {} }, false],
+    [{ repositories: [] }, true],
+    [{ repositories: [item] }, true],
+    [{}, true],
+  ])
+    invalid((await caught(list(value, pat))).info, 'list-repos', JSON.stringify([value, pat]));
+});
+
+test('실행 번호나 시도 번호를 확인할 수 없으면 작업을 조회하기 전에 중단한다', async (t) => {
+  // The common engine's own CI, read before any product.
+  const run = {
+    id: 123,
+    status: 'completed',
+    conclusion: 'success',
+    head_sha: engineSha,
+    head_branch: 'main',
+    event: 'push',
+    created_at: '2026-01-02T00:00:00Z',
+    run_attempt: 1,
+    head_repository: { full_name: 'han41858/ai-dev-workflows' },
+    path: '.github/workflows/ci.yml',
+  };
+  const name = '엔진 및 회귀 테스트';
+  const source = async (over) => {
+    const calls = [];
+    t.mock.method(globalThis, 'fetch', async (url) => {
+      calls.push(String(url));
+      if (calls.at(-1).endsWith('commits/main')) return Response.json({ sha: engineSha });
+      if (calls.at(-1).includes('/runs?'))
+        return Response.json({ total_count: 1, workflow_runs: [{ ...run, ...over }] });
+      if (calls.at(-1).endsWith('actions/runs/123/jobs'))
+        return Response.json({
+          total_count: 1,
+          jobs: [{ name, status: 'completed', conclusion: 'success' }],
+        });
+      return Response.json({ message: 'Not Found' }, { status: 404 });
+    });
+    const read = github.source(api('token'), 'ai-dev-workflows', 'ci.yml', name, /^src/);
+    const result = await read.catch((error) => ({ info: failure(error) }));
+    return { ...result, jobs: calls.filter((url) => url.endsWith('/jobs')).length };
+  };
+  assert.deepEqual([(await source({})).sha, (await source({})).jobs], [engineSha, 1]);
+  for (const key of ['id', 'run_attempt'])
+    for (const value of badIds) {
+      const { info, jobs } = await source({ [key]: value });
+      invalid(info, 'list-workflow-runs', key + ' ' + JSON.stringify(value));
+      assert.equal(jobs, 0);
+    }
+
+  // The same fields in a product's own checks.
+  for (const id of badIds) {
+    const f = server(t, {
+      state: { tip: sha },
+      faults: {
+        'GET actions/workflows/ci.yml/runs': {
+          before: () =>
+            Response.json({
+              total_count: 1,
+              workflow_runs: [{ ...run, head_sha: sha, head_branch: ref, id }],
+            }),
+        },
+      },
+    });
+    invalid((await caught(merge(f.get, pending, src))).info, 'list-workflow-runs');
+    assert.equal(f.calls.filter((c) => c.endsWith('/jobs')).length, 0);
+    assert.equal(f.writes('PUT'), 0);
+  }
+});
+
+test('지침 필수 검사는 PR 생성 시각이 손상되면 이전 실행을 인정하지 않는다', async (t) => {
+  const name = '제품 검증';
+  const go = async (created_at, run = {}) => {
+    const f = server(t, { state: { tip: sha } });
+    const inner = globalThis.fetch;
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+      const path = String(url);
+      if (path.includes('/rules/branches/'))
+        return Response.json([
+          {
+            type: 'required_status_checks',
+            parameters: { required_status_checks: [{ context: name, integration_id: 15368 }] },
+          },
+        ]);
+      if (path.includes('/actions/runs?'))
+        return Response.json({
+          total_count: 1,
+          workflow_runs: [
+            {
+              id: 123,
+              status: 'completed',
+              conclusion: 'success',
+              head_sha: sha,
+              head_branch: ref,
+              event: 'pull_request',
+              created_at: '2026-01-02T00:00:00Z',
+              run_attempt: 1,
+              head_repository: { full_name: 'han41858/sample' },
+              path: '.github/workflows/ci.yml',
+              pull_requests: [],
+              ...run,
+            },
+          ],
+        });
+      if (path.includes('/actions/runs/123/jobs'))
+        return Response.json({
+          total_count: 1,
+          jobs: [
+            { name, status: 'completed', conclusion: 'success', head_sha: sha, run_attempt: 1 },
+          ],
+        });
+      if (path.endsWith('/pulls/7')) return Response.json(f.s.pull({ created_at }));
+      return inner(url, init);
+    });
+    const p = { ...pending, ci: undefined, guidanceOnly: true };
+    const result = await merge(f.get, p, src).catch((error) => failure(error));
+    return { result, puts: f.writes('PUT') };
+  };
+  const opened = '2026-01-01T00:00:00Z';
+  assert.deepEqual(await go(opened), { result: true, puts: 1 });
+  for (const value of [-1, 0, null, undefined, '', '2026', opened + ' ']) {
+    const { result, puts } = await go(value);
+    invalid(result, 'read-pull', JSON.stringify(value));
+    assert.equal(puts, 0);
+  }
+  for (const run of [{ created_at: 1 }, { pull_requests: [null] }, { id: undefined }]) {
+    const { result, puts } = await go(opened, run);
+    invalid(result, 'list-runs', JSON.stringify(run));
+    assert.equal(puts, 0);
+  }
+});
+
+test('원본 문서 목록에 파일 크기가 없으면 응답 오류로 구분한다', async (t) => {
+  const f = (entry) => {
+    t.mock.method(globalThis, 'fetch', async () =>
+      Response.json({ truncated: false, tree: [{ path: 'docs', mode: '040000', sha, ...entry }] }),
+    );
+    return api('token')('repos/han41858/ai-native/git/trees/' + sha + '?recursive=1');
+  };
+  await f({ type: 'tree' });
+  await f({ type: 'blob', size: 0 });
+  for (const size of [undefined, null, '3'])
+    invalid((await caught(f({ type: 'blob', size }))).info, 'read-tree');
 });

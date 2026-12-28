@@ -53,7 +53,7 @@ export function api(token: string, write = false): Api {
     }
     if (data === null || typeof data !== 'object')
       throw new GitHubFailure('invalid-response', operation, 'body');
-    if (!complete(operation, data))
+    if (!complete(operation, path, data))
       throw new GitHubFailure('invalid-response', operation, 'fields');
     return data;
   }
