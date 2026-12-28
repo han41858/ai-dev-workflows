@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { fixture, resign } from './v3-fixture.mjs';
 import { readConfig } from './fixtures.mjs';
 import { parsePolicy } from '../src/policy.ts';
-import { assignment, profileFor, steps } from '../src/model/profile.ts';
+import { assignment, profileFor, activeSteps } from '../src/model/profile.ts';
 import { estimate } from '../src/model/pricing.mjs';
 import { createModelUsageTracker } from '../src/model/model-usage.mjs';
 
@@ -66,18 +66,19 @@ const failOnce = (f, at) => {
   });
 };
 
-test('modelProfile은 생략·legacy·balanced만 허용하고 다른 값은 고정 코드로 거부한다', () => {
+test('modelProfile은 생략과 등록된 프로필만 허용하고 다른 값은 고정 코드로 거부한다', () => {
   const raw = JSON.parse(readConfig('automatic'));
   const parse = (modelProfile) => parsePolicy(JSON.stringify({ ...raw, modelProfile }));
   assert.equal(parse(undefined).modelProfile, undefined);
-  for (const name of ['legacy', 'balanced']) assert.equal(parse(name).modelProfile, name);
+  for (const name of ['legacy', 'balanced', 'fast', 'quality'])
+    assert.equal(parse(name).modelProfile, name);
   for (const name of [
     null,
     '',
     ' ',
     'Balanced',
     'balanced ',
-    'fast',
+    'faster',
     0,
     true,
     [],
@@ -127,7 +128,7 @@ test('차단 지적은 Luna, 그 후보의 로컬 검사 실패는 Terra가 맡�
   assert.equal(usage.requests, 5);
   assert.equal(usage.repairs, 2);
   assert.deepEqual(
-    steps.map((step) => usage['step_' + step]),
+    activeSteps().map((step) => usage['step_' + step]),
     [1, 1, 2, 1, undefined],
   );
   assert.equal(evidence.reviewed, evidence.validated);
@@ -362,7 +363,7 @@ test('구형 기록은 과거 모델을 추정하지 않고 기존 교차 구성
   assert.equal((await f.read()).approval.models, undefined);
 });
 
-test('구성 식별값은 balanced의 Codex 개발에만 생기고 모든 단계를 배정한다', () => {
+test('기존 구성은 식별값이 없고 balanced는 기존 다섯 단계를 배정한다', () => {
   assert.equal(profileFor({}, 'codex'), undefined);
   assert.equal(profileFor({ modelProfile: 'legacy' }, 'codex'), undefined);
   assert.equal(profileFor({ modelProfile: 'balanced' }, 'claude'), undefined);
@@ -370,7 +371,7 @@ test('구성 식별값은 balanced의 Codex 개발에만 생기고 모든 단계
   assert.match(models.id, /^[a-f0-9]{64}$/);
   const state = { models, developer: 'codex' };
   assert.deepEqual(
-    steps.map((step) => assignment(state, step).model),
+    activeSteps(models).map((step) => assignment(state, step).model),
     [terra, terra, sol, luna, terra],
   );
   assert.deepEqual(assignment({ developer: 'claude' }, 'review'), { agent: 'codex' });
@@ -431,6 +432,7 @@ test('단가나 사용량을 확인하지 못한 요청은 비용을 추정하�
   assert.equal(cost(luna, tokens(100000, 50000, 0, 10000)), 0.0105);
   assert.equal(cost(luna + '-2026-09-03', tokens(100000, 50000, 0, 10000)), 0.0105);
   assert.equal(cost(sol, tokens(0, 0, 0, 0)), 0);
+  assert.equal(cost(astra, tokens(100000, 50000, 0, 10000)), 0.82);
   for (const [model, usage, extra] of [
     ['gpt-6-luna-mini', tokens(10, 0, 0, 1)],
     ['constructor', tokens(10, 0, 0, 1)],
@@ -541,4 +543,166 @@ test('리뷰 대화의 앞선 응답에 작성 모델이 섞이면 마지막 응
   await f.run();
   assert.deepEqual(f.models(), [terra, sol]);
   await refused(f, 2);
+});
+
+const astra = 'gpt-6.3-astra';
+test('fast는 Sol이 개발하고 Terra의 차단 지적을 Luna가 반영한다', async (t) => {
+  const f = balanced(t, [undefined, block, (r) => edit(r, 'lunar')]);
+  f.rt.config.modelProfile = 'fast';
+  assert.equal((await f.run()).action, 'queue_merge');
+  assert.deepEqual(f.models(), [sol, terra, luna, terra]);
+});
+test('quality는 두 리뷰를 동시에 전송하고 둘 다 통과해야 승인한다', async (t) => {
+  const f = balanced(t);
+  f.rt.config.modelProfile = 'quality';
+  const request = f.hooks.request;
+  let active = 0,
+    peak = 0;
+  f.hooks.request = async (...args) => {
+    active++;
+    peak = Math.max(active, peak);
+    try {
+      await new Promise((resolve) => setImmediate(resolve));
+      return await request(...args);
+    } finally {
+      active--;
+    }
+  };
+  assert.equal((await f.run()).action, 'queue_merge');
+  assert.equal(peak, 2);
+  assert.deepEqual(f.models(), [terra, sol, astra]);
+  const c = await f.read();
+  assert.equal(c.usage.requests, 3);
+  assert.equal(c.execution.actors.second_review.response, astra);
+  assert.match(f.local.reports[0].body, /gpt-6\.3-astra/);
+});
+test('quality는 Astra만 차단해도 Terra가 수정하고 양쪽이 새 후보를 검토한다', async (t) => {
+  const f = balanced(t, [undefined, undefined, block, (r) => edit(r, 'earth')]);
+  f.rt.config.modelProfile = 'quality';
+  assert.equal((await f.run()).action, 'queue_merge');
+  assert.deepEqual(f.models(), [terra, sol, astra, terra, sol, astra]);
+  assert.equal((await f.read()).usage.requests, 6);
+});
+
+for (const first of [true, false]) {
+  const who = first ? 'Sol' : 'Astra';
+  test('quality는 ' + who + ' 요약의 잘림 경계에 걸친 인증정보를 공개하지 않는다', async (t) => {
+    const prefix = first ? 'AKIA' : 'AIza';
+    const sensitive = (r) => ({
+      ...r,
+      summary: '가'.repeat(151) + prefix + 'Z'.repeat(first ? 16 : 35),
+    });
+    const clean = (r) => ({ ...r, summary: '다른 리뷰의 안전한 요약' });
+    const f = balanced(t, [undefined, ...(first ? [sensitive, clean] : [clean, sensitive])]);
+    f.rt.config.modelProfile = 'quality';
+    assert.equal((await f.run()).action, 'queue_merge');
+    const body = f.local.reports[0].body;
+    assert.ok(!body.includes(prefix));
+    assert.match(body, /인증정보 형식 감지로 생략/);
+    assert.match(body, /다른 리뷰의 안전한 요약/);
+  });
+  test(
+    'quality는 ' + who + ' 유보 시 상대의 차단 위치만 보존하고 자동 보완하지 않는다',
+    async (t) => {
+      const hold = (r) => ({
+        ...r,
+        status: 'needs_human',
+        verdict: 'hold',
+        reasonDetailCode: 'missing_context',
+      });
+      const f = balanced(t, [undefined, ...(first ? [hold, block] : [block, hold])]);
+      f.rt.config.modelProfile = 'quality';
+      await f.run();
+      const c = await f.read();
+      assert.equal(c.execution.reasonCode, 'review_blocked');
+      assert.equal(c.evidence.reviewed, undefined);
+      assert.equal(c.usage.requests, 3);
+      assert.equal(f.local.pr.draft, true);
+      const body = f.local.reports[0].body;
+      assert.match(body, /판단 보류/);
+      assert.match(body, /머지 차단 .*src\/sum\.mjs:2/);
+      assert.doesNotMatch(body, /음수 처리 누락|보완 필요/);
+    },
+  );
+}
+test('quality는 두 리뷰의 예산을 먼저 확보하고 재리뷰 예산이 없으면 보완하지 않는다', async (t) => {
+  const f = balanced(t, [undefined, block]);
+  f.rt.config.modelProfile = 'quality';
+  f.rt.config.limits.requests = 5;
+  await f.run();
+  const c = await f.read();
+  assert.equal(c.execution.reasonCode, 'budget_exhausted');
+  assert.equal(c.usage.requests, 3);
+  assert.equal(c.evidence.reviewed, undefined);
+  assert.deepEqual(f.models(), [terra, sol, astra]);
+});
+test('quality에서 한 리뷰만 형식 교정이 필요하면 그 모델만 다시 호출한다', async (t) => {
+  const f = balanced(t, [undefined, (r) => ({ ...r, summary: '' })]);
+  f.rt.config.modelProfile = 'quality';
+  assert.equal((await f.run()).action, 'queue_merge');
+  assert.deepEqual(f.models(), [terra, sol, astra, sol]);
+  assert.equal((await f.read()).usage.requests, 4);
+});
+test('quality는 Astra 작성 또는 중복된 리뷰 모델 응답을 승인하지 않는다', async (t) => {
+  const f = balanced(t);
+  f.rt.config.modelProfile = 'quality';
+  answerAs(f, { 0: astra });
+  await f.run();
+  await refused(f, 1);
+  const duplicate = balanced(t, [], 17);
+  duplicate.rt.config.modelProfile = 'quality';
+  const send = duplicate.hooks.request;
+  duplicate.hooks.request = async (...args) => {
+    const data = await (await send(...args)).json();
+    return Response.json({ ...data, model: data.model === astra ? sol : data.model });
+  };
+  await duplicate.run();
+  const c = await duplicate.read();
+  assert.equal(c.execution.reasonCode, 'model_unconfirmed');
+  assert.equal(c.evidence.reviewed, undefined);
+});
+test('quality는 응답 한 건을 잃으면 두 요청의 차감을 유지하고 부분 승인하지 않는다', async (t) => {
+  const f = balanced(t);
+  f.rt.config.modelProfile = 'quality';
+  const send = f.hooks.request;
+  f.hooks.request = async (...args) => {
+    const res = await send(...args);
+    if (JSON.parse(args[1].body).model === astra) throw Error('lost');
+    return res;
+  };
+  await f.run();
+  const c = await f.read();
+  assert.equal(c.execution.reservation?.kind, 'review');
+  assert.equal(c.usage.requests, 3);
+  assert.equal(c.evidence.reviewed, undefined);
+  await f.run('merge');
+  assert.equal(f.local.mergeCount, 0);
+  assert.equal(f.sent.length, 3);
+});
+
+test('quality는 요청 한도가 3회면 두 판정을 받고 2회면 최초 개발부터 보내지 않는다', async (t) => {
+  const f = balanced(t);
+  f.rt.config.modelProfile = 'quality';
+  f.rt.config.limits.requests = 3;
+  assert.equal((await f.run()).action, 'queue_merge');
+  assert.deepEqual(f.models(), [terra, sol, astra]);
+  const small = balanced(t, [], 17);
+  small.rt.config.modelProfile = 'quality';
+  small.rt.config.limits.requests = 2;
+  await small.run();
+  assert.deepEqual(small.models(), []);
+});
+
+test('quality는 두 리뷰의 서로 다른 지적을 한 번에 전달한다', async (t) => {
+  const another = (r) => ({
+    ...block(r),
+    verdict: 'major',
+    findings: [blocker, { ...blocker, defect: '경계값 누락' }],
+  });
+  const f = balanced(t, [undefined, block, another, (r) => edit(r, 'earth')]);
+  f.rt.config.modelProfile = 'quality';
+  assert.equal((await f.run()).action, 'queue_merge');
+  assert.equal(f.sent[3].body.split('음수 처리 누락').length, 2);
+  assert.match(f.sent[3].body, /경계값 누락/);
+  assert.equal((await f.read()).usage.repairs, 1);
 });

@@ -238,7 +238,7 @@ export function createModels({
   modelNames,
   limits,
   turnsLeft = (_role) => Infinity,
-  beforeCall = async (_role, _input, _tools) => {},
+  beforeCall = async (_role, _input, _tools, _step) => {},
   afterCall = async (_row) => {},
   request = fetch,
   sleep = wait,
@@ -298,7 +298,7 @@ export function createModels({
       stage: `${mode === 'review' ? '리뷰' : '개발'} 요청 ${turn}회차`,
 
       limits,
-      beforeCall: (role, input) => beforeCall(role, input, !body.tool_choice),
+      beforeCall: (role, input) => beforeCall(role, input, !body.tool_choice, step),
       afterCall,
       request,
       sleep,

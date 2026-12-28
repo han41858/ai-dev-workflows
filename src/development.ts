@@ -2,7 +2,7 @@ import type { LimitInput } from './github/checkpoint-limit.ts';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createModels, maxReviewFindings, maxDevelopmentSummary } from './model/models.mjs';
-import { createModelUsageTracker, normalizeUsage } from './model/model-usage.mjs';
+import { createModelUsageTracker, normalizeUsage, undated } from './model/model-usage.mjs';
 import { estimate } from './model/pricing.mjs';
 import {
   assignment,
@@ -11,7 +11,7 @@ import {
   modelId,
   recordAuthor,
   stepLabels,
-  steps,
+  activeSteps,
   type Step,
 } from './model/profile.ts';
 import {
@@ -32,6 +32,7 @@ import {
   type State,
 } from './policy.ts';
 import { Snapshot, edit, explorer, validate, type Edit, type Runner } from './workspace.ts';
+import { ParallelReview, type Attempt } from './model/parallel-review.ts';
 import { ModelHold } from './model/hold.ts';
 import { publicModelText, recordReview } from './review-report.ts';
 import type { Session } from './session.ts';
@@ -95,7 +96,8 @@ export class Development {
   hooks: Hooks;
   model: ReturnType<typeof createModels>;
   usage = createModelUsageTracker({ stepLabels, price: estimate });
-  step: Step = 'development';
+  parallel?: ParallelReview;
+  newPair: () => ParallelReview;
   // Models that answered in the current review conversation.
   answers: (string | undefined)[] = [];
   constructor(ctx: Session, hooks: Hooks = {}) {
@@ -104,33 +106,40 @@ export class Development {
     const { s, config } = ctx;
     const limits = config.limits;
     const modelNames = { codex: process.env.AI_CODEX_MODEL, claude: process.env.AI_CLAUDE_MODEL };
-    this.model = createModels({
-      modelNames,
-      keys: { codex: process.env.OPENAI_API_KEY, claude: process.env.ANTHROPIC_API_KEY },
-      limits: { ...limits, codexEffort },
-      request: hooks.request ?? fetch,
-      usageTracker: this.usage,
-      log: () => {},
-      turnsLeft: (role: string) => modelTurnsLeft(s, limits, role),
-      beforeCall: async (role: string, _input: string, tools: boolean) => {
-        await ctx.guard();
-        requireModelBudget(s, limits, role, tools);
+    const start = async (attempts: Attempt[]) => {
+      const role =
+        attempts[0].step === 'review' || attempts[0].step === 'second_review'
+          ? 'review'
+          : 'development';
+      const tools = attempts.some((a) => a.tools);
+      await ctx.guard();
+      requireModelBudget(
+        s,
+        limits,
+        role,
+        tools,
+        attempts.length + attempts.filter((a) => a.tools).length,
+      );
+      for (const { step } of attempts) {
         if (!ctx.beforeModel) charge(s, 'requests', limits.requests);
         if (role === 'development' && ctx.rt.note)
           s.lastNote = { runId: s.runId, digest: hash(ctx.rt.note) };
         s.counts[role] = (s.counts[role] ?? 0) + 1;
-        const key = 'step_' + this.step;
+        const key = 'step_' + step;
         s.counts[key] = (s.counts[key] ?? 0) + 1;
-        const { agent, model } = assignment(s, this.step);
+        const { agent, model } = assignment(s, step);
         s.actors = {
           ...s.actors,
-          [this.step]: { agent, requested: modelId(model ?? modelNames[agent]?.trim()) },
+          [step]: { agent, requested: modelId(model ?? modelNames[agent]?.trim()) },
         };
-        if (this.step !== 'review') recordAuthor(s, agent, s.actors[this.step]!.requested);
-        await ctx.save();
-        await ctx.beforeModel?.(role === 'review' ? 'review' : 'develop');
-      },
-      afterCall: async (row: Json) => {
+        if (role !== 'review') recordAuthor(s, agent, s.actors[step]!.requested);
+      }
+      await ctx.save();
+      await ctx.beforeModel?.(role === 'review' ? 'review' : 'develop', attempts.length);
+    };
+    const finish = async (rows: Json[]) => {
+      for (const row of rows) {
+        const step = row.step as Step;
         const tokens = normalizeUsage(row.agent, row.usage ?? {});
         if (row.complete && tokens.total !== undefined && !tokens.cacheMismatch) {
           const field = row.agent + '_observed_tokens';
@@ -139,19 +148,49 @@ export class Development {
         }
         if (row.responseModel) {
           s.model = row.responseModel;
-          s.actors![this.step]!.response = modelId(row.responseModel);
+          s.actors![step]!.response = modelId(row.responseModel);
         }
         if (row.complete || row.responseModel) {
-          if (this.step === 'review') this.answers.push(row.responseModel);
+          if (row.mode === 'review') this.answers.push(row.responseModel);
           else recordAuthor(s, row.agent, row.responseModel);
         }
-        if (ctx.afterModel) await ctx.afterModel(row.complete || row.httpStatus >= 400);
-        else await ctx.save();
-        // The usage and the author are saved, so stop before another request is paid for.
-        requireIndependent(s, this.answers);
+      }
+      if (ctx.afterModel)
+        await ctx.afterModel(rows.every((row) => row.complete || row.httpStatus >= 400));
+      else await ctx.save();
+      requireIndependent(s, this.answers);
+      if (
+        s.models?.profile === 'quality' &&
+        rows.some(
+          (row) =>
+            row.mode === 'review' &&
+            row.complete &&
+            undated(row.responseModel) !== row.requestedModel,
+        )
+      )
+        throw new Halt('model_unconfirmed', '지정한 독립 리뷰 모델의 응답을 확인할 수 없습니다.');
+    };
+    this.newPair = () => new ParallelReview(start, finish);
+    this.model = createModels({
+      modelNames,
+      keys: { codex: process.env.OPENAI_API_KEY, claude: process.env.ANTHROPIC_API_KEY },
+      limits: { ...limits, codexEffort },
+      request: hooks.request ?? fetch,
+      usageTracker: this.usage,
+      log: () => {},
+      turnsLeft: (role: string) =>
+        Math.floor(modelTurnsLeft(s, limits, role) / (this.parallel?.active ?? 1)),
+      beforeCall: async (_role: string, _input: string, tools: boolean, step: Step) => {
+        const attempt = { step, tools };
+        if (this.parallel) return this.parallel.before.join(attempt, this.parallel.active);
+        await start([attempt]);
+      },
+      afterCall: async (row: Json) => {
+        if (this.parallel) return this.parallel.after.join(row, this.parallel.active);
+        await finish([row]);
       },
     });
-    this.model.verify(s.models && steps.map((step) => assignment(s, step)));
+    this.model.verify(s.models && activeSteps(s.models).map((step) => assignment(s, step)));
     this.work =
       hooks.snapshot?.() ?? new Snapshot('https://github.com/' + s.repo + '.git', ctx.pub.token);
   }
@@ -178,8 +217,7 @@ export class Development {
     const mode = phase === 'review' ? 'review' : 'development';
     const { s, config } = this.ctx;
     const issue = await this.ctx.guard();
-    const { agent, model } = assignment(s, step);
-    this.step = step;
+
     this.answers = [];
     requireIndependent(s, this.answers);
     await this.ctx.save(mode === 'review' ? 'reviewing' : 'developing', phase);
@@ -187,9 +225,10 @@ export class Development {
     const rules = existsSync(file) ? readFileSync(file, 'utf8') : '';
     const diff = s.head ? this.work.diff(s.base!, s.head) : '';
     const candidate = mode === 'review' && s.head ? { work: this.work, head: s.head } : undefined;
-    const inspect = explorer(this.work.dir, config, diff, candidate);
-    try {
-      return await this.model.run({
+    const ask = async (step: Step) => {
+      const { agent, model } = assignment(s, step);
+      const inspect = explorer(this.work.dir, config, diff, candidate);
+      return this.model.run({
         mode,
         agent,
         model,
@@ -211,6 +250,15 @@ export class Development {
         }),
         inspect,
       });
+    };
+    try {
+      if (mode !== 'review' || s.models?.profile !== 'quality') return await ask(step);
+      this.parallel = this.newPair();
+      try {
+        return await this.parallel.run(ask);
+      } finally {
+        this.parallel = undefined;
+      }
     } catch (error) {
       throw this.handover(mode, error);
     }

@@ -4,7 +4,15 @@ import type { Checkpoint } from '../github/checkpoint.ts';
 import { profileFor } from '../model/profile.ts';
 import { developmentLabel, has, matchesPull, type Json } from '../github/client.ts';
 import { branch, scope } from '../dependencies.ts';
-import { hash, isSha, positive, proof, repairRequests, type Policy } from '../policy.ts';
+import {
+  hash,
+  isSha,
+  positive,
+  proof,
+  requiredRepairRequests,
+  reviewRequests,
+  type Policy,
+} from '../policy.ts';
 
 type Observation = Awaited<ReturnType<typeof observe>>;
 type Facts = Extract<Observation, { kind: 'observed' }>;
@@ -341,7 +349,10 @@ export function decide(x: Input) {
       !(stopped && manual?.kind === 'resume' && e.status !== 'ci_failed')
     )
       return human('resume_required');
-    if (left < repairRequests || (!extra && runs >= c.limits.attempts))
+    if (
+      left < requiredRepairRequests(a ? a.models : profileFor(c, developer)) ||
+      (!extra && runs >= c.limits.attempts)
+    )
       return human('budget_exhausted');
     return result('develop', extra ? 'manual_development' : 'approved', 'result');
   }
@@ -356,7 +367,8 @@ export function decide(x: Input) {
     return human('state_conflict');
   if (f.base !== base) {
     if (x.turn) return result('release', 'base_changed', 'observation');
-    const exhausted = (usage.base_refresh ?? 0) >= c.limits.refreshes || left < 1;
+    const exhausted =
+      (usage.base_refresh ?? 0) >= c.limits.refreshes || left < reviewRequests(a?.models);
     if (exhausted && e.phase === 'base_refresh' && e.reasonCode === 'budget_exhausted')
       return human('budget_exhausted');
     const restart =
@@ -387,7 +399,7 @@ export function decide(x: Input) {
       usage.manual_ci
     )
       return human('ci_candidate');
-    return left >= repairRequests
+    return left >= requiredRepairRequests(a?.models)
       ? result('repair', 'manual_ci', 'result')
       : human('budget_exhausted');
   }
@@ -437,7 +449,9 @@ export function decide(x: Input) {
     return result('release', 'candidate_changed', 'observation');
   if (!checked) return result('validate', 'validation_missing', 'result');
   if (!reviewed)
-    return left > 0 ? result('review', 'review_missing', 'result') : human('budget_exhausted');
+    return left >= reviewRequests(a?.models)
+      ? result('review', 'review_missing', 'result')
+      : human('budget_exhausted');
   if (pr!.draft === true) return result('ready', 'reviewed', 'result');
   if (pr!.draft !== false) return human('pr_unknown');
   if (checks === 'waiting') return result('wait', 'ci_pending', 'ci');

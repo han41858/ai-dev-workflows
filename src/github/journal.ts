@@ -8,7 +8,8 @@ import {
   canRetryReview,
   proof,
   canExtendDevelopment,
-  repairRequests,
+  requiredRepairRequests,
+  reviewRequests,
   requestsLeft,
   type Policy,
   type State,
@@ -47,7 +48,7 @@ function recovery(s: State, limits?: Limits) {
     };
   // Reconciliation and completion of a reviewed PR do not require a new model request.
   if (limits && !s.pending) {
-    const requests = (s.counts.requests ?? 0) < limits.requests;
+    const requests = requestsLeft(s, limits) >= reviewRequests(s.models);
     const exhausted = (s.counts.development_runs ?? 0) >= limits.attempts;
     if (
       s.pullNumber &&
@@ -61,7 +62,7 @@ function recovery(s: State, limits?: Limits) {
           resumable: true,
           text:
             '현재 HEAD의 필수 CI를 다시 실행하고 결과를 대조하세요.' +
-            (requestsLeft(s, limits) >= repairRequests && !s.counts.manual_ci
+            (requestsLeft(s, limits) >= requiredRepairRequests(s.models) && !s.counts.manual_ci
               ? ' 추가 수정은 resume과 manual_ci_attempt에 최신 실패 실행 ID/시도를 지정하세요.'
               : ''),
         };
@@ -73,7 +74,9 @@ function recovery(s: State, limits?: Limits) {
     if (!requests)
       return {
         resumable: false,
-        text: '모델 요청 한도를 소진했습니다. 추가 개발이나 리뷰를 실행할 수 없습니다.',
+        text: requestsLeft(s, limits)
+          ? '두 독립 리뷰에 필요한 요청이 부족합니다.'
+          : '모델 요청 한도를 소진했습니다. 추가 개발이나 리뷰를 실행할 수 없습니다.',
       };
     if (exhausted) {
       const text =

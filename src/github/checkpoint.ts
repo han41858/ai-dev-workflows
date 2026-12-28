@@ -153,7 +153,7 @@ function timestamp(value: string) {
 }
 function models(value: State['models']) {
   if (value === undefined) return undefined;
-  valid(value?.profile === 'balanced' && isSha(value.id));
+  valid(['balanced', 'fast', 'quality'].includes(value?.profile) && isSha(value.id));
   return { profile: value.profile, id: value.id };
 }
 function actors(value: State['actors']) {
@@ -454,9 +454,21 @@ export class CheckpointJournal extends CommentStore {
 
   // The transport consumes streamed bodies after fetch resolves. Keep the
   // reservation through transport completion and account for usage before parsing.
-  async beginModel(rt: Context, kind: 'develop' | 'review', sha: string, sequence: number) {
+  async beginModel(
+    rt: Context,
+    kind: 'develop' | 'review',
+    sha: string,
+    sequence: number,
+    count = 1,
+  ) {
     return singleWriter(this.api.repo, this.issue, async () => {
-      const started = await this.#begin(rt, { kind, sha, sequence });
+      valid(
+        count === 1 ||
+          (count === 2 &&
+            kind === 'review' &&
+            this.#current(rt).approval.models?.profile === 'quality'),
+      );
+      const started = await this.#begin(rt, { kind, sha, sequence }, count);
       confirmed(started);
       return started.id;
     });
@@ -481,7 +493,7 @@ export class CheckpointJournal extends CommentStore {
       this.#received = id;
     });
   }
-  async #begin(rt: Context, op: Operation) {
+  async #begin(rt: Context, op: Operation, count = 1) {
     const c = this.#current(rt);
     const e = c.execution,
       f = c.evidence;
@@ -505,6 +517,7 @@ export class CheckpointJournal extends CommentStore {
       model ? 'requests' : 'write_' + op.kind,
       model ? limits.requests : limits.attempts,
     );
+    if (count === 2) charge(displayState(c), 'requests', limits.requests);
     e.reservation = reservation;
     e.updatedAt = new Date().toISOString();
     await this.#persist(c, limits);
