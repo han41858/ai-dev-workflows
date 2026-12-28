@@ -209,7 +209,12 @@ export function validateReview(value) {
     throw new FormatError('리뷰 상태와 지적 사항이 일치하지 않습니다.', 'review_mismatch');
   }
   for (const { line, ...fields } of value.findings) {
-    if (line < 1 || Object.values(fields).some((field) => !field.trim() || field.length > 350))
+    if (Object.values(fields).some((field) => field.length > 350))
+      throw new FormatError(
+        '리뷰 지적의 각 문자열 필드는 350자(UTF-16 코드 단위) 이하여야 합니다.',
+        'finding_limit',
+      );
+    if (line < 1 || Object.values(fields).some((field) => !field.trim()))
       throw new FormatError(
         '리뷰 지적에 유효한 파일·줄·결함·영향·근거·수정 방향이 필요합니다.',
         'invalid_finding',
@@ -242,7 +247,7 @@ export function validateDevelopment(value, maxEdits) {
       !/^\p{Extended_Pictographic}.*? [^\n:]+: .*[가-힣]/u.test(value.title))
   )
     throw new FormatError(
-      '개발 결과의 제목은 GitMoji와 한국어를 포함한 저장소 형식이어야 합니다.',
+      '개발 결과의 제목은 GitMoji와 한국어를 포함한 저장소 형식이어야 합니다. 100자 이내로 작성하고 줄바꿈과 < > @를 제외하세요.',
       'invalid_title',
     );
   return value;
@@ -335,6 +340,9 @@ export function createModels({
   return {
     verify,
     async run({ agent, model: assigned, step, mode, instructions, context, inspect }) {
+      if (mode === 'review')
+        instructions +=
+          '\n리뷰 지적의 각 문자열 필드는 350자, 요약은 900자(UTF-16 코드 단위) 이내로 작성하세요.';
       const schema = mode === 'development' ? developmentSchema : reviewSchema;
       const verifyResult =
         mode === 'development'

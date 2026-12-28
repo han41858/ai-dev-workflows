@@ -12,6 +12,7 @@ const messages = {
   summary_limit: '요약 길이 초과 · 단계별 길이 제한을 확인하세요.',
   edit_limit: '편집 수 초과 · 중간 제출을 포함한 편집 수를 확인하세요.',
   review_mismatch: '리뷰 판정 오류 · 상태, 판정과 차단 지적이 일치하지 않습니다.',
+  finding_limit: '리뷰 지적 길이 초과 · 각 문자열 필드는 350자 이내여야 합니다.',
   invalid_finding: '리뷰 지적 오류 · 줄 번호 또는 지적 필드의 내용을 확인하세요.',
   empty_edits: '빈 편집 · 완료로 제출했지만 적용할 편집이 없습니다.',
   no_effective_change: '실제 변경 없음 · 제출한 모든 편집의 전후 내용이 같습니다.',

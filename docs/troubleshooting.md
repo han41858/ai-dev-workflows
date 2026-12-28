@@ -75,6 +75,7 @@
 | `empty_summary`, `summary_limit`     | 공백뿐인 요약 또는 단계별 요약 길이 초과                                                            |
 | `invalid_title`                      | GitMoji, 한국어, 금지 문자, 100자 제한 확인                                                         |
 | `edit_limit`                         | 중간 제출을 포함한 편집 수 초과                                                                     |
+| `finding_limit`                      | 리뷰 지적의 개별 문자열 필드가 350자 초과                                                           |
 | `review_mismatch`, `invalid_finding` | 판정과 차단 지적의 불일치 또는 잘못된 줄 번호·지적 내용                                             |
 | `status_changed`                     | 형식 교정에서 기존 중단 결정이나 리뷰 지적이 바뀜. 후보를 직접 검토                                 |
 | `invalid_response`                   | 미완료 응답, 잘못된 블록 구조 또는 허용하지 않는 도구 호출. 교정 없이 중단하므로 공급자 상태를 확인 |

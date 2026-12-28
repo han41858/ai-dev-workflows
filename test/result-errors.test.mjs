@@ -458,3 +458,24 @@ test('잘못된 응답을 검증 규칙별로 구분하고 외부 필드 이름�
     );
   }
 });
+
+test('지적 필드와 제목의 길이 경계를 교정 메시지에 알린다', async () => {
+  const { validateReview, validateDevelopment } = await import('../src/model/models.mjs');
+  const finding = {
+    path: 'a',
+    level: 'suggestion',
+    line: 1,
+    defect: 'a',
+    impact: 'a',
+    evidence: 'a'.repeat(350),
+    fix: 'a',
+  };
+  const r = { status: 'pass', summary: '승인', verdict: 'approve', findings: [finding] };
+  validateReview(r);
+  finding.evidence += 'a';
+  assert.throws(() => validateReview(r), { type: 'finding_limit', message: /350자/ });
+  assert.throws(
+    () => validateDevelopment({ ...done([edit]), title: '✨ 개발: ' + '가'.repeat(100) }, 2),
+    { type: 'invalid_title', message: /100자/ },
+  );
+});
