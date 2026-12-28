@@ -1,9 +1,18 @@
 const bytes = Buffer.byteLength;
 const jsonBytes = (value) => bytes(JSON.stringify(value));
 
-// Only the counters leave this run. Keys and line numbers stay in memory.
+// Bytes that two versions of one row share. Rows differ in length without a change only when
+// the character cap cut one of them, so anything but an exact prefix is changed text.
+function sharedBytes(a, b) {
+  if (a === b) return bytes(a);
+  const [short, long] = a.length < b.length ? [a, b] : [b, a];
+  // The cap can split a surrogate pair. Half a character is not shared text.
+  return long.startsWith(short) ? bytes(short.replace(/[\uD800-\uDBFF]$/, '')) : 0;
+}
+
+// Only the counters leave this run. Keys, results and rows stay in memory.
 export function inputMeter(context, runSequence) {
-  const seen = new Set(),
+  const seen = new Map(),
     ranges = new Map();
   const totals = {
     runSequence,
@@ -48,29 +57,37 @@ export function inputMeter(context, runSequence) {
       const key = JSON.stringify(
         read ? [name, args.path, args.line, args.count ?? 150] : [name, args.query, args.offset],
       );
-      if (seen.has(key)) {
+      const results = seen.get(key);
+      const identical = results?.has(result);
+      if (results) results.add(result);
+      else seen.set(key, new Set([result]));
+      // Bytes of this result that an earlier call returned. Each row counts once.
+      let duplicate = identical ? bytes(result) : 0;
+      if (read && !identical) {
+        const source = JSON.stringify([name, args.path]);
+        const lines = ranges.get(source) ?? new Map();
+        ranges.set(source, lines);
+        const rows = result.split('\n').flatMap((row) => {
+          const number = /^\d+(?= )/.exec(row)?.[0];
+          return number ? [{ number, row }] : [];
+        });
+        for (const { number, row } of rows)
+          duplicate += Math.max(
+            0,
+            ...(lines.get(number) ?? []).map((old) => sharedBytes(old, row)),
+          );
+        // Remember rows only after counting, so a result never duplicates itself.
+        for (const { number, row } of rows) {
+          const versions = lines.get(number) ?? [];
+          if (!versions.includes(row)) lines.set(number, [...versions, row]);
+        }
+      }
+      if (results) {
         t.repeatCalls++;
-        t.repeatBytes += bytes(result);
-        return;
-      }
-      seen.add(key);
-      if (!read) return;
-      const source = JSON.stringify([name, args.path]);
-      const lines = ranges.get(source) ?? new Map();
-      ranges.set(source, lines);
-      let overlap = 0;
-      // Numbered rows are prefixes even when the character cap cuts the last row.
-      for (const row of result.split('\n')) {
-        const match = /^(\d+) /.exec(row);
-        if (!match) continue;
-        const size = bytes(row),
-          known = lines.get(match[1]) ?? 0;
-        overlap += Math.min(known, size);
-        lines.set(match[1], Math.max(known, size));
-      }
-      if (overlap) {
+        t.repeatBytes += duplicate;
+      } else if (duplicate) {
         t.overlapCalls++;
-        t.overlapBytes += overlap;
+        t.overlapBytes += duplicate;
       }
     },
     snapshot(correction) {
