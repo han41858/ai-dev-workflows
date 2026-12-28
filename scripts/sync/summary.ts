@@ -1,6 +1,6 @@
 import type { Detail } from './check-detail.ts';
 import { appendFileSync } from 'node:fs';
-import type { failure } from './diagnostics.ts';
+import type { failure, Outcome } from './diagnostics.ts';
 
 const actions: Record<string, string> = {
   'source-ci-pending': '원본 CI 완료 후 다시 실행',
@@ -20,6 +20,11 @@ const actions: Record<string, string> = {
   'merge-result': '실제 머지와 기본 브랜치를 대조한 뒤 재실행',
   'merge-policy': '브랜치 보호 조건 충족 후 재검증',
 };
+const outcomes: Record<Outcome, [string, string]> = {
+  applied: ['이미 반영됨', '결과 트리와 기본 브랜치를 대조한 뒤 재실행'],
+  'not-applied': ['미반영 확인', '원인 해소 후 재실행'],
+  unconfirmed: ['결과 미확정', '대상의 PR·브랜치에서 실제 반영 여부를 확인한 뒤 재실행'],
+};
 function action(code: string, reason?: string, operation?: string) {
   if (reason === 'rate-limit' || reason === 'secondary-rate-limit' || code === 'github-429')
     return 'API 제한 해제 후 재실행';
@@ -31,12 +36,12 @@ function action(code: string, reason?: string, operation?: string) {
     return '저장소의 squash 허용 여부와 머지 보호 조건 확인';
   if (/^github-40[134]$|auth|token|actor|no-targets/.test(code))
     return '대상과 토큰 권한 확인 후 재실행';
+  if (code === 'branch-exists')
+    return '같은 이름 브랜치의 커밋과 닫힌 PR 확인 후 직접 정리하고 재실행';
+  if (/^github-3/.test(code)) return '저장소 이름 변경·이전 여부 확인 후 재실행';
+  if (/^(?:network|invalid-response)$/.test(code)) return 'GitHub 장애 여부 확인 후 재실행';
   if (/^github-5|timeout/.test(code)) return 'API 복구와 직전 쓰기 결과 확인 후 재실행';
-  if (
-    /^(pat-pr-changed|stale-proposal|branch-exists|unowned-pr|untrusted-history|tree-mismatch)$/.test(
-      code,
-    )
-  )
+  if (/^(pat-pr-changed|stale-proposal|unowned-pr|untrusted-history|tree-mismatch)$/.test(code))
     return 'PR 작성자·변경 이력과 최신 기준 확인 후 재검증';
   return actions[code] ?? '설정과 검증 조건을 바로잡은 뒤 재실행';
 }
@@ -48,7 +53,7 @@ export function diagnosis(
   blocked = false,
   d: Detail = {},
 ) {
-  const { code, reason, operation } = info;
+  const { code, reason, operation, outcome } = info;
   const status =
     code === 'stopped'
       ? '⚪ 미검사'
@@ -63,10 +68,19 @@ export function diagnosis(
       stage,
       d.label ?? index ?? '전체',
       status,
-      [code, operation, reason, d.check, d.id ? '실행 ' + d.id : undefined, d.cause]
+      [
+        code,
+        operation,
+        reason,
+        outcome && outcomes[outcome][0],
+        d.check,
+        d.id ? '실행 ' + d.id : undefined,
+        d.cause,
+      ]
         .filter(Boolean)
         .join(' · '),
       d.next ??
+        (outcome && outcomes[outcome][1]) ??
         (code === 'stopped' && stage === 'snapshot'
           ? '도입 여부 미확인 · 공통 장애 해결 후 재대조'
           : action(code, reason, operation)),

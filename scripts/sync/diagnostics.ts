@@ -1,4 +1,5 @@
 import { AssertionError } from 'node:assert';
+import { errorCode } from '../../src/diagnostic.ts';
 
 export class Blocked extends Error {
   constructor(
@@ -111,34 +112,92 @@ function accepted(headers: Headers) {
     : 'unknown';
 }
 
-class GitHubFailure extends Error {
+// What a read after a lost write response showed. A definite rejection has none.
+export type Outcome = 'applied' | 'not-applied' | 'unconfirmed';
+export class GitHubFailure extends Error {
+  code: string;
   operation: string;
-  reason: string;
-  acceptedPermissions: string;
+  reason?: string;
+  acceptedPermissions?: string;
+  outcome?: Outcome;
+  // The failure that prevented reading the result, such as revoked access.
+  readback?: unknown;
 
-  constructor(method: string, path: string, response: Response, message: unknown) {
-    super('github-' + response.status);
-    const route = method + ' ' + path.split('?')[0].replace(/^repos\/[^/]+\/[^/]+\/?/, '');
-    this.operation = operations.find(([pattern]) => pattern.test(route))?.[1] ?? 'other';
-    this.reason = refusal(message, response.headers);
-    this.acceptedPermissions = accepted(response.headers);
+  constructor(code: string, operation: string, reason?: string) {
+    super(code);
+    this.code = code;
+    this.operation = operation;
+    this.reason = reason;
   }
+}
+
+export function operationOf(method: string, path: string) {
+  const route = method + ' ' + path.split('?')[0].replace(/^repos\/[^/]+\/[^/]+\/?/, '');
+  return operations.find(([pattern]) => pattern.test(route))?.[1] ?? 'other';
 }
 
 export async function githubFailure(method: string, path: string, response: Response) {
   const body = await response.json().catch(() => null);
-  return new GitHubFailure(method, path, response, body?.message);
+  const error = new GitHubFailure(
+    'github-' + response.status,
+    operationOf(method, path),
+    [301, 302, 303, 307, 308].includes(response.status)
+      ? 'redirect'
+      : refusal(body?.message, response.headers),
+  );
+  error.acceptedPermissions = accepted(response.headers);
+  return error;
 }
 
-export function failure(error: unknown) {
+// Only the fixed code of a connection error is kept, never its message or address.
+export function connectionFailure(method: string, path: string, error: unknown) {
+  const operation = operationOf(method, path);
+  return error instanceof Error && error.name === 'TimeoutError'
+    ? new GitHubFailure('timeout', operation)
+    : new GitHubFailure('network', operation, errorCode(error) ?? 'unknown');
+}
+
+export function transient(error: unknown) {
+  return (
+    error instanceof GitHubFailure &&
+    (/^(?:timeout|github-(?:429|502|503|504))$/.test(error.code) ||
+      (error.code === 'network' && error.reason !== 'unknown'))
+  );
+}
+
+// GitHub rejects a request with 4xx. Anything else may have reached it and been applied.
+export function rejected(error: unknown) {
+  return (
+    error instanceof AssertionError ||
+    (error instanceof GitHubFailure &&
+      /^github-4\d\d$/.test(error.code) &&
+      error.code !== 'github-408')
+  );
+}
+
+export function failure(error: unknown): {
+  code: string;
+  operation?: string;
+  reason?: string;
+  acceptedPermissions?: string;
+  outcome?: Outcome;
+} {
   if (!(error instanceof GitHubFailure)) return { code: diagnostic(error) };
-  const { operation, reason, acceptedPermissions } = error;
-  return { code: error.message, operation, reason, acceptedPermissions };
+  const { code, operation, reason, acceptedPermissions, outcome } = error;
+  return {
+    code,
+    operation,
+    ...(reason && { reason }),
+    ...(acceptedPermissions && { acceptedPermissions }),
+    ...(outcome && { outcome }),
+  };
 }
 
 // Scope only controls whether unrelated targets may proceed. The failed target
 // always stays failed, including when a different product merges successfully.
-export function sharedFailure(error: unknown) {
+export function sharedFailure(error: unknown): boolean {
+  if (error instanceof GitHubFailure && error.readback && sharedFailure(error.readback))
+    return true;
   const { code, reason } = failure(error);
   return (
     code.startsWith('source-') ||

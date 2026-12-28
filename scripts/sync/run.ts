@@ -17,7 +17,7 @@ import {
 } from './github.ts';
 import { publish, merge } from './publish.ts';
 
-import { applied, observe, proposal, rollout, writeRollout } from './rollout.ts';
+import { applied, observe, proposal, rollout, uncertain, writeRollout } from './rollout.ts';
 
 let stage = 'setup';
 const services = { credentials, api, sources, verifyMergedSources, snapshot, publish, merge };
@@ -65,6 +65,8 @@ export async function run(
   function report(index: number, error: unknown, d: Detail = {}) {
     if (error instanceof Blocked) return hold(index, diagnostic(error));
     record(stage, index, failure(error), false, d);
+    const row = rows.get(index);
+    if (row) uncertain(row, error);
     errors++;
     console.error({ index, stage, ...failure(error) });
   }

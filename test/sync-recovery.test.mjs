@@ -1,0 +1,490 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as github from '../scripts/sync/github.ts';
+import { publish, merge } from '../scripts/sync/publish.ts';
+import { failure, githubFailure, GitHubFailure, SyncGuard } from '../scripts/sync/diagnostics.ts';
+import { diagnosis } from '../scripts/sync/summary.ts';
+import { proposal, render, rollout, uncertain } from '../scripts/sync/rollout.ts';
+
+const { api } = github;
+const waits = [];
+if (github.clock) github.clock.sleep = async (ms) => void waits.push(ms);
+
+const secret = 'secret-value';
+const base = 'c'.repeat(40),
+  sha = 'd'.repeat(40),
+  tree = 'e'.repeat(40),
+  other = 'f'.repeat(40),
+  result = '1'.repeat(40),
+  engineSha = 'a'.repeat(40),
+  nativeSha = 'b'.repeat(40);
+const title = '🔄 자동 개발: 공통 엔진·지침 동기화';
+const ref = 'sync/common-' + base;
+const actor = 'sync[bot]';
+const change = {
+  repo: 'sample',
+  branch: 'dev',
+  base,
+  actor,
+  changes: new Map([['AGENTS.md', '본문']]),
+  ci: { workflow: 'ci.yml', jobs: ['검증'] },
+};
+const pending = { ...change, ref, sha, tree, number: 7 };
+const src = { engine: { sha: engineSha }, native: { sha: nativeSha } };
+const network = (code) =>
+  Object.assign(new TypeError('fetch failed ' + secret), {
+    cause: Object.assign(new Error(secret), { code }),
+  });
+const timeout = () => new DOMException(secret, 'TimeoutError');
+
+// A small GitHub with real state, so a lost response can be told apart from a lost request.
+// faults maps "METHOD route" to { before, after }: before replaces the request, after only its
+// response.
+function server(t, { state = {}, faults = {} } = {}) {
+  const s = { tip: undefined, pulls: [], merged: false, tree, parent: base, message: title };
+  Object.assign(s, state);
+  const user = { login: actor };
+  const calls = [];
+  const pull = (over = {}) => ({
+    number: 7,
+    title,
+    body: '',
+    state: s.merged ? 'closed' : 'open',
+    draft: false,
+    merged: s.merged,
+    merge_commit_sha: s.merged ? result : null,
+    mergeable: true,
+    mergeable_state: 'clean',
+    created_at: '2026-01-01T00:00:00Z',
+    user,
+    head: { ref, sha: s.tip, repo: { full_name: 'han41858/sample' } },
+    base: { ref: 'dev', sha: base },
+    ...over,
+  });
+  s.pull = pull;
+  const run = (path) => ({
+    id: path.includes('ai-compatibility') ? 2 : 1,
+    status: 'completed',
+    conclusion: 'success',
+    head_sha: sha,
+    head_branch: ref,
+    event: 'pull_request',
+    run_attempt: 1,
+    head_repository: { full_name: 'han41858/sample' },
+    path: '.github/workflows/' + path.split('/')[2],
+  });
+  function reply(method, repo, path, body) {
+    const [route, query = ''] = path.split('?');
+    if (route === 'commits/main') return { sha: repo === 'ai-native' ? nativeSha : engineSha };
+    if (route === 'commits/dev') return { sha: s.merged ? result : base };
+    if (method === 'GET' && route === 'pulls')
+      return query.includes('state=all')
+        ? [...s.pulls, ...(s.closed ?? [])]
+        : s.merged
+          ? []
+          : s.pulls;
+    if (route.startsWith('git/matching-refs/'))
+      return s.tip ? [{ ref: 'refs/heads/' + ref, object: { type: 'commit', sha: s.tip } }] : [];
+    if (route.startsWith('compare/'))
+      return {
+        status: 'ahead',
+        total_commits: s.commits ?? 1,
+        files: [],
+        commits: Array.from({ length: s.commits ?? 1 }, () => ({
+          sha: s.tip,
+          author: s.author === undefined ? user : s.author,
+          committer: user,
+          parents: [{ sha: s.parent }],
+          commit: { message: s.message, tree: { sha: s.tree } },
+        })),
+      };
+    if (method === 'POST' && route === 'git/trees') return { sha: tree };
+    if (method === 'POST' && route === 'git/commits') return { sha: s.next ?? sha };
+    if (route.startsWith('git/commits/')) return { tree: { sha: tree } };
+    if (route === 'git/refs' || route.startsWith('git/refs/')) {
+      s.tip = body.sha;
+      return { ref: 'refs/heads/' + ref, object: { type: 'commit', sha: s.tip } };
+    }
+    if (method === 'POST' && route === 'pulls') {
+      s.pulls = [pull()];
+      return pull();
+    }
+    if (route === 'pulls/7') return pull();
+    if (route === 'pulls/7/reviews') return [];
+    if (route === 'pulls/7/merge') {
+      s.merged = true;
+      return { merged: true, sha: result };
+    }
+    if (route.endsWith('/jobs'))
+      return {
+        total_count: 1,
+        jobs: [
+          {
+            name: route.includes('/1/') ? '검증' : '자동 개발 호환성',
+            head_sha: sha,
+            run_attempt: 1,
+            status: 'completed',
+            conclusion: 'success',
+          },
+        ],
+      };
+    if (route.endsWith('/runs'))
+      return query.includes('event=')
+        ? { total_count: 1, workflow_runs: [run(route)] }
+        : { total_count: 0, workflow_runs: [] };
+    throw Error('unhandled ' + method + ' ' + route);
+  }
+  const make = (fault) => {
+    const value = typeof fault === 'function' ? fault(s) : fault;
+    if (value instanceof Error || value instanceof DOMException) throw value;
+    return value;
+  };
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const [, repo, path] = /han41858\/([^/]+)\/(.*)$/.exec(String(url));
+    const key = init.method + ' ' + path.split('?')[0];
+    calls.push(key);
+    const fault = Object.entries(faults).find(([k]) => key.startsWith(k))?.[1];
+    if (fault?.before) return make(fault.before);
+    const data = reply(init.method, repo, path, init.body && JSON.parse(init.body));
+    if (fault?.after) return make(fault.after);
+    return Response.json(data);
+  });
+  const writes = (prefix) => calls.filter((c) => c.startsWith(prefix)).length;
+  return { s, calls, writes, get: api('token-' + secret, true) };
+}
+const caught = async (promise) => {
+  const error = await promise.then(
+    () => assert.fail('오류 없이 끝났습니다.'),
+    (e) => e,
+  );
+  const info = failure(error);
+  for (const text of [JSON.stringify(info), diagnosis('merge', 1, info)])
+    assert.doesNotMatch(text, new RegExp(secret + '|han41858|sample|sync/common|http'));
+  return { error, info };
+};
+test.beforeEach((t) => {
+  t.mock.method(console, 'log', () => {});
+  waits.length = 0;
+});
+
+const lost = {
+  ECONNRESET: () => network('ECONNRESET'),
+  timeout,
+  503: () => Response.json({ message: secret }, { status: 503 }),
+  500: () => new Response('<html>' + secret, { status: 500 }),
+  302: () => new Response(null, { status: 302, headers: { location: 'https://x/' + secret } }),
+  'empty body': () => new Response('', { status: 200 }),
+  'broken JSON': () => new Response('{"' + secret, { status: 200 }),
+  '{}': () => Response.json({}),
+  null: () => Response.json(null),
+  array: () => Response.json([]),
+};
+
+test('연결 오류와 깨진 성공 응답은 고정 코드와 실패한 작업을 남긴다', async (t) => {
+  const cases = [
+    [() => network('ECONNRESET'), 'network', 'ECONNRESET', 3],
+    [() => network('ENETUNREACH'), 'network', 'ENETUNREACH', 3],
+    [() => network(secret), 'network', 'unknown', 1],
+    [timeout, 'timeout', undefined, 3],
+    [lost['302'], 'github-302', 'redirect', 1],
+    [lost['empty body'], 'invalid-response', 'body', 1],
+    [lost['broken JSON'], 'invalid-response', 'body', 1],
+    [() => Response.json(null), 'invalid-response', 'body', 1],
+    [() => Response.json(secret), 'invalid-response', 'body', 1],
+    [() => Response.json({}), 'invalid-response', 'fields', 1],
+    [() => Response.json([]), 'invalid-response', 'fields', 1],
+    [() => Response.json({ sha: null }), 'invalid-response', 'fields', 1],
+    [() => Response.json({ sha: ' ' }), 'invalid-response', 'fields', 1],
+  ];
+  for (const [reply, code, reason, requests] of cases) {
+    const f = server(t, { faults: { 'GET commits/dev': { before: reply } } });
+    const { info } = await caught(github.head(f.get, 'sample', 'dev'));
+    assert.deepEqual(
+      [info.code, info.operation, info.reason, info.outcome],
+      [code, 'read-head', reason, undefined],
+    );
+    assert.equal(f.calls.length, requests, code + ' ' + reason);
+  }
+});
+
+test('조회 재시도는 횟수와 시간을 모두 제한하고 복구되면 이어서 처리한다', async (t) => {
+  let n = 0;
+  const flaky = () => (++n < 3 ? network('ECONNRESET') : Response.json({ sha: base }));
+  const f = server(t, { faults: { 'GET commits/dev': { before: flaky } } });
+  assert.equal(await github.head(f.get, 'sample', 'dev'), base);
+  assert.deepEqual(waits, [2000, 4000]);
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  const slow = server(t, {
+    faults: { 'GET commits/dev': { before: () => ((now += 25000), timeout()) } },
+  });
+  assert.equal((await caught(github.head(slow.get, 'sample', 'dev'))).info.code, 'timeout');
+  assert.equal(slow.calls.length, 2);
+});
+
+const steps = [
+  ['create-ref', 'POST git/refs', {}],
+  ['create-pull', 'POST pulls', {}],
+  ['merge-pull', 'PUT pulls/7/merge', { tip: sha }],
+];
+const go = (operation, f) =>
+  operation === 'merge-pull' ? merge(f.get, pending, src) : publish(f.get, change, src);
+
+test('응답을 잃은 쓰기는 다시 보내지 않고 실제 반영을 확인하면 이어서 처리한다', async (t) => {
+  for (const [operation, route, state] of steps)
+    for (const [name, after] of Object.entries(lost)) {
+      const f = server(t, { state, faults: { [route]: { after } } });
+      const value = await go(operation, f).catch((e) =>
+        assert.fail(operation + ' ' + name + ': ' + JSON.stringify(failure(e))),
+      );
+      if (operation === 'merge-pull') assert.equal(value, true);
+      else assert.deepEqual([value.number, value.sha], [7, sha]);
+      assert.equal(f.writes(route), 1, operation + ' ' + name);
+    }
+});
+
+test('반영되지 않은 쓰기는 다시 보내지 않고 미반영으로 구분한다', async (t) => {
+  for (const [operation, route, state] of steps)
+    for (const [name, before] of Object.entries(lost)) {
+      const f = server(t, { state, faults: { [route]: { before } } });
+      const { info } = await caught(go(operation, f));
+      assert.deepEqual([info.operation, info.outcome], [operation, 'not-applied'], name);
+      assert.equal(f.writes(route), 1, operation + ' ' + name);
+      assert.match(diagnosis('publish', 1, info), /미반영/);
+    }
+});
+
+test('반영 여부를 조회할 수 없으면 결과 미확정으로 구분한다', async (t) => {
+  const reads = {
+    'create-ref': 'GET git/matching-refs/',
+    'create-pull': 'GET pulls',
+    'merge-pull': 'GET pulls/7',
+  };
+  for (const [operation, route, state] of steps)
+    for (const reply of [
+      () => network('ECONNRESET'),
+      () => Response.json({ message: secret }, { status: 404 }),
+      () => Response.json({}),
+      () => Response.json([{}]),
+      () => Response.json([null]),
+    ]) {
+      const f = server(t, { state });
+      const inner = globalThis.fetch;
+      let sent = false;
+      t.mock.method(globalThis, 'fetch', async (url, init) => {
+        const key = init.method + ' ' + String(url).split('/sample/')[1]?.split('?')[0];
+        if (sent && key.startsWith(reads[operation])) {
+          const value = reply();
+          if (value instanceof Error) throw value;
+          return value;
+        }
+        const response = await inner(url, init);
+        if (key !== route) return response;
+        sent = true;
+        throw network('ECONNRESET');
+      });
+      const { info } = await caught(go(operation, f));
+      assert.deepEqual(
+        [info.code, info.operation, info.reason, info.outcome],
+        ['network', operation, 'ECONNRESET', 'unconfirmed'],
+      );
+      assert.equal(f.writes(route), 1);
+      assert.match(diagnosis('merge', 1, info), /결과 미확정.*실제 반영/);
+    }
+});
+
+test('명시적으로 거부된 쓰기는 반영 여부를 다시 조회하지 않는다', async (t) => {
+  for (const [operation, route, state] of steps)
+    for (const status of [403, 409, 422]) {
+      const f = server(t, {
+        state,
+        faults: { [route]: { before: () => Response.json({ message: '' }, { status }) } },
+      });
+      const { info } = await caught(go(operation, f));
+      assert.deepEqual(
+        [info.code, info.operation, info.outcome],
+        ['github-' + status, operation, undefined],
+      );
+      assert.equal(f.calls.at(-1), route);
+    }
+});
+
+test('머지 상태가 누락되거나 다른 HEAD로 머지됐으면 완료로 처리하지 않는다', async (t) => {
+  for (const over of [
+    { merged: undefined },
+    { merged: null },
+    { merged: 'true' },
+    { merged: true, merge_commit_sha: null, state: 'closed' },
+    { merged: true, merge_commit_sha: result, head: { ref, sha: other, repo: null } },
+  ]) {
+    const f = server(t, { state: { tip: sha } });
+    const inner = f.get;
+    let sent = false;
+    const get = async (path, method, body) => {
+      if (method === 'PUT') {
+        sent = true;
+        return {};
+      }
+      const data = await inner(path, method, body);
+      return sent && path.endsWith('/pulls/7') ? { ...data, ...over } : data;
+    };
+    const { info } = await caught(merge(get, pending, src));
+    assert.deepEqual([info.operation, info.outcome], ['merge-pull', 'unconfirmed']);
+  }
+});
+
+test('머지된 뒤의 확인 조회 실패는 이미 반영된 결과로 구분한다', async (t) => {
+  const f = server(t, { state: { tip: sha } });
+  const inner = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (f.s.merged && String(url).includes('git/commits/')) throw network('ECONNRESET');
+    return inner(url, init);
+  });
+  const { info } = await caught(merge(f.get, pending, src));
+  assert.deepEqual(
+    [info.code, info.operation, info.outcome],
+    ['network', 'read-commit', 'applied'],
+  );
+  assert.match(diagnosis('merge', 1, info), /이미 반영/);
+});
+
+test('이 실행과 같은 결과인 브랜치만 이어받아 PR을 만든다', async (t) => {
+  const f = server(t, { state: { tip: sha } });
+  const value = await publish(f.get, change, src);
+  assert.deepEqual([value.number, value.sha, value.tree], [7, sha, tree]);
+  assert.deepEqual(
+    f.calls.filter((c) => !c.startsWith('GET')),
+    ['POST git/trees', 'POST pulls'],
+  );
+  for (const state of [
+    { tree: other },
+    { parent: other },
+    { message: '수동 편집' },
+    { author: null },
+    { author: { login: 'person' } },
+    { commits: 2 },
+    { closed: [{ state: 'closed' }] },
+  ]) {
+    const g = server(t, { state: { tip: sha, ...state } });
+    if (state.closed) g.s.closed = [g.s.pull({ state: 'closed' })];
+    await assert.rejects(publish(g.get, change, src), { message: 'branch-exists' });
+    assert.equal(g.writes('POST pulls') + g.writes('POST git/refs') + g.writes('PATCH'), 0);
+  }
+  const only = server(t, { state: { tip: sha } });
+  assert.equal(await publish(only.get, change, src, true), undefined);
+  assert(only.calls.every((c) => c.startsWith('GET')));
+});
+
+test('PR 생성에 실패한 다음 실행은 남은 브랜치에서 PR만 만든다', async (t) => {
+  const faults = { 'POST pulls': { before: () => network('ECONNRESET') } };
+  const f = server(t, { faults });
+  await caught(publish(f.get, change, src));
+  assert.equal(f.s.tip, sha);
+  delete faults['POST pulls'];
+  assert.equal((await publish(f.get, change, src)).number, 7);
+  assert.equal(f.writes('POST git/refs'), 1);
+});
+
+test('갱신 중 응답을 잃은 브랜치는 새 끝 커밋과 이전 끝 커밋을 구분한다', async (t) => {
+  for (const [fault, tip, outcome] of [
+    ['after', result, undefined],
+    ['before', sha, 'not-applied'],
+    ['moved', other, 'unconfirmed'],
+  ]) {
+    const f = server(t, {
+      state: { tip: sha, tree: other, next: result },
+      faults: {
+        'PATCH git/refs/': {
+          [fault === 'after' ? 'after' : 'before']: (s) => {
+            s.tip = tip;
+            return network('ECONNRESET');
+          },
+        },
+      },
+    });
+    f.s.pulls = [f.s.pull()];
+    if (outcome) {
+      const { info } = await caught(publish(f.get, change, src));
+      assert.deepEqual([info.operation, info.outcome], ['update-ref', outcome]);
+    } else assert.equal((await publish(f.get, change, src)).sha, result);
+    assert.equal(f.writes('PATCH'), 1);
+  }
+});
+
+test('불확실한 머지는 누적 두 건에서, 확인 중 드러난 공통 장애는 즉시 멈춘다', async (t) => {
+  const guard = new SyncGuard();
+  for (const stopped of [false, true]) {
+    const f = server(t, {
+      state: { tip: sha },
+      faults: { 'PUT ': { before: () => network('ECONNRESET') } },
+    });
+    guard.note((await caught(merge(f.get, pending, src))).error, true);
+    assert.equal(guard.stopped, stopped);
+  }
+  const f = server(t, { state: { tip: sha } });
+  const denied = await githubFailure('GET', 'x', Response.json({}, { status: 401 }));
+  let sent = false;
+  const get = async (path, method, body) => {
+    if (sent) throw denied;
+    if (method !== 'PUT') return f.get(path, method, body);
+    sent = true;
+    return {};
+  };
+  const { error, info } = await caught(merge(get, pending, src));
+  assert.equal(info.outcome, 'unconfirmed');
+  const shared = new SyncGuard();
+  shared.note(error, true);
+  assert.equal(shared.stopped, true);
+});
+
+test('필수 값이 누락된 조회는 정상값으로 추정하지 않는다', async (t) => {
+  for (const [route, data, operation] of [
+    ['pulls/7', { draft: undefined }, 'read-pull'],
+    ['pulls/7', { mergeable: undefined }, 'read-pull'],
+    ['pulls/7', { mergeable_state: null }, 'read-pull'],
+    ['pulls/7', { head: null }, 'read-pull'],
+    ['pulls/7/reviews', [null], 'list-reviews'],
+    ['pulls/7/reviews', [{}], 'list-reviews'],
+    ['pulls/7/reviews', {}, 'list-reviews'],
+  ]) {
+    const f = server(t, {
+      state: { tip: sha },
+      faults: {
+        ['GET ' + route]: {
+          before: (s) => Response.json(route === 'pulls/7' ? { ...s.pull(), ...data } : data),
+        },
+      },
+    });
+    // The longer route shares its prefix, so only fault the exact one.
+    const inner = globalThis.fetch;
+    const clean = server(t, { state: { tip: sha } });
+    const plain = globalThis.fetch;
+    t.mock.method(globalThis, 'fetch', (url, init) =>
+      (String(url)
+        .split('?')[0]
+        .endsWith('/' + route)
+        ? inner
+        : plain)(url, init),
+    );
+    const { info } = await caught(merge(f.get, pending, src));
+    assert.deepEqual([info.code, info.operation], ['invalid-response', operation]);
+    assert.equal(clean.writes('PUT'), 0);
+  }
+});
+
+test('전파 현황은 확인되지 않은 쓰기를 미반영이나 PR 없음으로 단정하지 않는다', () => {
+  const failed = (operation, outcome) =>
+    Object.assign(new GitHubFailure('network', operation, 'ECONNRESET'), { outcome });
+  for (const [error, expected] of [
+    [failed('merge-pull', 'unconfirmed'), /머지 결과 확인 필요/],
+    [failed('read-commit', 'applied'), /머지 결과 확인 필요/],
+    [new assert.AssertionError({ message: 'merge-result' }), /머지 결과 확인 필요/],
+    [failed('merge-pull', 'not-applied'), /미반영/],
+    [failed('create-pull', 'unconfirmed'), /미반영.*확인 필요/],
+  ]) {
+    const row = rollout(1, undefined, undefined, true);
+    proposal(row);
+    uncertain(row, error);
+    assert.match(render([row]).split('\n').at(-2), expected);
+  }
+});
