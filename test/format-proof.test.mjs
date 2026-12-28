@@ -1,8 +1,17 @@
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture } from './v3-fixture.mjs';
 import { writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+
+// Keep synthetic review reports out of the real Actions step summary.
+const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+if (summaryPath !== undefined) {
+  delete process.env.GITHUB_STEP_SUMMARY;
+  after(() => {
+    process.env.GITHUB_STEP_SUMMARY = summaryPath;
+  });
+}
 
 const setup = (t, command) => {
   const f = fixture(t);
