@@ -1,3 +1,4 @@
+import type { Step } from './model/profile.ts';
 import type { CheckpointJournal } from './github/checkpoint.ts';
 import { scope, branch } from './dependencies.ts';
 import {
@@ -85,7 +86,7 @@ export abstract class Session {
   protected guardReader() {
     return this.repo;
   }
-  async guard(verifyHead = true) {
+  async guard(verifyHead = true, step?: Step) {
     const { s } = this;
     const repo = this.guardReader();
     requireThat(
@@ -114,6 +115,17 @@ export abstract class Session {
       'stopped',
       '실행 승인이 취소됐거나 이슈가 닫혔습니다.',
     );
+    if (verifyHead)
+      requireThat(
+        (await repo.head(this.branch)) === (s.head ?? null),
+        'head_changed',
+        '작업 브랜치가 수동으로 변경됐습니다.',
+      );
+    await this.verifyPreflight(repo, issue, step);
+    return issue;
+  }
+  protected async verifyPreflight(repo: GitHub, issue: Json, _step?: Step) {
+    const { s } = this;
     const label = developmentLabel(issue);
     const grant = label && (await approval(repo, issue, label));
     requireThat(
@@ -137,6 +149,15 @@ export abstract class Session {
         '승인 후 이슈가 바뀌었습니다. 변경된 요청을 다시 승인하세요.',
       );
     }
+    await this.verifyPolicy(repo);
+    if (s.plan)
+      requireThat(
+        (await this.plan(issue, repo)).ready,
+        'dependency_changed',
+        '선행 작업의 완료 근거가 변경됐습니다.',
+      );
+  }
+  protected async verifyPolicy(repo: GitHub) {
     const latest = await repo.call(
       '/contents/.github/ai-development.json?ref=' + encodeURIComponent(this.config.base),
     );
@@ -146,19 +167,6 @@ export abstract class Session {
       'policy_changed',
       '저장소 설정이 바뀌었습니다.',
     );
-    if (verifyHead)
-      requireThat(
-        (await repo.head(this.branch)) === (s.head ?? null),
-        'head_changed',
-        '작업 브랜치가 수동으로 변경됐습니다.',
-      );
-    if (s.plan)
-      requireThat(
-        (await this.plan(issue, repo)).ready,
-        'dependency_changed',
-        '선행 작업의 완료 근거가 변경됐습니다.',
-      );
-    return issue;
   }
   async pull() {
     const { s } = this;

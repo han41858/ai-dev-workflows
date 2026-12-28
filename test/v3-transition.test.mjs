@@ -82,11 +82,18 @@ for (const moved of [false, true])
         assert.equal(f.local.mergeCount, 1);
         assert.equal(f.local.closeCount, 1);
       }
-      assert.ok(calls <= (moved ? 238 : 219), 'v3 calls=' + calls);
+      assert.ok(calls <= (moved ? 184 : 176), 'v3 calls=' + calls);
       assert.equal(paths['/issues/7'], 21);
-      assert.equal(paths['/contents/.github/ai-development.json'], moved ? 21 : 19);
+      assert.ok(paths['/contents/.github/ai-development.json'] <= (moved ? 3 : 5));
       assert.equal(paths['/actions/runs/91/artifacts'], undefined);
-      assert.equal(paths['/issues/7/events'], moved ? 21 : 19);
+      for (const path of [
+        '/branches/main',
+        '/issues/7/events',
+        '/issues/7/sub_issues',
+        '/issues/7/parent',
+        '/issues/7/dependencies/blocked_by',
+      ])
+        assert.ok(paths[path] <= (moved ? 15 : 14), path + '=' + paths[path]);
       t.diagnostic(
         JSON.stringify({
           moved,

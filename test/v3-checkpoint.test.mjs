@@ -520,3 +520,16 @@ test('중단 이력 없이 결과 미확정으로 멈춘 이전 기록에 현재
   const trace = new EngineTrace(13, 1, 'han41858/ai-dev-workflows', shaB);
   assert.deepEqual(trace.project(c, true).firstStop, { runId: 12, attempt: 1 });
 });
+
+test('같은 상태를 다시 저장할 때 시각만 갱신하지 않고 외부 변경을 확인한다', async () => {
+  const f = setup(),
+    journal = f.open();
+  await journal.save(sample());
+  const body = f.rows()[0].body;
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  await journal.save(sample());
+  assert.deepEqual(f.writes, ['POST']);
+  assert.equal(f.rows()[0].body, body);
+  f.rows()[0].body += 'changed';
+  await assert.rejects(journal.save(sample()), { code: 'stale_state' });
+});

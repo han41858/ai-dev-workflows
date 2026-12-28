@@ -116,20 +116,39 @@ function withPin(source: string, pin: string) {
     () => 'han41858/ai-dev-workflows@' + pin,
   );
 }
-export function check(root: string) {
+// Accept only the previous stock concurrency stanza during an upgrade.
+// The full result must still match a generated template.
+export function migrateReconcile(body: string) {
+  return body.replace(
+    `concurrency:
+  group: ai-reconcile
+  queue: max
+jobs:
+  reconcile:
+`,
+    `jobs:
+  reconcile:
+    concurrency:
+      group: ai-reconcile
+      cancel-in-progress: false
+`,
+  );
+}
+export function check(root: string, upgrading = false) {
   const { config: c, names } = configuration(root);
   const refs = new Set<string>();
   for (const name of callers) {
     const content = readWorkflow(root, name);
     const templates = callerTemplates(name, c.image, names, c.base);
-    const normalized = content.replace(engine, (_m, ref) => {
+    const current = upgrading && name === 'ai-reconcile.yml' ? migrateReconcile(content) : content;
+    const normalized = current.replace(engine, (_m, ref) => {
       requireThat(isSha(ref), 'pin', '전체 커밋 SHA를 지정하세요.');
       refs.add(ref);
       return 'han41858/ai-dev-workflows@ENGINE_SHA';
     });
     requireThat(
       templates.includes(normalized) &&
-        content !== normalized &&
+        current !== normalized &&
         !content.includes('han41858/ai-dev-workflows@ENGINE_SHA'),
       'caller',
       name + '의 이벤트·입력·권한·실행 조건을 현재 templates와 대조하세요.',
@@ -147,7 +166,8 @@ export function install(root: string, pin: string, updates = false) {
     const path = name === 'dependabot.yml' ? pathFor(root, name) : pathFor(root, 'workflows', name);
     const original = existsSync(path) ? readFileSync(path, 'utf8') : undefined;
     const templates = callerTemplates(name, c.image, names, c.base);
-    const normalized = original?.replace(engine, 'han41858/ai-dev-workflows@ENGINE_SHA');
+    const current = name === 'ai-reconcile.yml' && original ? migrateReconcile(original) : original;
+    const normalized = current?.replace(engine, 'han41858/ai-dev-workflows@ENGINE_SHA');
     const source = templates.find((text) => text === normalized) ?? templates[0];
     const next = withPin(source, pin);
     if (original === next) continue;

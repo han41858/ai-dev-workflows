@@ -127,8 +127,9 @@ function timed(t, steps) {
   };
   f.counts.stage = 'v3-issue';
   f.total = () => {
-    const { event, requests, ...total } = f.counts.summary();
+    const { event, requests, rest, graphql, quotas, ...total } = f.counts.summary();
     assert.equal(event, 'github_http');
+    assert.equal(rest.requests + graphql.requests, total.total);
     for (const key of ['requestMs', 'retryWaitMs', 'retries'])
       assert.equal(
         total[key],

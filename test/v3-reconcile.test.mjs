@@ -4,7 +4,7 @@ import { parse } from 'yaml';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture, resign } from './v3-fixture.mjs';
-import { parentSignalChild, reconcileV3, summarize, reconcileSignal } from '../src/reconcile.ts';
+import { reconcileV3, summarize, reconcileSignal } from '../src/reconcile.ts';
 import { handoverFixture, key, comment, now, state } from './reconciliation-fixtures.mjs';
 import { hash } from '../src/policy.ts';
 
@@ -271,7 +271,11 @@ test('v3 대조 호출부는 예약 없이 기본 브랜치와 후속 신호만 
   const w = parse(readFileSync('templates/ai-reconcile.yml', 'utf8'));
   const dev = parse(readFileSync('templates/ai-development.yml', 'utf8'));
   assert.equal(w.on.schedule, undefined);
-  assert.equal(w.concurrency.group, 'ai-reconcile');
+  assert.equal(w.concurrency, undefined);
+  assert.deepEqual(w.jobs.reconcile.concurrency, {
+    group: 'ai-reconcile',
+    'cancel-in-progress': false,
+  });
   assert.equal(w.jobs.reconcile.steps[0].with.stage, 'v3-reconcile');
   assert.doesNotMatch(w.jobs.reconcile.if, /AI_V3_ENABLED/);
   assert.equal(dev.on.workflow_dispatch.inputs.checkpoint.type, 'string');
@@ -289,6 +293,51 @@ test('v3 대조 호출부는 예약 없이 기본 브랜치와 후속 신호만 
   assert.equal(reconcileSignal('workflow_run', event, c), true);
   event.workflow_run.head_repository.full_name = 'fork/r';
   assert.equal(reconcileSignal('workflow_run', event, c), false);
+});
+
+test('여러 신호 중 마지막 기본 브랜치 CI 실패 신호만 남아도 선행 완료를 한 번 인계한다', async (t) => {
+  const f = graph(t, 7, [1]);
+  const { config } = f.rt;
+  assert.equal((await f.run()).reason, 'waiting_dependency');
+  await f.scan();
+  finish(f.sources[0]);
+  const signal = {
+    action: 'completed',
+    workflow_run: {
+      head_repository: { full_name: config.repository },
+      path: '.github/workflows/' + config.ci.workflow,
+      event: 'push',
+      head_branch: config.base,
+      conclusion: 'failure',
+    },
+  };
+  for (const [name, event] of [
+    ['issues', { action: 'closed', issue: { number: 1 } }],
+    ['issues', { action: 'edited', issue: { number: 35 } }],
+    ['workflow_dispatch', {}],
+    ['workflow_run', signal],
+  ])
+    assert.equal(reconcileSignal(name, event, config), true);
+  await f.scan();
+  await f.scan();
+  assert.equal(f.sent.length, 1);
+  const allowed = (patch) =>
+    reconcileSignal(
+      'workflow_run',
+      { ...signal, workflow_run: { ...signal.workflow_run, ...patch } },
+      config,
+    );
+  for (const patch of [
+    { path: '.github/workflows/unknown.yml' },
+    { head_branch: 'elsewhere' },
+    { conclusion: 'cancelled' },
+    { head_repository: { full_name: 'fork/r' } },
+  ])
+    assert.equal(allowed(patch), false);
+  assert.equal(allowed({ event: 'pull_request', head_branch: 'ai/issue-7-extra' }), true);
+  assert.equal(allowed({ event: 'pull_request', head_branch: 'feature/issue-7' }), false);
+  config.preview = { vercel: { publisher: { workflow: 'preview.yml' } } };
+  assert.equal(allowed({ path: '.github/workflows/preview.yml' }), true);
 });
 
 test('서명 손상은 요청하지 않고 기존 사용량을 다시 쓰지 않는다', async (t) => {
@@ -529,9 +578,11 @@ function parentGraph(t) {
   const { call, list } = repo;
   repo.list = async (p, ...a) => {
     if (p.includes('labels=ai%3Asequential')) assert.fail('unrelated parent scan');
+    if (p === '/issues?state=open') return parent.state === 'open' ? [structuredClone(parent)] : [];
     if (p.startsWith('/issues?')) return [];
     if (p === '/issues/33/sub_issues') return structuredClone(children);
     if (p === '/issues/33/comments') return [];
+    if (p === '/issues/33/events') return [];
     if (p.endsWith('/comments')) return records.get(p) ?? [];
     return list(p, ...a);
   };
@@ -547,11 +598,9 @@ function parentGraph(t) {
       return children.find((i) => p.endsWith('/' + i.number));
     return call(p, m, b, ...a);
   };
-  const scan = (child = 7, stopRemoved = false) =>
+  const scan = (automatic = true) =>
     reconcileV3(repo, config, key, policySHA, () => {}, Date.now(), {
-      automatic: true,
-      child,
-      stopRemoved,
+      automatic,
     });
   return { parent, children, records, writes, scan, repo, key, config };
 }
@@ -571,7 +620,7 @@ for (const [name, change] of Object.entries({
   parent_stop: (f) => (f.parent.labels = [{ name: 'ai:stop' }]),
   missing: (f) => f.children.pop(),
   foreign: (f) => (f.children[0].repository_url = 'another'),
-  unrelated: (f) => (f.children[1].number = 9),
+  duplicate: (f) => (f.children[1].number = 1),
 }))
   test('상위 종료 보류 · ' + name, async (t) => {
     const f = parentGraph(t);
@@ -590,18 +639,30 @@ for (const status of ['completed', 'needs_human'])
     assert.match(f.writes[0].b.body, /1\/2.*\n- #1 · 이전 기록 수동 확인 필요\n- #7 · 완료/);
   });
 
-test('직속 상위 조회 대상은 이슈 이벤트와 개발 완료 실행에서만 추출한다', () => {
-  assert.equal(parentSignalChild('issues', { issue: { number: 7 } }), 7);
-  const run = {
-    path: '.github/workflows/ai-development.yml',
-    display_title: 'AI 자동 개발 · 이슈 #7',
-  };
-  assert.equal(parentSignalChild('workflow_run', { workflow_run: run }), 7);
-  assert.equal(
-    parentSignalChild('workflow_run', { workflow_run: { ...run, path: 'other' } }),
-    undefined,
-  );
-});
+for (const automatic of [true, false])
+  test('대조 한 번으로 서로 다른 두 상위의 진행표 갱신 · automatic=' + automatic, async (t) => {
+    const f = parentGraph(t);
+    f.children[0].state = 'open';
+    const other = { ...f.parent, number: 44, sub_issues_summary: { total: 1 } };
+    const { list, call } = f.repo;
+    f.repo.list = async (p, ...rest) => {
+      if (p === '/issues?state=open')
+        return [f.parent, other, { ...other, number: 55, pull_request: {} }];
+      if (p === '/issues/44/sub_issues') return [{ ...f.children[0], number: 9 }];
+      return list(p, ...rest);
+    };
+    f.repo.call = async (p, m, ...rest) => {
+      if (p === '/issues/44') return other;
+      if (p === '/issues/9') return { ...f.children[0], number: 9 };
+      return call(p, m, ...rest);
+    };
+    await f.scan(automatic);
+    assert.deepEqual(
+      f.writes.map((x) => x.p),
+      ['/issues/33/comments', '/issues/44/comments'],
+    );
+    assert.match(f.writes[1].b.body, /#9/);
+  });
 test('종료 직전에 하위가 다시 열리면 상위를 닫지 않는다', async (t) => {
   const f = parentGraph(t);
   const list = f.repo.list;
@@ -619,8 +680,8 @@ test('병렬 상위의 중단을 마지막에 해제하면 해당 상위를 다�
   await f.scan();
   assert.equal(f.parent.state, 'open');
   f.parent.labels = [];
-  await f.scan(33, true);
-  await f.scan(33, true);
+  await f.scan();
+  await f.scan();
   assert.equal(f.parent.state, 'closed');
   assert.equal(f.writes.filter((x) => x.m === 'PATCH').length, 1);
 });
@@ -647,4 +708,58 @@ test('모델 구성이 바뀐 작업은 한 번만 실행해 중단 사유를 �
   await f.scan();
   assert.equal(f.sent.length, 1);
   assert.equal(f.local.modelCalls, 2);
+});
+test('dispatch 명시적 한도 거절은 리셋 이후 재대조하고 응답 유실은 재전송하지 않는다', async (t) => {
+  const { RateLimitError } = await import('../src/github/rate-limit.ts');
+  const f = graph(t, 7, [1]);
+  await f.run();
+  finish(f.sources[0]);
+  const repo = f.rt.repo,
+    call = repo.call,
+    at = Date.now() + 60000;
+  repo.call = async (p, ...args) => {
+    if (p.endsWith('/dispatches')) throw new RateLimitError(at, 'primary');
+    return call(p, ...args);
+  };
+  await assert.rejects(f.scan(), RateLimitError);
+  repo.call = call;
+  await f.scan(at - 1);
+  assert.equal(f.sent.length, 0);
+  await f.scan(at + 1);
+  assert.equal(f.sent.length, 1);
+});
+test('다시 연 상위는 진행표만 갱신하고 새 하위 완료나 중단 해제가 있어야 종료한다', async (t) => {
+  for (const signal of ['close', 'stop']) {
+    const f = parentGraph(t),
+      list = f.repo.list;
+    const events = [{ event: 'reopened', created_at: '2026-12-28T03:00:00Z' }];
+    f.repo.list = async (p, ...rest) =>
+      p === '/issues/33/events' ? events : p.endsWith('/events') ? [] : list(p, ...rest);
+    f.children[0].closed_at = '2026-12-28T02:00:00Z';
+    await f.scan();
+    await f.scan();
+    assert.equal(f.parent.state, 'open');
+    assert.ok(f.writes.some((x) => x.p === '/issues/33/comments'));
+    if (signal === 'close') f.children[0].closed_at = '2026-12-28T04:00:00Z';
+    else
+      events.push({
+        event: 'unlabeled',
+        label: { name: 'ai:stop' },
+        created_at: '2026-12-28T04:00:00Z',
+      });
+    await f.scan();
+    assert.equal(f.parent.state, 'closed');
+  }
+});
+test('REST 잔여 1회면 후속 요청 예약을 쓰지 않고 다음 대조에서 한 번만 요청한다', async (t) => {
+  const f = graph(t, 7, [1]);
+  await f.run();
+  finish(f.sources[0]);
+  f.rt.repo.restRemaining = 1;
+  await assert.rejects(f.scan(), { code: 'github_rate_limit' });
+  assert.equal(f.sent.length, 0);
+  f.rt.repo.restRemaining = 100;
+  await f.scan();
+  await f.scan();
+  assert.equal(f.sent.length, 1);
 });

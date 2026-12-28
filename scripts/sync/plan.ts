@@ -1,5 +1,5 @@
 import { Blocked } from './diagnostics.ts';
-import { check } from '../installation.ts';
+import { check, migrateReconcile } from '../installation.ts';
 import { isSha } from '../../src/policy.ts';
 import { strict as assert } from 'node:assert';
 
@@ -93,11 +93,12 @@ export async function plan(
   assert(isSha(engine.sha) && isSha(native.sha));
   const workflows = [...files].filter(([path]) => path.startsWith('.github/workflows/'));
   const usesEngine = workflows.some(([, body]) => body.includes('han41858/ai-dev-workflows@'));
-  const policy = usesEngine ? check(root) : undefined;
+  const policy = usesEngine ? check(root, true) : undefined;
   const upgrade = policy && policy.pin !== engine.sha && (await engine.changed(policy.pin));
   if (policy && upgrade) {
     for (const [path, body] of workflows) {
-      const next = body.replace(caller, (_, prefix, ref) => {
+      const current = path === '.github/workflows/ai-reconcile.yml' ? migrateReconcile(body) : body;
+      const next = current.replace(caller, (_, prefix, ref) => {
         if (prefix.includes('ENGINE_SHA')) assert(body.includes('han41858/ai-dev-workflows'));
         assert.equal(ref, policy.pin);
         return prefix + engine.sha;

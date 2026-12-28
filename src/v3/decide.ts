@@ -330,6 +330,19 @@ export function decide(x: Input) {
   const runs = usage.development_runs ?? 0;
   const stopped = e && ['needs_human', 'failed', 'ci_failed', 'stopped'].includes(e.status);
   if (!candidate) {
+    if (
+      !manual &&
+      e?.retryAt &&
+      e.status === 'developing' &&
+      f?.base === base &&
+      isSha(f.head) &&
+      !f.pullNumber
+    ) {
+      target.head = f.head;
+      return left >= reviewRequests(a?.models)
+        ? result('validate', 'validation_missing', 'result')
+        : human('budget_exhausted');
+    }
     if (f?.head || (manual && manual.kind !== 'resume' && manual.kind !== 'develop'))
       return human('candidate_missing');
     const extra = manual?.kind === 'develop';
@@ -346,6 +359,7 @@ export function decide(x: Input) {
     } else if (
       e &&
       !['queued', 'waiting_dependency'].includes(e.status) &&
+      !(e.retryAt && e.status === 'developing') &&
       !(stopped && manual?.kind === 'resume' && e.status !== 'ci_failed')
     )
       return human('resume_required');

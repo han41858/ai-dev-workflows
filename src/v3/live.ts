@@ -58,7 +58,7 @@ export async function current(
   rt: Omit<Execution, 'pub' | 'runId'>,
   record: Checkpoint | null,
   turn: boolean,
-  options?: { relationsOnly?: boolean; reader?: GitHub },
+  options?: { relationsOnly?: boolean; reader?: GitHub; policies?: Map<string, string> },
 ) {
   const { config: c, issue: n } = rt;
   if (options?.reader)
@@ -80,14 +80,20 @@ export async function current(
     !!record?.evidence.preview,
   );
   requireThat(o.kind === 'observed', 'observation', 'GitHub 관측을 다시 확인하세요.');
-  const data = await repo.call(
-    '/contents/.github/ai-development.json?ref=' + encodeURIComponent(c.base),
-  );
-  requireThat(
-    data.type === 'file' && hash(Buffer.from(data.content, 'base64').toString()) === rt.policySHA,
-    'policy_changed',
-    '현재 설정을 확인하세요.',
-  );
+  // A commit's contents are immutable. Only cache successful reads in this execution.
+  const sha = o.base.commit.sha;
+  const policies = options?.policies;
+  if (!policies || policies.get(sha) !== rt.policySHA) {
+    const data = await repo.call(
+      '/contents/.github/ai-development.json?ref=' + encodeURIComponent(policies ? sha : c.base),
+    );
+    requireThat(
+      data.type === 'file' && hash(Buffer.from(data.content, 'base64').toString()) === rt.policySHA,
+      'policy_changed',
+      '현재 설정을 확인하세요.',
+    );
+    policies?.set(sha, rt.policySHA);
+  }
   const { issue, events, parentEvents, relations: r, candidate } = o;
   targetPreview(rt.repo, n, Array.isArray(issue.labels) && has(issue, 'preview'));
   const writers: string[] = [];
