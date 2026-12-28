@@ -3,5 +3,6 @@ export declare class Halt extends Error {
   limit?: number;
   size?: number;
   budget?: string;
+  resultError?: string;
   constructor(code: string, message: string);
 }

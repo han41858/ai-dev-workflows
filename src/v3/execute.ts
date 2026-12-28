@@ -6,6 +6,7 @@ import { charge, Halt, proof, requireThat, positive, type State, type Intent } f
 import { observationReader, current, dispatchKey, type Execution } from './live.ts';
 import { publishReview } from '../review-report.ts';
 import { ModelHold } from '../model/hold.ts';
+import { resultError } from '../model/result-error.ts';
 import { failureKind, GithubUnavailable, reportError, reportHalt } from '../diagnostic.ts';
 import type { Json } from '../github/client.ts';
 
@@ -385,6 +386,7 @@ export async function execute(rt: Execution, stage: Stage, hooks: Hooks = {}) {
           budget: error.budget,
           limit: error.limit,
           size: error.size,
+          resultError: resultError(error.resultError),
         });
       else reportError(error, 'v3-' + stage, s.phase);
       await book.save(
@@ -396,6 +398,7 @@ export async function execute(rt: Execution, stage: Stage, hooks: Hooks = {}) {
               size: error.size,
               limit: error.limit,
               progress: verifiedProgress.get(error),
+              resultError: resultError(error.resultError),
             }
           : undefined,
       );

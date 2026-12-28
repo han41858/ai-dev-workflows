@@ -28,6 +28,7 @@ import {
 } from '../policy.ts';
 import { publicModelText } from '../review-report.ts';
 import { holdMessage, reasonDetail } from '../model/hold.ts';
+import { resultErrorMessage, type ResultError } from '../model/result-error.ts';
 
 type Interruption = Pick<
   State,
@@ -66,6 +67,7 @@ type Snapshot = {
   };
   interruptions: Interruption[];
   limit?: ReturnType<typeof limitFacts>;
+  resultError?: ResultError;
   usage: State['counts'];
 };
 export type Checkpoint = Snapshot & { version: 3 };
@@ -84,6 +86,9 @@ const fixedReasons: Record<string, string> = {
   repeated_validation: '같은 검증 실패가 반복되어 자동 보완을 중단했습니다.',
   repeated_review: '같은 리뷰 지적이 반복되어 자동 보완을 중단했습니다.',
   invalid_result: '모델 응답 형식이 스키마 또는 상태 보존 규칙과 일치하지 않습니다.',
+  no_change:
+    '실제 변경 없음 · 편집을 적용한 결과가 이전 후보 또는 기준과 같아 게시하지 않았습니다.',
+  empty_diff: '실제 변경 없음 · 후보가 기준 브랜치와 같아 게시하지 않았습니다.',
   provider_quota: '모델 공급자 할당량 또는 한도를 초과했습니다.',
   provider_timeout: '모델 공급자 응답 제한 시간을 초과했습니다.',
   provider_transport: '모델 공급자 통신 오류가 발생했습니다.',
@@ -316,8 +321,10 @@ function displayState(c: Checkpoint): State {
         ? '담당자가 예약을 포기했습니다. 새 시도 전 권한과 사용량을 확인하세요.'
         : reasonCode === 'developer_blocked' || reasonCode === 'review_blocked'
           ? holdMessage(reasonCode, reasonDetailCode)
-          : (limitMessage(reasonCode, execution.phase, c.limit) ??
-            (reasonCode ? fixedReasons[reasonCode] : undefined));
+          : [limitMessage(reasonCode, execution.phase, c.limit), resultErrorMessage(c.resultError)]
+              .filter(Boolean)
+              .join(' · 교정하지 못한 응답 · ') ||
+            (reasonCode ? fixedReasons[reasonCode] : undefined);
   const { preview, ...candidate } = evidence;
   return {
     version: 1,
@@ -378,6 +385,8 @@ export class CheckpointJournal extends CommentStore {
       }
       const record = next(prior, { ...state, updatedAt: new Date().toISOString() });
       record.limit = limitFacts(state, limits, input);
+      if (record.execution.reasonCode === 'invalid_result' || record.limit)
+        record.resultError = input?.resultError;
       await this.#persist(record, limits);
       this.#received = undefined;
     });

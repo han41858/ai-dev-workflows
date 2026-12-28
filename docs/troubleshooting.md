@@ -18,7 +18,7 @@
 
 ## 실행 중단 진단
 
-이슈 진행 댓글과 Job Summary에서 실행 ID·시도·HEAD·상태를 확인합니다. `automation_halt`가 있으면 `stage`, `phase`, `status`, `code`를 대조합니다. `input_limit`은 `size`와 `limit`을 바이트로, `output_limit`은 `limit`을 토큰으로 표시합니다. 직접 저장한 대기·중단 상태는 이 로그가 없을 수 있습니다. [실행과 이슈 상태](operations.md#진행과-관측)를 함께 확인하세요.
+이슈 진행 댓글과 Job Summary에서 실행 ID·시도·HEAD·상태를 확인합니다. `automation_halt`가 있으면 `stage`, `phase`, `status`, `code`를 대조합니다. `input_limit`은 `size`와 `limit`을 바이트로, `output_limit`은 `limit`을 토큰으로 표시합니다. 모델 응답 오류가 남으면 `resultError`에 [오류 유형](#모델-응답-오류)을 표시합니다. 직접 저장한 대기·중단 상태는 이 로그가 없을 수 있습니다. [실행과 이슈 상태](operations.md#진행과-관측)를 함께 확인하세요.
 
 ## 사유별 조치
 
@@ -55,6 +55,21 @@
 | `state_incompatible`, `duplicate_state`, `head_changed`, `pr_changed`                       | 자동 재시도 중지. 기존 기록과 실제 원격 상태를 확인한 뒤 담당자가 인계                                                           |
 | `uncertain_push`, `uncertain_pr`, `uncertain_ready`, `uncertain_merge`, `close_unconfirmed` | 실제 브랜치, PR 대상·HEAD, Draft 여부, 머지 SHA와 완료 종료를 확인                                                               |
 | `manual_merge`, `ci_running`, `ci_unknown`, `required_ci_failed`                            | 수동 머지 여부, 해당 HEAD의 최신 PR 실행과 필수 Job 확인                                                                         |
+
+## 모델 응답 오류
+
+응답 오류는 기존 한도 안에서 한 번만 교정을 요청합니다. 교정 후에도 오류가 있으면 적용·게시 없이 중단하고 진행 댓글에 유형을 표시합니다. 교정 중 요청·입력·출력 한도에 도달하면 해당 한도 코드를 유지하고 교정하지 못한 유형을 함께 표시합니다. 응답 원문은 기록하지 않습니다. 사람 확인 요청(`needs_human`)은 편집이 비어 있어도 오류로 처리하지 않고 `developer_blocked`로 보류합니다.
+
+| `resultError`         | 의미와 조치                                                                                         |
+| --------------------- | --------------------------------------------------------------------------------------------------- |
+| `empty_edits`         | 완료로 제출했지만 중간 제출을 포함해 편집이 없음. 이미 충족된 요청인지, 완료 조건이 구체적인지 확인 |
+| `no_effective_change` | 모든 편집의 전후 내용이 같음. 위와 같이 확인                                                        |
+| `invalid_json`        | JSON으로 해석할 수 없음. 반복되면 모델의 구조화 출력 지원을 확인                                    |
+| `invalid_fields`      | 필수 필드 누락, 형식·길이·개수·제목 규칙 위반                                                       |
+| `status_changed`      | 형식 교정에서 기존 중단 결정이나 리뷰 지적이 바뀜. 후보를 직접 검토                                 |
+| `invalid_response`    | 미완료 응답, 잘못된 블록 구조 또는 허용하지 않는 도구 호출. 교정 없이 중단하므로 공급자 상태를 확인 |
+
+편집을 적용한 결과가 이전 후보와 같으면 `no_change`, 기준과 같으면 `empty_diff`로 중단합니다. 추가 교정은 요청하지 않으며 진행 중이던 보완은 통과로 기록하지 않습니다.
 
 ## 수동 재개
 
