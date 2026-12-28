@@ -43,6 +43,11 @@ export function observationReader(api: GitHub, proofs?: Proofs): GitHub {
       const from = proofs && compared.exec(path)?.[1];
       const rows = path.endsWith(firstPage) && seeds.lists.get(path.slice(0, -firstPage.length));
       const known = (from && proofs.get(path)) || rows || seeds.calls.get(path);
+      if (known === undefined)
+        seeds.fallback.spend(
+          api,
+          path.endsWith(firstPage) ? path.slice(0, -firstPage.length) : path,
+        );
       pending = keep(
         reads,
         id,
@@ -84,6 +89,7 @@ export function observationReader(api: GitHub, proofs?: Proofs): GitHub {
           let pending = lists.get(id);
           if (!pending) {
             const known = key ? undefined : seeds.lists.get(path);
+            if (!known) seeds.fallback.spend(api, path);
             pending = keep(lists, id, known ? Promise.resolve(known) : api.list(path, key));
           }
           return structuredClone(await pending);

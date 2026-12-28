@@ -73,6 +73,8 @@ export function project(t, name, format = 'sha1') {
   api.writer = async (u) => u === 'maintainer';
   api.lastEdit = async () => null;
   // No batch is modelled here, so every fact stays unknown and is read over REST.
+  // GitHub reports the quota with every reply, which these doubles bypass.
+  api.restRemaining = 5000;
   const { query } = api;
   api.query = async (body) =>
     body.variables?.ids || body.variables?.owner ? { errors: [{}] } : query.call(api, body);

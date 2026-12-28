@@ -613,6 +613,8 @@ export class CheckpointJournal extends CommentStore {
         } catch (error) {
           if (error instanceof RateLimitError) {
             rate = error;
+            // Another client may have sent this write.
+            this.api.hold(error);
             const c = this.#current(rt);
             const unapplied = await unconditional(() =>
               verifyUnapplied(this.api, rt.config, c),

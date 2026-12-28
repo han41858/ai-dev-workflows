@@ -1,7 +1,6 @@
-import { requireRest } from './rate-limit.ts';
-import { readIssues, type Seeds } from './batch.ts';
+import { readIssues, Seeds } from './batch.ts';
 import { type GitHub, has, type Json } from './client.ts';
-import { positive, Halt } from '../policy.ts';
+import { positive } from '../policy.ts';
 import { parseCheckpoint } from './checkpoint.ts';
 
 // This only avoids polling a finished issue for another dispatch. It never supplies
@@ -75,20 +74,12 @@ export async function completedIssues(
     const node = nodes.get(item.number);
     if (node && finished(item, node, api.repo, key)) done.add(item.number);
   }
-  const pending = new Set<number>(
-    candidates.filter((x) => !done.has(x.number)).map((x) => x.number),
+  // Active issues without a verified record share this budget through the same seeds.
+  const { fallback } = seeds ?? new Seeds();
+  const record = (id: number) => '/issues/' + id + '/comments';
+  fallback.require(
+    api,
+    candidates.filter((x) => !done.has(x.number)).map((x) => record(x.number)),
   );
-  const bulk = pending.size > 1;
-  function beforeRead(id: number) {
-    if (!pending.delete(id)) return;
-    // Recheck the latest REST headers even after the first fallback GET.
-    // Leave one request for the open-parent scan after the last bulk read.
-    if (bulk && api.restRemaining === undefined)
-      throw new Halt(
-        'completion_unverified',
-        '완료 근거 재조회에 필요한 REST 여력이 확인되지 않았습니다.',
-      );
-    requireRest(api, pending.size + (bulk ? 2 : 1));
-  }
-  return { done, beforeRead };
+  return { done, beforeRead: (id: number) => fallback.spend(api, record(id)) };
 }

@@ -77,6 +77,7 @@ export class GitHub {
   role: 'reader' | 'publisher' = 'reader';
   restRemaining?: number;
   restReset?: number;
+  #held?: RateLimitError;
   waits = 0;
   deadline = Date.now() + 30000;
   // Replaced in tests only.
@@ -299,6 +300,7 @@ export class GitHub {
       );
     if (rate) {
       rate.refused = !read;
+      this.hold(rate);
       throw rate;
     }
     if (optional && status === 404) return null;
@@ -507,8 +509,15 @@ export class GitHub {
     );
     return edit;
   }
+  // A secondary limit covers REST and GraphQL. Until it ends, neither may stand in for the other.
+  hold(error: RateLimitError) {
+    if (error.kind === 'secondary' && error.retryAt > (this.#held?.retryAt ?? 0))
+      this.#held = error;
+  }
   // Fallback for an existing bot comment when only the REST core quota is exhausted.
   async commentBody(node: string, id: number, issue: number): Promise<string> {
+    if (this.#held && this.#held.retryAt > this.wallNow())
+      throw new RateLimitError(this.#held.retryAt, 'secondary');
     const data = await this.query({
       query: `query($id:ID!){rateLimit{cost} node(id:$id){... on IssueComment{
      id fullDatabaseId body author{__typename login} issue{number} repository{nameWithOwner}

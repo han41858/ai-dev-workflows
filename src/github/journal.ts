@@ -311,6 +311,13 @@ export class CommentStore {
     } catch (other) {
       if (other instanceof Halt && ['stale_state', 'comment_changed'].includes(other.code))
         throw other;
+      // Report the later time when a secondary limit is what forbids this path.
+      if (
+        other instanceof RateLimitError &&
+        other.kind === 'secondary' &&
+        other.retryAt > error.retryAt
+      )
+        throw other;
       throw error;
     }
   }
@@ -330,14 +337,21 @@ export class CommentStore {
     try {
       written = await this.api.call(target, this.id ? 'PATCH' : 'POST', { body });
     } catch (error) {
+      // Nothing was written, and no other request may follow until this limit ends.
+      if (
+        error instanceof RateLimitError &&
+        error.kind === 'secondary' &&
+        error.retryAt > this.api.wallNow()
+      )
+        throw error;
       failure = { error };
     }
     // A lost or incomplete response does not decide whether the comment was written.
     if (!matches(written)) {
       const settle = async (error: unknown) => {
         await this.#graph(error, async (node, id) => {
-          // Only an explicit refusal may be written again.
-          if (failure?.error instanceof RateLimitError)
+          // Only a write that the primary REST quota itself refused may be written again.
+          if (primaryLimit(failure?.error))
             await this.api.replaceComment(node, id, this.issue, this.last!, body);
           else
             requireThat(

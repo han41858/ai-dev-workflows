@@ -266,14 +266,18 @@ async function reserveDispatch(repo: GitHub, id: number, token: string, now: num
     { body },
   );
   requireThat(saved?.body === body, 'dispatch_record', '후속 요청 기록을 확인하세요.');
-  return async (retryAt: number) => {
-    const waiting = prefix + 'retry-' + retryAt + ' -->\nGitHub 한도 초기화 후 다시 대조합니다.';
+  return async (limit: RateLimitError) => {
+    repo.hold(limit);
+    const waiting =
+      prefix + 'retry-' + limit.retryAt + ' -->\nGitHub 한도 초기화 후 다시 대조합니다.';
     try {
       const match = await unconditional(() => repo.list(path));
       const row = botComments(match, (x) => x === body);
       if (row.length === 1 && row[0].id === saved.id && positive(saved.id))
         await repo.call('/issues/comments/' + saved.id, 'PATCH', { body: waiting });
     } catch (error) {
+      // A secondary refusal also covers GraphQL. Keep its own retry time for the caller.
+      if (!primaryLimit(limit)) throw limit;
       if (!primaryLimit(error) || !positive(saved.id) || !saved.node_id) throw error;
       // The receipt read back above identifies the comment. GraphQL has its own quota.
       await repo.replaceComment(saved.node_id, saved.id, id, body, waiting).catch(() => {
@@ -427,14 +431,13 @@ export async function reconcileV3(
           },
         });
       } catch (error) {
-        if (error instanceof RateLimitError) await defer(error.retryAt);
+        if (error instanceof RateLimitError) await defer(error);
         throw error;
       }
       sent.push(id);
       note(d.reason + ' · 재확인 요청');
     } catch (error) {
       if (error instanceof RateLimitError) throw error;
-      if (error instanceof Halt && error.code === 'completion_unverified') throw error;
       if (error instanceof Halt && error.code === 'checkpoint_legacy') {
         note('이전 실행 기록을 수동으로 확인하세요.');
         continue;

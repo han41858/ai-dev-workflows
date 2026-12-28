@@ -302,10 +302,12 @@ export async function world(t) {
   const reply = (value, status = 200) =>
     new Response(status === 204 ? null : JSON.stringify(value), {
       status,
-      headers: {
-        'x-ratelimit-remaining': String(w.remaining),
-        'x-ratelimit-reset': String(Math.floor(w.reset / 1000)),
-      },
+      headers: w.unknown
+        ? {}
+        : {
+            'x-ratelimit-remaining': String(w.remaining),
+            'x-ratelimit-reset': String(Math.floor(w.reset / 1000)),
+          },
     });
   w.client = () => {
     const api = new GitHub(

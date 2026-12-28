@@ -1,10 +1,31 @@
-import { requireRest, RateLimitError } from './rate-limit.ts';
+import { requireRest, RateLimitError, RestUnverified } from './rate-limit.ts';
 import { type GitHub, type Json } from './client.ts';
 import { isSha, positive } from '../policy.ts';
 
 const issueUnit = 8;
 const pullUnit = 20;
 const commentUnit = 8;
+
+// Reads that a batch could not replace. Check the latest REST headers before the first one
+// and again before each of the others. One further request stays for the scan that follows.
+export class Fallback {
+  #pending = new Set<string>();
+  #bulk = false;
+  require(api: GitHub, paths: Iterable<string>) {
+    for (const path of paths) this.#pending.add(path);
+    if (this.#pending.size > 1) this.#bulk = true;
+    if (this.#pending.size) this.#check(api);
+  }
+  spend(api: GitHub, path: string) {
+    if (!this.#pending.has(path)) return;
+    this.#check(api);
+    this.#pending.delete(path);
+  }
+  #check(api: GitHub) {
+    if (this.#bulk && api.restRemaining === undefined) throw new RestUnverified();
+    requireRest(api, this.#pending.size + (this.#bulk ? 1 : 0));
+  }
+}
 
 // Verified GraphQL facts in the REST shape their readers expect. One set belongs to
 // one observation or one reconciliation scan. It is never kept across a write or a run.
@@ -14,6 +35,7 @@ export class Seeds {
   closing = new Map<string, number[]>();
   edits = new Map<string, string | null>();
   tried = new Set<string>();
+  fallback = new Fallback();
 }
 const owners = new WeakMap<object, Seeds>();
 export const seed = (reader: object, seeds: Seeds) => owners.set(reader, seeds);
@@ -219,12 +241,12 @@ export async function readPulls(api: GitHub, numbers: Iterable<number>, seeds: S
       if (value) seeds.calls.set('/pulls/' + n, value);
     }
   }
-  const missing = wanted.filter((n) => !seeds.calls.has('/pulls/' + n)).length;
-  if (missing > 1) requireRest(api, missing);
+  const missing = wanted.map((n) => '/pulls/' + n).filter((path) => !seeds.calls.has(path));
+  seeds.fallback.require(api, missing);
 }
 
 // Relations and records of several issues. What stays unknown is read over REST only
-// when the last known quota covers every such record.
+// while the last known quota covers every such record.
 export async function prefetchIssues(api: GitHub, items: Iterable<Json>, seeds: Seeds, least = 2) {
   const fresh = [...items].filter((x) => !seeds.tried.has('issue:' + x.number));
   if (fresh.length < least) return;
@@ -233,6 +255,8 @@ export async function prefetchIssues(api: GitHub, items: Iterable<Json>, seeds: 
   requireRecords(api, fresh, seeds);
 }
 export function requireRecords(api: GitHub, items: Json[], seeds: Seeds) {
-  const missing = items.filter((x) => !seeds.lists.has('/issues/' + x.number + '/comments'));
-  if (missing.length > 1) requireRest(api, missing.length);
+  const missing = items
+    .map((x) => '/issues/' + x.number + '/comments')
+    .filter((path) => !seeds.lists.has(path));
+  seeds.fallback.require(api, missing);
 }

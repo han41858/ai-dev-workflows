@@ -12,6 +12,16 @@ export class RateLimitError extends Halt {
   }
 }
 
+// Several fallback reads are due, but no reply shows whether REST can cover them.
+// This is a wait, not a decision for a person.
+export class RestUnverified extends RateLimitError {
+  constructor() {
+    super(Date.now() + 60000, 'secondary');
+    this.code = 'completion_unverified';
+    this.message = '개별 재조회에 필요한 REST 여력이 확인되지 않았습니다.';
+  }
+}
+
 // A secondary limit may have no Retry-After. GitHub specifies at least a minute then.
 // An ordinary permission denial can also have a reset header, so never rely on that alone.
 export async function rateLimit(

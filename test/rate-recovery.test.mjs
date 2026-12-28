@@ -310,6 +310,46 @@ test('2차 한도와 권한 403, 식별자 없는 댓글은 GraphQL로 우회하
   await assert.rejects(f.save(), { code: 'github_rate_limit' });
   assert.equal(f.calls.length, 1);
 });
+const slow = () => refused({ 'x-ratelimit-remaining': '10', 'retry-after': '900' }, 429);
+const mutations = (f) => f.calls.filter((c) => c.query?.startsWith('mutation')).length;
+test('2차 한도로 거절된 저장은 확인 조회가 기본 한도에 걸려도 우회하지 않는다', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const old = () =>
+    Response.json({ id: 8144306318, body: 'old', user: { login: 'github-actions[bot]' } });
+  for (const first of [[old()], [refused(), node()]]) {
+    const now = Date.now();
+    const f = store([...first, slow(), refused(), node(), updated()]);
+    await assert.rejects(f.save(), (error) => {
+      assert.equal(error.kind, 'secondary');
+      return Math.abs(error.retryAt - now - 900000) < 5000;
+    });
+    assert.equal(mutations(f), 0);
+    assert.equal(f.journal.last, 'old');
+    // Another save before the retry time is not a way around it either.
+    f.journal.api.fetcher = async (_url, o) => {
+      f.calls.push(JSON.parse(o.body ?? '{}'));
+      return refused();
+    };
+    await assert.rejects(f.save(), { code: 'github_rate_limit' });
+    assert.equal(mutations(f), 0);
+  }
+});
+test('2차 한도로 거절된 쓰기는 뒤이은 기본 한도 소진에도 GraphQL로 기록하지 않는다', async (t) => {
+  const f = exhausted(t, writes.close);
+  await f.run();
+  await f.run('merge');
+  const { call } = f.rt.repo;
+  f.rt.repo.call = async (path, method, ...rest) =>
+    call(path, method, ...rest).catch((error) => {
+      if (path === '/issues/7' && method === 'PATCH') error.kind = 'secondary';
+      throw error;
+    });
+  assert.equal((await f.run('followup')).reason, 'github_rate_limit');
+  assert.equal(f.mutations, 0);
+  f.reset(t);
+  await assert.rejects(f.run('followup'), { code: 'uncertain' });
+  assert.equal(f.local.closeCount, 0);
+});
 test('쓰기 한도 거절만 거절로 표시한다', async (t) => {
   t.mock.method(console, 'error', () => {});
   const api = new GitHub('a/b', 'fixture', async () => refused());
@@ -319,8 +359,10 @@ test('쓰기 한도 거절만 거절로 표시한다', async (t) => {
   await assert.rejects(api.ready('PR_1'), { refused: true });
 });
 
-for (const lost of [false, true])
-  test('REST 전체 한도 소진 · 후속 요청 ' + (lost ? '응답 유실' : '명시적 거절'), async (t) => {
+for (const kind of ['명시적 거절', '응답 유실', '2차 한도 거절'])
+  test('REST 전체 한도 소진 · 후속 요청 ' + kind, async (t) => {
+    const lost = kind === '응답 유실',
+      slow = kind === '2차 한도 거절';
     const f = fixture(t);
     f.local.ci = 'fail';
     await f.run();
@@ -330,6 +372,7 @@ for (const lost of [false, true])
     let limited = false,
       armed = true,
       receipt,
+      mutations = 0,
       clock = Date.now();
     const sent = [];
     repo.list = async (p, ...a) => {
@@ -344,6 +387,7 @@ for (const lost of [false, true])
       if (p.endsWith('/dispatches')) {
         if (armed) limited = true;
         if (armed && lost) throw Error('lost');
+        if (armed && slow) throw limit(true, 'secondary');
         if (!armed) return void sent.push(b.inputs);
       }
       if (limited) throw limit(!!m && m !== 'GET');
@@ -360,6 +404,7 @@ for (const lost of [false, true])
     repo.send = async (_path, _method, { query, variables }) => {
       assert.equal(variables.id, 'IC_54');
       if (query.startsWith('mutation')) {
+        mutations++;
         receipt.body = variables.body;
         return { data: { updateIssueComment: { issueComment: { id: 'IC_54', ...variables } } } };
       }
@@ -369,9 +414,10 @@ for (const lost of [false, true])
     const scan = (now) =>
       reconcileV3(repo, config, key, policySHA, (x) => notes.push(x), now, { automatic: true });
     const start = clock;
-    await assert.rejects(scan(start));
+    await assert.rejects(scan(start), slow ? { kind: 'secondary' } : undefined);
     limited = armed = false;
-    if (lost) {
+    assert.equal(mutations, lost || slow ? 0 : 1);
+    if (lost || slow) {
       await assert.rejects(scan(start + later + 1000), { code: 'dispatch_incomplete' });
       assert.match(notes.join(), /dispatch_stalled/);
       assert.equal(sent.length, 0);
