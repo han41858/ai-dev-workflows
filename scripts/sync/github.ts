@@ -135,10 +135,16 @@ export async function source(
       ),
       'source-ci-pending',
     );
-    assert(run.conclusion === 'success', 'source-ci');
-    const { jobs } = await get(path + 'actions/runs/' + run.id + '/jobs');
+    assert(run.status === 'completed' && run.conclusion === 'success', 'source-ci');
+    const { jobs } = await get(path + 'actions/runs/' + run.id + '/jobs?per_page=100');
+    // The same evidence as a product check: one job, of this commit and this attempt.
+    const required = jobs.filter((j: any) => j.name === job);
     assert(
-      jobs.some((j: any) => j.name === job && j.conclusion === 'success'),
+      required.length === 1 &&
+        required[0].status === 'completed' &&
+        required[0].conclusion === 'success' &&
+        required[0].head_sha === sha &&
+        required[0].run_attempt === run.run_attempt,
       'source-ci',
     );
   }

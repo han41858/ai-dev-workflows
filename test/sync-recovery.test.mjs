@@ -689,7 +689,7 @@ test('대상 저장소 목록은 토큰 종류에 맞는 형식만 받는다', a
     invalid((await caught(list(value, pat))).info, 'list-repos', JSON.stringify([value, pat]));
 });
 
-test('실행 번호나 시도 번호를 확인할 수 없으면 작업을 조회하기 전에 중단한다', async (t) => {
+test('원본과 제품 CI는 완료 상태·커밋·실행 번호를 모두 확인한 성공만 인정한다', async (t) => {
   // The common engine's own CI, read before any product.
   const run = {
     id: 123,
@@ -704,23 +704,33 @@ test('실행 번호나 시도 번호를 확인할 수 없으면 작업을 조회
     path: '.github/workflows/ci.yml',
   };
   const name = '엔진 및 회귀 테스트';
-  const source = async (over) => {
+  const source = async (over, job = {}, extra = []) => {
     const calls = [];
     t.mock.method(globalThis, 'fetch', async (url) => {
       calls.push(String(url));
       if (calls.at(-1).endsWith('commits/main')) return Response.json({ sha: engineSha });
       if (calls.at(-1).includes('/runs?'))
         return Response.json({ total_count: 1, workflow_runs: [{ ...run, ...over }] });
-      if (calls.at(-1).endsWith('actions/runs/123/jobs'))
+      if (calls.at(-1).includes('actions/runs/123/jobs'))
         return Response.json({
-          total_count: 1,
-          jobs: [{ name, status: 'completed', conclusion: 'success' }],
+          total_count: 1 + extra.length,
+          jobs: [
+            {
+              name,
+              status: 'completed',
+              conclusion: 'success',
+              head_sha: engineSha,
+              run_attempt: 1,
+              ...job,
+            },
+            ...extra,
+          ],
         });
       return Response.json({ message: 'Not Found' }, { status: 404 });
     });
     const read = github.source(api('token'), 'ai-dev-workflows', 'ci.yml', name, /^src/);
     const result = await read.catch((error) => ({ info: failure(error) }));
-    return { ...result, jobs: calls.filter((url) => url.endsWith('/jobs')).length };
+    return { ...result, jobs: calls.filter((url) => url.includes('/jobs')).length };
   };
   assert.deepEqual([(await source({})).sha, (await source({})).jobs], [engineSha, 1]);
   for (const key of ['id', 'run_attempt'])
@@ -729,6 +739,57 @@ test('실행 번호나 시도 번호를 확인할 수 없으면 작업을 조회
       invalid(info, 'list-workflow-runs', key + ' ' + JSON.stringify(value));
       assert.equal(jobs, 0);
     }
+
+  // Only a completed run or job may carry a conclusion, and it must carry one.
+  const states = ['queued', 'in_progress', 'waiting', 'pending', 'requested', null];
+  const contradictory = [
+    ...states.map((status) => ({ status, conclusion: 'success' })),
+    ...[undefined, '', 'completed ', 1].map((status) => ({ status })),
+    ...[null, undefined, '', 'success ', true].map((conclusion) => ({ conclusion })),
+  ];
+  for (const over of contradictory) {
+    const run = await source(over);
+    invalid(run.info, 'list-workflow-runs', JSON.stringify(over));
+    assert.equal(run.jobs, 0);
+    invalid((await source({}, over)).info, 'list-jobs', JSON.stringify(over));
+  }
+  for (const head_sha of [undefined, null, '', 'main', engineSha + ' ']) {
+    invalid((await source({ head_sha })).info, 'list-workflow-runs');
+    invalid((await source({}, { head_sha })).info, 'list-jobs');
+  }
+  for (const run_attempt of badIds)
+    invalid((await source({}, { run_attempt })).info, 'list-jobs', JSON.stringify(run_attempt));
+
+  // A well-formed answer that does not prove this commit passed.
+  const job = {
+    name,
+    status: 'completed',
+    conclusion: 'success',
+    head_sha: engineSha,
+    run_attempt: 1,
+  };
+  for (const [over, changed, extra] of [
+    [{ run_attempt: 2 }],
+    [{}, { run_attempt: 2 }],
+    [{}, { head_sha: nativeSha }],
+    [{}, { name: '다른 작업' }],
+    [{}, { conclusion: 'failure' }],
+    [{}, { conclusion: 'skipped' }],
+    ...states.map((status) => [{}, { status, conclusion: null }]),
+    [{}, {}, [{ ...job, conclusion: 'failure' }]],
+    [{ conclusion: 'failure' }],
+    [{ status: null, conclusion: null }],
+  ])
+    assert.equal(
+      (await source(over, changed, extra)).info?.code,
+      'source-ci',
+      JSON.stringify([over, changed]),
+    );
+  for (const status of states.filter(Boolean)) {
+    const { info, jobs } = await source({ status, conclusion: null });
+    assert.deepEqual([info.code, jobs], ['source-ci-pending', 0]);
+  }
+  assert.equal((await source({ run_attempt: 2 }, { run_attempt: 2 })).sha, engineSha);
 
   // The same fields in a product's own checks.
   for (const id of badIds) {
@@ -823,4 +884,64 @@ test('원본 문서 목록에 파일 크기가 없으면 응답 오류로 구분
   await f({ type: 'blob', size: 0 });
   for (const size of [undefined, null, '3'])
     invalid((await caught(f({ type: 'blob', size }))).info, 'read-tree');
+});
+
+test('원본 CI를 확인하지 못하면 제품을 조회하거나 쓰지 않는다', async (t) => {
+  const { run } = await import('../scripts/sync/run.ts');
+  const exit = process.exitCode;
+  const summary = process.env.GITHUB_STEP_SUMMARY;
+  delete process.env.GITHUB_STEP_SUMMARY;
+  t.after(() => {
+    process.exitCode = exit;
+    if (summary !== undefined) process.env.GITHUB_STEP_SUMMARY = summary;
+  });
+  t.mock.method(console, 'error', () => {});
+  const good = {
+    id: 123,
+    status: 'completed',
+    conclusion: 'success',
+    head_sha: engineSha,
+    head_branch: 'main',
+    event: 'push',
+    created_at: '2026-01-02T00:00:00Z',
+    run_attempt: 2,
+    head_repository: { full_name: 'han41858/ai-dev-workflows' },
+    path: '.github/workflows/ci.yml',
+  };
+  const job = {
+    name: '엔진 및 회귀 테스트',
+    status: 'completed',
+    conclusion: 'success',
+    head_sha: engineSha,
+    run_attempt: 2,
+  };
+  const calls = async (over, changed) => {
+    const urls = [];
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+      urls.push(init.method + ' ' + String(url).slice('https://api.github.com/'.length));
+      if (String(url).endsWith('commits/main')) return Response.json({ sha: engineSha });
+      if (String(url).includes('/runs?'))
+        return Response.json({ total_count: 1, workflow_runs: [{ ...good, ...over }] });
+      if (String(url).includes('/runs/123/jobs'))
+        return Response.json({ total_count: 1, jobs: [{ ...job, ...changed }] });
+      return Response.json({ message: 'Not Found' }, { status: 404 });
+    });
+    const env = { MODE: 'auto', SOURCE_TOKEN: 'a', AI_GITHUB_TOKEN: 'b', GITHUB_SHA: engineSha };
+    await run(undefined, env).catch(() => {});
+    return urls;
+  };
+  const engine = (url) => url.startsWith('GET repos/han41858/ai-dev-workflows/');
+  for (const [over, changed] of [
+    [{ status: 'in_progress' }],
+    [{ status: null }],
+    [{}, { status: 'queued' }],
+    [{}, { status: null }],
+    [{}, { run_attempt: 1 }],
+    [{}, { head_sha: nativeSha }],
+  ]) {
+    const urls = await calls(over, changed);
+    assert.ok(urls.length > 1 && urls.every(engine), urls.join('\n'));
+  }
+  // The same answer without the fault goes on to the next source.
+  assert.ok((await calls({}, {})).some((url) => url.includes('/ai-native/')));
 });

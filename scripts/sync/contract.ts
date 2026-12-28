@@ -44,8 +44,12 @@ const mergedPull = (v: any) =>
   exact(v.base.repo?.full_name) &&
   (v.merged_at === null || (time(v.merged_at) && isSha(v.merge_commit_sha)));
 
-// A null status is a run that has not completed, which already counts as waiting.
-const progress = (v: any) => v.status === null || exact(v.status);
+// Only a completed run or job has a conclusion. Any other pair would let unfinished work count
+// as a success, or a finished one as still running. A null status has not completed.
+const progress = (v: any) =>
+  v.status === 'completed'
+    ? exact(v.conclusion)
+    : (v.status === null || exact(v.status)) && v.conclusion === null;
 // The ID and the attempt select the jobs that are read next.
 const runs = (v: any) =>
   list(
@@ -54,6 +58,7 @@ const runs = (v: any) =>
       progress(r) &&
       positive(r.id) &&
       positive(r.run_attempt) &&
+      isSha(r.head_sha) &&
       time(r.created_at) &&
       (!Array.isArray(r.pull_requests) || list(r.pull_requests, (p) => positive(p.number))),
   );
@@ -98,7 +103,11 @@ const contracts: Record<string, (v: any, path: string) => boolean> = {
     ),
   'list-runs': runs,
   'list-workflow-runs': runs,
-  'list-jobs': (v) => list(v.jobs, (j) => named(j.name) && progress(j)),
+  'list-jobs': (v) =>
+    list(
+      v.jobs,
+      (j) => named(j.name) && progress(j) && isSha(j.head_sha) && positive(j.run_attempt),
+    ),
   'create-tree': (v) => isSha(v.sha),
   'create-commit': (v) => isSha(v.sha),
   'create-ref': reference,
