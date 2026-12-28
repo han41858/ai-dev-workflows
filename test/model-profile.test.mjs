@@ -1,11 +1,20 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { fixture, resign } from './v3-fixture.mjs';
 import { readConfig } from './fixtures.mjs';
 import { parsePolicy } from '../src/policy.ts';
 import { assignment, profileFor, activeSteps } from '../src/model/profile.ts';
 import { estimate } from '../src/model/pricing.mjs';
 import { createModelUsageTracker } from '../src/model/model-usage.mjs';
+
+// Simulated runs must not append model reports to the real Actions step summary.
+const stepSummary = process.env.GITHUB_STEP_SUMMARY;
+if (stepSummary !== undefined) {
+  delete process.env.GITHUB_STEP_SUMMARY;
+  after(() => {
+    process.env.GITHUB_STEP_SUMMARY = stepSummary;
+  });
+}
 
 const terra = 'gpt-6.1-terra',
   sol = 'gpt-6.2-sol',
