@@ -74,6 +74,9 @@ export class GitHub {
   // Client lifetime is one job. Bound both the entry count and retained body size.
   private validators = new Map<string, { tag: string; json: string }>();
   wallNow = () => Date.now();
+  role: 'reader' | 'publisher' = 'reader';
+  restRemaining?: number;
+  restReset?: number;
   waits = 0;
   deadline = Date.now() + 30000;
   // Replaced in tests only.
@@ -170,6 +173,20 @@ export class GitHub {
         }),
       );
 
+    let data: Json | undefined;
+    const parse = async (res: Reply, record?: { requestMs: number }) => {
+      const received = now();
+      try {
+        return await res.json();
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) {
+          log('failed', retries, errorCode(error), res.status, recovery(res.status));
+          throw error;
+        }
+      } finally {
+        if (record) record.requestMs += now() - received;
+      }
+    };
     let waited = false;
     let rate: RateLimitError | undefined;
     let retries = 0,
@@ -213,7 +230,17 @@ export class GitHub {
       } finally {
         if (row) row.requestMs += now() - sent;
       }
-      rate = await rateLimit(response, this.wallNow());
+      this.counts?.observe(graphql ? 'graphql' : 'core', response.headers, this.role);
+      if (!graphql) {
+        const remaining = response.headers?.get?.('x-ratelimit-remaining');
+        const reset = response.headers?.get?.('x-ratelimit-reset');
+        this.restReset = reset && /^\d{1,12}$/.test(reset) ? Number(reset) * 1000 : undefined;
+        this.restRemaining =
+          remaining && /^\d{1,12}$/.test(remaining) ? Number(remaining) : undefined;
+      }
+      data = graphql && response.ok ? await parse(response, row) : undefined;
+      if (graphql) this.counts?.charge(data?.data?.rateLimit?.cost);
+      rate = await rateLimit(response, this.wallNow(), data?.errors);
       if (rate && !waited) {
         const pause = Math.max(0, rate.retryAt - this.wallNow());
         if (rate.retryAt + timeoutMs < this.deadline && pause <= 2147483647 - timeoutMs) {
@@ -253,7 +280,11 @@ export class GitHub {
     const { ok, status } = response;
     if (status === 304 && prior) {
       const tag = response.headers?.get('etag');
-      requireThat(!tag || tag === prior.tag, 'api_contract', '조건부 조회의 응답 버전이 다릅니다.');
+      requireThat(
+        !tag || tag.replace(/^W\//, '') === prior.tag.replace(/^W\//, ''),
+        'api_contract',
+        '조건부 조회의 응답 버전이 다릅니다.',
+      );
       if (row) row.notModified = (row.notModified ?? 0) + 1;
       this.validators.set(path, prior);
       return JSON.parse(prior.json);
@@ -278,18 +309,7 @@ export class GitHub {
           status,
       );
     if (status === 204 && !read) return null;
-    let data: unknown;
-    const received = now();
-    try {
-      data = await response.json();
-    } catch (error) {
-      if (!(error instanceof SyntaxError)) {
-        log('failed', retries, errorCode(error), status, recovery(status));
-        throw error;
-      }
-    } finally {
-      if (row) row.requestMs += now() - received;
-    }
+    if (!graphql) data = await parse(response, row);
     // Every API used here returns an object or an array. Anything else proves nothing.
     if (data === null || typeof data !== 'object') {
       log('invalid_response', retries, undefined, status, recovery(status));
@@ -437,7 +457,7 @@ export class GitHub {
     let cursor: string | null = null;
     do {
       const data = await this.query({
-        query: `query($id: ID!, $cursor: String) {
+        query: `query($id: ID!, $cursor: String) { rateLimit{cost}
             node(id: $id) {
               ... on Issue {
                 closedByPullRequestsReferences(first: 50, after: $cursor) {
@@ -473,7 +493,7 @@ export class GitHub {
   }
   async lastEdit(node: string): Promise<string | null> {
     const data = await this.query({
-      query: 'query($id:ID!){node(id:$id){... on Issue{lastEditedAt}}}',
+      query: 'query($id:ID!){rateLimit{cost} node(id:$id){... on Issue{lastEditedAt}}}',
       variables: { id: node },
     });
     const edit = data.data?.node?.lastEditedAt;

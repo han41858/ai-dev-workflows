@@ -15,11 +15,26 @@ export class RateLimitError extends Halt {
 export async function rateLimit(
   response: Pick<Response, 'status' | 'headers' | 'json'>,
   now: number,
+  errors?: unknown,
 ) {
   const { status, headers } = response;
-  if (status !== 403 && status !== 429) return;
-  const primary = headers.get('x-ratelimit-remaining') === '0';
-  const after = headers.get('retry-after');
+  const graph = status === 200 && Array.isArray(errors) && errors.length > 0;
+  if (!graph && status !== 403 && status !== 429) return;
+  const exhausted = headers?.get?.('x-ratelimit-remaining') === '0';
+  const after = headers?.get?.('retry-after') ?? null;
+  const secondary = /secondary rate limit|abuse detection|abuse rate limit/i;
+  const abuse =
+    graph && errors.some((e) => typeof e?.message === 'string' && secondary.test(e.message));
+  const limited =
+    graph &&
+    errors.some(
+      (e) =>
+        e?.type === 'RATE_LIMITED' ||
+        e?.extensions?.code === 'RATE_LIMITED' ||
+        (typeof e?.message === 'string' && /api rate limit exceeded/i.test(e.message)),
+    );
+  if (graph && !exhausted && !abuse && !limited && after === null) return;
+  const primary = exhausted || (limited && !abuse && after === null);
   if (status === 403 && !primary && after === null) {
     let message;
     try {
@@ -27,17 +42,22 @@ export async function rateLimit(
     } catch {
       return;
     }
-    if (
-      typeof message !== 'string' ||
-      !/secondary rate limit|abuse detection|abuse rate limit/i.test(message)
-    )
-      return;
+    if (typeof message !== 'string' || !secondary.test(message)) return;
   }
-  const reset = primary || (status === 429 && !after) ? headers.get('x-ratelimit-reset') : null;
+  const reset = primary || (status === 429 && !after) ? headers?.get?.('x-ratelimit-reset') : null;
   const stamp = reset && /^\d+$/.test(reset) ? Number(reset) * 1000 : 0;
   const delay = after && /^\d+$/.test(after) ? Number(after) * 1000 : 0;
   const until = Math.max(stamp, now + delay);
   const retryAt =
     Number.isSafeInteger(until) && until > now && until <= 8640000000000000 ? until : now + 60000;
   return new RateLimitError(retryAt, primary ? 'primary' : 'secondary');
+}
+
+// Do not spend the last requests on a reservation when its write cannot follow.
+// This lower bound cannot exclude concurrent consumption by another job.
+export function requireRest(api: { restRemaining?: number; restReset?: number }, minimum: number) {
+  if (api.restRemaining === undefined || api.restRemaining >= minimum) return;
+  const now = Date.now();
+  if (api.restReset && api.restReset <= now) return;
+  throw new RateLimitError(api.restReset ?? now + 60000, 'primary');
 }

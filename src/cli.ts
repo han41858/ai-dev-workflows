@@ -166,6 +166,7 @@ async function main() {
     'manual_input',
     'v3 입력을 확인하세요.',
   );
+  pub.role = 'publisher';
   pub.deadline = repo.deadline;
   const first = stage === 'v3-issue';
   const d = await runV3(

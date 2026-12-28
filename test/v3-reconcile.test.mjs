@@ -582,6 +582,7 @@ function parentGraph(t) {
     if (p.startsWith('/issues?')) return [];
     if (p === '/issues/33/sub_issues') return structuredClone(children);
     if (p === '/issues/33/comments') return [];
+    if (p === '/issues/33/events') return [];
     if (p.endsWith('/comments')) return records.get(p) ?? [];
     return list(p, ...a);
   };
@@ -725,5 +726,40 @@ test('dispatch 명시적 한도 거절은 리셋 이후 재대조하고 응답 �
   await f.scan(at - 1);
   assert.equal(f.sent.length, 0);
   await f.scan(at + 1);
+  assert.equal(f.sent.length, 1);
+});
+test('다시 연 상위는 진행표만 갱신하고 새 하위 완료나 중단 해제가 있어야 종료한다', async (t) => {
+  for (const signal of ['close', 'stop']) {
+    const f = parentGraph(t),
+      list = f.repo.list;
+    const events = [{ event: 'reopened', created_at: '2026-12-28T03:00:00Z' }];
+    f.repo.list = async (p, ...rest) =>
+      p === '/issues/33/events' ? events : p.endsWith('/events') ? [] : list(p, ...rest);
+    f.children[0].closed_at = '2026-12-28T02:00:00Z';
+    await f.scan();
+    await f.scan();
+    assert.equal(f.parent.state, 'open');
+    assert.ok(f.writes.some((x) => x.p === '/issues/33/comments'));
+    if (signal === 'close') f.children[0].closed_at = '2026-12-28T04:00:00Z';
+    else
+      events.push({
+        event: 'unlabeled',
+        label: { name: 'ai:stop' },
+        created_at: '2026-12-28T04:00:00Z',
+      });
+    await f.scan();
+    assert.equal(f.parent.state, 'closed');
+  }
+});
+test('REST 잔여 1회면 후속 요청 예약을 쓰지 않고 다음 대조에서 한 번만 요청한다', async (t) => {
+  const f = graph(t, 7, [1]);
+  await f.run();
+  finish(f.sources[0]);
+  f.rt.repo.restRemaining = 1;
+  await assert.rejects(f.scan(), { code: 'github_rate_limit' });
+  assert.equal(f.sent.length, 0);
+  f.rt.repo.restRemaining = 100;
+  await f.scan();
+  await f.scan();
   assert.equal(f.sent.length, 1);
 });

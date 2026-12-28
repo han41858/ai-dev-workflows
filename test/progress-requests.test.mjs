@@ -93,6 +93,7 @@ test('완료 이슈의 서명된 진행 댓글을 일괄 조회하고 불완전�
       if (path.endsWith('/comments')) rest.push(Number(path.split('/')[2]));
       return [];
     },
+    restRemaining: 100,
     query: async ({ variables: { ids } }) => {
       batches.push(ids);
       return { data: { nodes: ids.map((id) => nodes.find((node) => node.id === id)) } };
@@ -118,4 +119,10 @@ test('완료 이슈의 서명된 진행 댓글을 일괄 조회하고 불완전�
   api.query = async () => ({ errors: [{}] });
   await scan();
   assert.equal(rest.length, 10);
+  for (const remaining of [0, undefined, 9]) {
+    api.restRemaining = remaining;
+    rest.length = 0;
+    await assert.rejects(scan(), { code: 'completion_unverified' });
+    assert.equal(rest.length, 0);
+  }
 });

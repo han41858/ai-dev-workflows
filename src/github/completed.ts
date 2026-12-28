@@ -1,6 +1,6 @@
 import { RateLimitError } from './rate-limit.ts';
 import { type GitHub, has, type Json } from './client.ts';
-import { positive } from '../policy.ts';
+import { positive, Halt } from '../policy.ts';
 import { parseCheckpoint } from './checkpoint.ts';
 
 // This only avoids polling a finished issue for another dispatch. It never supplies
@@ -65,7 +65,7 @@ export async function completedIssues(api: GitHub, issues: Iterable<Json>, key: 
     let reply;
     try {
       reply = await api.query({
-        query: `query($ids:[ID!]!){nodes(ids:$ids){... on Issue{
+        query: `query($ids:[ID!]!){rateLimit{cost} nodes(ids:$ids){... on Issue{
      id number repository{nameWithOwner} state stateReason
      comments(first:8){totalCount pageInfo{hasNextPage} nodes{author{__typename login} body}}
     }}}`,
@@ -82,5 +82,11 @@ export async function completedIssues(api: GitHub, issues: Iterable<Json>, key: 
       if (finished(item, nodes[index], api.repo, key)) done.add(item.number);
     });
   }
+  const pending = candidates.length - done.size;
+  if (pending > 1 && (!(typeof api.restRemaining === 'number') || api.restRemaining <= pending))
+    throw new Halt(
+      'completion_unverified',
+      '완료 근거 재조회에 필요한 REST 여력이 확인되지 않았습니다.',
+    );
   return done;
 }

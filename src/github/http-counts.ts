@@ -54,6 +54,22 @@ type Row = {
 export class HttpCounts {
   stage = 'setup';
   private rows = new Map<string, Row>();
+  private measured = 0;
+  private cost = 0;
+  private quotas = new Map<string, { remaining: number; reset: number }>();
+  observe(resource: 'core' | 'graphql', headers: Headers, role: 'reader' | 'publisher') {
+    const left = headers?.get?.('x-ratelimit-remaining'),
+      reset = headers?.get?.('x-ratelimit-reset');
+    if (left && reset && /^\d{1,12}$/.test(left) && /^\d{1,12}$/.test(reset)) {
+      this.quotas.set(role + '_' + resource, { remaining: Number(left), reset: Number(reset) });
+    }
+  }
+  charge(cost: unknown) {
+    if (typeof cost === 'number' && Number.isSafeInteger(cost) && cost >= 0) {
+      this.measured++;
+      this.cost += cost;
+    }
+  }
   get safeStage() {
     return stages.has(this.stage) ? this.stage : 'other';
   }
@@ -86,9 +102,21 @@ export class HttpCounts {
     }));
     const sum = (key: 'count' | 'retries' | 'requestMs' | 'retryWaitMs') =>
       requests.reduce((total, row) => total + row[key], 0);
+    const graph = requests.reduce((n, r) => n + (r.route === '/graphql' ? r.count : 0), 0);
     const notModified = requests.reduce((n, row) => n + (row.notModified ?? 0), 0);
     return {
       event: 'github_http',
+      ...(requests.length
+        ? {
+            rest: { requests: sum('count') - graph, notModified },
+            graphql: {
+              requests: graph,
+              measured: this.measured,
+              cost: this.measured ? this.cost : null,
+            },
+            quotas: Object.fromEntries(this.quotas),
+          }
+        : {}),
       ...(notModified ? { notModified } : {}),
       total: sum('count'),
       initial: sum('count') - sum('retries'),

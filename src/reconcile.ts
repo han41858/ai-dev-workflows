@@ -1,4 +1,4 @@
-import { RateLimitError } from './github/rate-limit.ts';
+import { RateLimitError, requireRest } from './github/rate-limit.ts';
 import { unconditional } from './github/client.ts';
 import { completedIssues } from './github/completed.ts';
 import { dispatchInput } from './outcome.ts';
@@ -69,6 +69,20 @@ export function decisionReason(d: { reason: string; missing?: { legacyIssue?: nu
   return d.missing?.legacyIssue
     ? '선행 이슈 #' + d.missing.legacyIssue + ' · 이전 기록 수동 확인 필요'
     : d.reason;
+}
+// A full scan may refresh a reopened parent's summary, but an unrelated
+// signal cannot undo a manual reopen. Require strictly newer evidence.
+async function mayClose(repo: GitHub, path: string, children: Json[]) {
+  const events = await repo.list(path + '/events');
+  const reopened = events.filter((x) => x.event === 'reopened');
+  if (!reopened.length) return true;
+  const at = Math.max(...reopened.map((x) => Date.parse(x.created_at)));
+  const released = (e: Json) =>
+    e.event === 'unlabeled' && e.label?.name === 'ai:stop' && Date.parse(e.created_at) > at;
+  if (events.some(released) || children.some((c) => Date.parse(c.closed_at) > at)) return true;
+  for (const c of children)
+    if ((await repo.list('/issues/' + c.number + '/events')).some(released)) return true;
+  return false;
 }
 export async function summarize(repo: GitHub, c: Policy, key: string, policy: string, id: number) {
   const path = '/issues/' + id;
@@ -180,6 +194,7 @@ export async function summarize(repo: GitHub, c: Policy, key: string, policy: st
     '/contents/.github/ai-development.json?ref=' + encodeURIComponent(c.base),
   );
   if (hash(Buffer.from(latest.content, 'base64').toString()) !== policy) return;
+  if (!(await unconditional(() => mayClose(repo, path, current.children)))) return;
   const closed = (item?: Json) =>
     item?.number === id && item.state === 'closed' && item.state_reason === 'completed';
   let failure: { error: unknown } | undefined;
@@ -217,6 +232,7 @@ async function reserveDispatch(repo: GitHub, id: number, token: string, now: num
     );
     return false;
   }
+  requireRest(repo, 2);
   const saved = await repo.call(
     prev ? '/issues/comments/' + prev.id : path,
     prev ? 'PATCH' : 'POST',

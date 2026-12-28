@@ -1,4 +1,4 @@
-import { RateLimitError } from '../github/rate-limit.ts';
+import { RateLimitError, requireRest } from '../github/rate-limit.ts';
 import { unconditional } from '../github/client.ts';
 import { CheckpointJournal, type Checkpoint } from '../github/checkpoint.ts';
 import { scope } from '../dependencies.ts';
@@ -432,6 +432,8 @@ async function advance(rt: Execution, stage: Stage, hooks: Hooks, book: Checkpoi
     }
     if (d.action === 'close') {
       await ctx.guard(false);
+      // Reserve and confirm the close, including both signed comment updates.
+      requireRest(repo, 8);
       await ctx.write({ kind: 'close', sha: s.head! }, async () => {
         await repo.call('/issues/' + issue, 'PATCH', {
           state: 'closed',

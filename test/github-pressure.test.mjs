@@ -167,3 +167,54 @@ test('상태 댓글 한도 거절은 기존 본문 확인 뒤 한 번만 다시 
   assert.equal((await f.run()).action, 'queue_merge');
   assert.equal(attempts, 2);
 });
+test('GitHub gzip 200과 304의 강도 표시는 달라도 불투명 태그는 같아야 한다', async (t) => {
+  const { api } = mock(t, [
+    ok(),
+    new Response(null, { status: 304, headers: { etag: '"version"' } }),
+    new Response(null, { status: 304, headers: { etag: '"different"' } }),
+  ]);
+  await api.call('/issues/7');
+  assert.equal((await api.call('/issues/7')).value, 1);
+  await assert.rejects(api.call('/issues/7'), { code: 'api_contract' });
+});
+test('GraphQL 200 한도는 초기화 뒤 1회 조회하고 마지막 포인트를 쓴 성공도 인정한다', async (t) => {
+  const headers = { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1800000010' };
+  const { api, counts } = mock(t, [
+    Response.json({ errors: [{ type: 'RATE_LIMITED' }] }, { headers }),
+    Response.json({ data: { rateLimit: { cost: 3 }, node: { lastEditedAt: null } } }, { headers }),
+    ok(),
+  ]);
+  assert.equal(await api.lastEdit('id'), null);
+  await api.call('/issues/7');
+  const s = counts.summary();
+  assert.equal(s.retryWaitMs, 10000);
+  assert.equal(s.graphql.requests, 2);
+  assert.equal(s.graphql.cost, 3);
+  assert.equal(s.graphql.measured, 1);
+  assert.equal(s.rest.requests, 1);
+});
+test('GraphQL 부분 응답과 2차 한도는 200이어도 대기하고 mutation은 반복하지 않는다', async (t) => {
+  const { api, calls } = mock(t, [
+    Response.json({
+      errors: [{ message: 'You have exceeded a secondary rate limit.' }],
+      data: { node: null },
+    }),
+    Response.json({ errors: [{ type: 'RATE_LIMITED' }] }),
+  ]);
+  await assert.rejects(api.lastEdit('a'), (e) => e.kind === 'secondary');
+  await assert.rejects(api.ready('a'), (e) => e.kind === 'primary');
+  assert.equal(calls.length, 2);
+});
+test('REST 여력이 부족하면 종료 예약 전에 대기한다', async (t) => {
+  const { fixture } = await import('./v3-fixture.mjs');
+  const f = fixture(t);
+  await f.run();
+  await f.run('merge');
+  f.rt.repo.restRemaining = 2;
+  assert.equal((await f.run('followup')).reason, 'github_rate_limit');
+  const c = await f.read();
+  assert.equal(c.execution.status, 'waiting_merge');
+  assert.ok(c.evidence.mergedSha);
+  assert.equal(c.execution.pending, undefined);
+  assert.ok(c.execution.retryAt > Date.now());
+});
