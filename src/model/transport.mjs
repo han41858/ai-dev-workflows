@@ -116,6 +116,7 @@ async function readClaudeStream(events, observe = () => {}) {
   let message;
   const partialInputs = new Map();
   const openBlocks = new Set();
+  let misordered = false;
   for await (const event of events) {
     if (event.type === 'error')
       throw streamError(`공급자 오류 이벤트: ${providerReason(event.error)}`);
@@ -124,6 +125,13 @@ async function readClaudeStream(events, observe = () => {}) {
       observe(message);
     } else if (!message) {
       continue;
+    } else if (
+      ['content_block_delta', 'content_block_stop'].includes(event.type)
+        ? !openBlocks.has(event.index)
+        : event.type === 'content_block_start' && Object.hasOwn(message.content, event.index)
+    ) {
+      // A block starts once and takes data only while it is open.
+      misordered = true;
     } else if (event.type === 'content_block_start') {
       message.content[event.index] = { ...event.content_block };
       openBlocks.add(event.index);
@@ -152,8 +160,10 @@ async function readClaudeStream(events, observe = () => {}) {
     } else if (event.type === 'message_stop') {
       // A strict tool call may stay open when the output limit or a refusal ends the message.
       // Those stop reasons keep their own handling; a usable result needs every block closed.
-      if (openBlocks.size && ['end_turn', 'tool_use'].includes(message.stop_reason))
-        throw streamError('콘텐츠 블록 종료 없이 스트림 종료');
+      if (['end_turn', 'tool_use'].includes(message.stop_reason)) {
+        if (misordered) throw streamError('콘텐츠 블록 순서 오류');
+        if (openBlocks.size) throw streamError('콘텐츠 블록 종료 없이 스트림 종료');
+      }
       return message;
     }
   }

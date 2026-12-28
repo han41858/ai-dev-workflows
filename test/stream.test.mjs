@@ -205,6 +205,30 @@ test('정상 종료라고 표시했지만 콘텐츠 블록이 닫히지 않은 C
   }
 });
 
+test('다시 시작하거나 이미 닫힌 콘텐츠 블록의 데이터가 섞인 Claude 응답은 완료가 아니다', async () => {
+  const [start, open, delta, , stop, , end] = claudeEvents;
+  for (const blocks of [
+    [open, delta, stop, delta],
+    [open, delta, stop, stop],
+    [open, delta, stop, open, delta, stop],
+    [open, delta, open, stop],
+    [delta],
+  ]) {
+    const finish = (stop_reason) => {
+      const last = { type: 'message_delta', delta: { stop_reason }, usage: { output_tokens: 7 } };
+      const source = [start, ...blocks, last, end].map(event).join('');
+      return receive('anthropic', [Buffer.from(source)]);
+    };
+    for (const reason of ['end_turn', 'tool_use']) assertInterrupted(await finish(reason));
+    // The reason the output ended stays visible. Its content is never used.
+    for (const reason of ['max_tokens', 'refusal']) {
+      const { data, row } = await finish(reason);
+      assert.equal(data.stop_reason, reason);
+      assert.equal(row.complete, true);
+    }
+  }
+});
+
 test('출력 한도와 실패 종료 이벤트는 수신이 끝난 응답으로 유지한다', async () => {
   for (const status of ['incomplete', 'failed']) {
     const value = { type: `response.${status}`, response: { ...response, status } };
