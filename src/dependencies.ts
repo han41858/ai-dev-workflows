@@ -19,7 +19,10 @@ const undecorated = (content: string) =>
 // One strikethrough around the whole content withdraws the line.
 const withdrawn = /^[*_]*(~~?)(?![\s~])[^~]*[^\s~\\]\1[*_]*$/;
 const sectionName = /^선행\s*(?:이슈|PR)\s*[:：]?$/i;
-const bareNumbers = /^[#＃]\d+(?:[\s,]+[#＃]\d+)*$/;
+const listItem = /^(?:[-*+]|\d{1,9}[.)])\s/;
+const mention = /[#＃]\d|\/(?:issues|pull)\/\d/;
+const leadingMention = /^[^\p{L}\p{N}]*(?:[#＃]\d|https?:\/\/\S+\/(?:issues|pull)\/\d)/iu;
+const sentenceEnd = /[다요][.!?]?$/;
 const label = /^선행\s*(?:이슈|PR)/i;
 // A complete sentence without a number, link or colon. "…입니다" may name a predecessor by title.
 const sentence = /^\s+\p{L}[\p{L}\s,.!?()'"·]*(?:(?<!입니|이)다|[세해어아돼]요)[.!?]?$/u;
@@ -39,7 +42,8 @@ export function references(issue: Json) {
     while (sections.length && sections.at(-1)!.depth >= depth)
       requireThat(sections.pop()!.count !== 0, 'dependency_reference', sectionFormat);
   };
-  let explained = false;
+  // Quote depth of a sentence about predecessors. It lasts until the next heading.
+  let explained: number | undefined;
   for (const raw of (issue.body ?? '').split('\n')) {
     const line = raw.trim();
     if (/^[>\s]*$/.test(line)) continue;
@@ -55,6 +59,7 @@ export function references(issue: Json) {
     // A heading ends the sections of its own quote, and leaving a quote ends those inside it.
     close(heading ? depth : depth + 1);
     if (heading) {
+      if (explained !== undefined && depth <= explained) explained = undefined;
       // A heading that only names the section is not a declaration, but it must not stay empty
       // unless it is struck.
       const named = sectionName.test(struck ? plain : text);
@@ -62,19 +67,24 @@ export function references(issue: Json) {
       if (named) continue;
     }
     if (struck) continue;
-    // A bare number under the heading, or right after a sentence about predecessors, reads as a
-    // predecessor but is not a supported declaration.
-    requireThat(
-      !(explained || sections.at(-1)?.count !== undefined) || !bareNumbers.test(plain),
-      'dependency_reference',
-      sectionFormat,
-    );
-    explained = false;
     const found = label.exec(plain);
-    if (!found) continue;
+    if (!found) {
+      // Under the heading, or after a sentence about predecessors, a reference reads as a
+      // predecessor but is not a supported declaration. Only a prose sentence may mention one.
+      requireThat(
+        !(explained !== undefined || sections.at(-1)?.count !== undefined) ||
+          !mention.test(plain) ||
+          (!listItem.test(line.slice(quotes.length)) &&
+            !leadingMention.test(plain) &&
+            sentenceEnd.test(plain)),
+        'dependency_reference',
+        sectionFormat,
+      );
+      continue;
+    }
     const rest = plain.slice(found[0].length);
     if (!heading && sentence.test(rest)) {
-      explained = true;
+      explained = Math.min(depth, explained ?? depth);
       continue;
     }
     if (!/^(?:[\s:：#]|$)/.test(rest) && !misplaced.test(rest)) continue;
