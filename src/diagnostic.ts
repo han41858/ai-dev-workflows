@@ -8,6 +8,8 @@ const networkCodes = new Set([
   'ECONNREFUSED',
   'ENOTFOUND',
   'UND_ERR_CONNECT_TIMEOUT',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
 ]);
 export function isNetworkCode(code: string | undefined) {
   return code !== undefined && networkCodes.has(code);

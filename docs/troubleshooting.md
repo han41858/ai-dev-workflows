@@ -45,6 +45,8 @@
 | `duplicate_summary`                                                                         | 상위 진행 댓글이 여러 개입니다. 담당자가 원본과 이력을 대조해 진행 표시를 하나만 남긴 뒤 다시 대조합니다.                        |
 | `missing_model`, `missing_key`, `target_access`, `github_401`, `github_403`                 | 변수, Environment 범위와 역할별 권한 확인                                                                                        |
 | `provider_quota`, `provider_timeout`, `provider_transport`, `provider_<HTTP 상태>`          | 결제·한도 또는 실패한 시도 확인. 짧은 일시적 429·503·529만 한 번 재시도                                                          |
+| `api_contract`                                                                              | GitHub 성공 응답의 본문이나 필수 값이 없음. 조회면 재개하고 쓰기면 실제 결과를 먼저 대조                                         |
+| `github_<HTTP 상태>`                                                                        | 받은 상태로 거부 원인 확인. 301·302·303·307·308은 저장소 이름·주소 변경 여부 확인                                                |
 | `github_unavailable`                                                                        | GitHub REST GET 재시도에서도 연결·DNS 오류 등이 발생함. 연결 복구와 마지막 상태를 확인하고 수동 재개                             |
 | `validation_missing`, `validation_unavailable`, `baseline_failed`, `format_scope`           | 검증 명령·이미지·기준의 실패·포맷 범위 확인. 게시 전 검사를 생략하지 않음                                                        |
 | `budget_exhausted`, `repeated_review`, `developer_blocked`, `review_blocked`                | 범위 축소와 직접 검토. 남은 예산이 없으면 기존 작업을 정리하고 별도 승인                                                         |
@@ -103,7 +105,17 @@
 
 ## GitHub 연결 오류
 
-GitHub REST GET은 응답 전에 `EPIPE`, `ECONNRESET`, `UND_ERR_SOCKET`, `ETIMEDOUT`, `UND_ERR_CONNECT_TIMEOUT`이 발생하면 새 연결로 한 번 재시도합니다. 본문 없는 GET과 이슈 수정 시각·종료 PR을 읽는 GraphQL 조회의 HTTP 502·503·504는 0.5초, 1초 순으로 대기한 뒤 재시도합니다. 연결 오류를 포함해 최초 요청과 재시도 최대 두 번이 30초를 공유하며, 요청이 취소됐거나 30초가 지났으면 재시도하지 않습니다. PR 준비 상태 변경을 포함한 쓰기 요청, 그 밖의 HTTP 오류, 응답 본문 오류에는 이 재시도를 적용하지 않습니다. Actions 로그의 `github_request`에서 실행 단계와 요청 종류, 마지막 HTTP 상태, 첫 요청부터의 경과 시간(`elapsedMs`), 재시도 결과를 확인할 수 있습니다. 최초 요청과 새 연결 모두 `User-Agent: ai-dev-workflows`를 보내며, 재시도 응답에는 HTTP 상태 코드(`httpStatus`)를 기록합니다.
+GitHub REST GET은 응답 전에 `EPIPE`, `ECONNRESET`, `UND_ERR_SOCKET`, `ETIMEDOUT`, `UND_ERR_CONNECT_TIMEOUT`, `ENETUNREACH`, `EHOSTUNREACH`가 발생하면 새 연결로 한 번 재시도합니다. 본문 없는 GET과 이슈 수정 시각·종료 PR을 읽는 GraphQL 조회의 HTTP 502·503·504는 0.5초, 1초 순으로 대기한 뒤 재시도합니다. 연결 오류를 포함해 최초 요청과 재시도 최대 두 번이 30초를 공유하며, 요청이 취소됐거나 30초가 지났으면 재시도하지 않습니다. PR 준비 상태 변경을 포함한 쓰기 요청, 그 밖의 HTTP 오류, 응답 본문 오류에는 이 재시도를 적용하지 않습니다. Actions 로그의 `github_request`에서 실행 단계와 요청 종류, 마지막 HTTP 상태, 첫 요청부터의 경과 시간(`elapsedMs`), 재시도 결과를 확인할 수 있습니다. 최초 요청과 새 연결 모두 `User-Agent: ai-dev-workflows`를 보내며, 재시도 응답에는 HTTP 상태 코드(`httpStatus`)를 기록합니다.
+
+최종 실패 기록의 `recovery`로 다음 조치를 구분합니다. HTTP 상태를 받지 못했다면 `httpStatus`가 없습니다.
+
+| `recovery` | 의미                                                                                                          |
+| ---------- | ------------------------------------------------------------------------------------------------------------- |
+| `retry`    | 연결 오류·시간 초과·HTTP 5xx·호출 한도 또는 잘못된 본문으로 실패한 조회. 원인이 해소되면 다시 조회해도 안전함 |
+| `verify`   | 응답을 잃었거나 해석할 수 없는 쓰기. 적용됐을 수 있으므로 재전송하지 않고 예약과 실제 GitHub 상태를 대조      |
+| 없음       | 그 밖의 HTTP 상태로 거부된 요청. 권한·대상·입력을 확인                                                        |
+
+성공 상태라도 본문이 JSON 객체나 배열이 아니면 `invalid_response`로 기록하고 중단합니다. 브랜치 등 선택 대상의 부재는 HTTP 404로만 판정합니다. 상태 댓글처럼 표식이 있는 댓글의 작성자나 ID가 응답에 없거나 형식에 맞지 않으면 댓글이 없다고 보지 않고 `api_contract`로 중단해 중복 생성을 막습니다. 쓰기 결과는 응답만으로 확정하지 않으며, 상태 댓글과 상위 이슈 종료의 응답이 불완전하면 실제 값을 다시 조회합니다. 리다이렉트는 따라가지 않습니다. 이 동작은 [합성 응답 검사](../test/github-response.test.mjs)로 확인합니다.
 
 연결 오류 후 재시도는 Node.js 전역 에이전트를 사용하지 않는 일회용 HTTPS 연결입니다. 프록시가 필수인 자체 호스팅 러너에서는 전역 에이전트나 환경 변수의 프록시 설정이 적용되지 않을 수 있으므로 도입 전에 재시도 경로를 확인하세요.
 
