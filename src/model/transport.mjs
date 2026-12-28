@@ -54,6 +54,7 @@ function providerRequestId(response) {
 }
 
 // Yields the JSON payload of each server-sent event; `touch` runs whenever bytes arrive.
+// An event without its closing blank line is dropped, so a cut stream never looks finished.
 // Reads race the abort signal so a silent stream ends even if the body ignores the signal.
 async function* serverEvents(body, touch, signal) {
   const reader = body.getReader();
@@ -64,7 +65,9 @@ async function* serverEvents(body, touch, signal) {
   });
   aborted.catch(() => {});
   const decoder = new TextDecoder();
-  let buffer = '';
+  let partial = '';
+  let data = [];
+  let endedWithCr = false;
   let received = 0;
   try {
     for (;;) {
@@ -73,17 +76,22 @@ async function* serverEvents(body, touch, signal) {
       received += value.byteLength;
       if (received > 32 * 1024 * 1024) throw new Error('stream_limit');
       touch();
-      buffer += decoder.decode(value, { stream: true });
-      const blocks = buffer.split(/\r?\n\r?\n/);
-      buffer = blocks.pop();
-      for (const block of blocks) {
-        const data = block
-          .split(/\r?\n/)
-          .filter((line) => line.startsWith('data:'))
-          .map((line) => line.slice(5).trimStart())
-          .join('\n');
-        if (!data || data === '[DONE]') continue;
-        yield JSON.parse(data);
+      const text = decoder.decode(value, { stream: true });
+      if (!text) continue;
+      // A CR ends its line at once; an LF opening the next text belongs to the same line break.
+      const lines = text.slice(endedWithCr && text[0] === '\n' ? 1 : 0).split(/\r\n?|\n/);
+      endedWithCr = text.endsWith('\r');
+      lines[0] = partial + lines[0];
+      partial = lines.pop();
+      for (const line of lines) {
+        if (line) {
+          if (line.startsWith('data:')) data.push(line.slice(5).trimStart());
+          continue;
+        }
+        const payload = data.join('\n');
+        data = [];
+        if (!payload || payload === '[DONE]') continue;
+        yield JSON.parse(payload);
       }
     }
   } finally {
@@ -107,6 +115,7 @@ async function readResponsesStream(events, observe = () => {}) {
 async function readClaudeStream(events, observe = () => {}) {
   let message;
   const partialInputs = new Map();
+  const openBlocks = new Set();
   for await (const event of events) {
     if (event.type === 'error')
       throw streamError(`공급자 오류 이벤트: ${providerReason(event.error)}`);
@@ -117,6 +126,7 @@ async function readClaudeStream(events, observe = () => {}) {
       continue;
     } else if (event.type === 'content_block_start') {
       message.content[event.index] = { ...event.content_block };
+      openBlocks.add(event.index);
       if (event.content_block.type === 'tool_use') partialInputs.set(event.index, '');
     } else if (event.type === 'content_block_delta') {
       const block = message.content[event.index];
@@ -130,6 +140,7 @@ async function readClaudeStream(events, observe = () => {}) {
       else if (delta.type === 'signature_delta')
         block.signature = (block.signature ?? '') + delta.signature;
     } else if (event.type === 'content_block_stop') {
+      openBlocks.delete(event.index);
       if (partialInputs.has(event.index)) {
         const json = partialInputs.get(event.index);
         if (json) message.content[event.index].input = JSON.parse(json);
@@ -139,6 +150,10 @@ async function readClaudeStream(events, observe = () => {}) {
       message.usage = { ...message.usage, ...event.usage };
       observe(message);
     } else if (event.type === 'message_stop') {
+      // A strict tool call may stay open when the output limit or a refusal ends the message.
+      // Those stop reasons keep their own handling; a usable result needs every block closed.
+      if (openBlocks.size && ['end_turn', 'tool_use'].includes(message.stop_reason))
+        throw streamError('콘텐츠 블록 종료 없이 스트림 종료');
       return message;
     }
   }
