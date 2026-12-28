@@ -7,6 +7,7 @@ export const stepLabels = {
   development: '최초 개발',
   validation_repair: '로컬 검사 보완',
   review: '독립 리뷰',
+  second_review: '추가 독립 리뷰',
   revision: '리뷰 반영',
   ci_repair: 'CI 보완',
 };
@@ -15,36 +16,55 @@ export const steps = Object.keys(stepLabels) as Step[];
 export type Assignment = { agent: Agent; model?: string };
 export type Actor = { agent: Agent; requested?: string; response?: string };
 // Kept with the approval. Its absence means the legacy pair of providers.
-export type AppliedProfile = { profile: 'balanced'; id: string };
+export type AppliedProfile = { profile: 'balanced' | 'fast' | 'quality'; id: string };
 
 export const codexEffort = 'medium';
 const terra = 'gpt-6.1-terra';
-const balanced: Record<Step, Required<Assignment>> = {
-  development: { agent: 'codex', model: terra },
-  validation_repair: { agent: 'codex', model: terra },
-  review: { agent: 'codex', model: 'gpt-6.2-sol' },
-  revision: { agent: 'codex', model: 'gpt-6-luna' },
-  ci_repair: { agent: 'codex', model: terra },
+const sol = 'gpt-6.2-sol';
+const luna = 'gpt-6-luna';
+const astra = 'gpt-6.3-astra';
+type Routes = Record<Exclude<Step, 'second_review'>, string> & { second_review?: string };
+const profiles: Record<AppliedProfile['profile'], Routes> = {
+  balanced: {
+    development: terra,
+    validation_repair: terra,
+    review: sol,
+    revision: luna,
+    ci_repair: terra,
+  },
+  fast: { development: sol, validation_repair: sol, review: terra, revision: luna, ci_repair: sol },
+  quality: {
+    development: terra,
+    validation_repair: terra,
+    review: sol,
+    second_review: astra,
+    revision: terra,
+    ci_repair: terra,
+  },
 };
-const balancedId = hash(
-  JSON.stringify([
-    codexEffort,
-    ...steps.map((step) => [step, balanced[step].agent, balanced[step].model]),
-  ]),
-);
+export const activeSteps = (models?: AppliedProfile) =>
+  steps.filter((step) => step !== 'second_review' || models?.profile === 'quality');
 
 // The Claude label keeps its own pair whatever the profile says.
 export function profileFor(
   c: Pick<Policy, 'modelProfile'>,
   developer: Agent,
 ): AppliedProfile | undefined {
-  return c.modelProfile === 'balanced' && developer === 'codex'
-    ? { profile: 'balanced', id: balancedId }
-    : undefined;
+  const profile = c.modelProfile;
+  if (!profile || profile === 'legacy' || developer !== 'codex') return;
+  // Exclude absent slots to preserve the original balanced checkpoint digest.
+  const models = profiles[profile];
+  const id = hash(
+    JSON.stringify([
+      codexEffort,
+      ...steps.filter((step) => models[step]).map((step) => [step, 'codex', models[step]]),
+    ]),
+  );
+  return { profile, id };
 }
 // Without a model, the caller uses the Actions variable of that provider.
 export function assignment(s: Pick<State, 'models' | 'developer'>, step: Step): Assignment {
-  if (s.models) return balanced[step];
+  if (s.models) return { agent: 'codex', model: profiles[s.models.profile][step] };
   return { agent: step === 'review' ? other(s.developer) : s.developer };
 }
 export const reviewer = (s: Pick<State, 'models' | 'developer' | 'actors'>): Agent =>
@@ -67,8 +87,11 @@ export function dependence(
   answers: (string | undefined)[] = [],
 ) {
   const { agent, model } = assignment(s, 'review');
+  const second = s.models && profiles[s.models.profile].second_review;
+  if (second && model && authorId(agent, second) === authorId(agent, model))
+    return 'model_unconfirmed';
   const wrote = (name?: string) => !!name && !!s.authors?.includes(authorId(agent, name));
-  if (wrote(model) || answers.some(wrote)) return 'self_review';
+  if (wrote(model) || wrote(second) || answers.some(wrote)) return 'self_review';
   // Both providers differ in the legacy pair. Within one provider the name is the only evidence.
   if (s.models && (wrote(unconfirmed) || answers.some((name) => !name))) return 'model_unconfirmed';
 }

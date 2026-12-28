@@ -38,7 +38,7 @@ export interface Policy {
         environment: string;
         vercel: { project: string; scope: string; publisher?: PreviewPublisher };
       };
-  modelProfile?: 'legacy' | 'balanced';
+  modelProfile?: 'legacy' | 'balanced' | 'fast' | 'quality';
   dependencies?: { body?: boolean; githubCompletion?: boolean; previousBases?: string[] };
   edits?: {
     extensions?: string[];
@@ -127,9 +127,10 @@ export function parsePolicy(raw: string): Policy {
     '개발자·머지·순차 처리 설정을 확인하세요.',
   );
   requireThat(
-    c.modelProfile === undefined || ['legacy', 'balanced'].includes(c.modelProfile),
+    c.modelProfile === undefined ||
+      ['legacy', 'balanced', 'fast', 'quality'].includes(c.modelProfile),
     'model_profile',
-    'modelProfile에는 legacy 또는 balanced를 지정하세요.',
+    'modelProfile에는 legacy, balanced, fast 또는 quality를 지정하세요.',
   );
   const deps = c.dependencies;
   if (deps !== undefined)
@@ -434,7 +435,7 @@ export const proof = (base: string, head: string) => base + ':' + head;
 export function canRetryReview(s: State & { abandoned?: string[] }, limits: Policy['limits']) {
   return Boolean(
     s.head &&
-    (s.counts.requests ?? 0) < limits.requests &&
+    requestsLeft(s, limits) >= reviewRequests(s.models) &&
     s.base &&
     s.pullNumber &&
     s.validated === proof(s.base, s.head) &&
@@ -457,7 +458,7 @@ export function canExtendDevelopment(s: State, limits: Policy['limits']) {
     !s.manualDevelopment &&
     !s.counts.manual_development &&
     s.counts.development_runs === limits.attempts &&
-    (s.counts.requests ?? 0) < limits.requests
+    requestsLeft(s, limits) >= requiredRepairRequests(s.models)
   );
 }
 const budgetLabels: Record<string, string> = {
@@ -521,13 +522,15 @@ export function charge(s: State, key: string, max: number) {
   s.counts[key] = n + 1;
 }
 // One repair needs its own model request and the independent review that must follow it.
-const reviewRequests = 1;
-export const repairRequests = 1 + reviewRequests;
+export const reviewRequests = (models?: AppliedProfile) => (models?.profile === 'quality' ? 2 : 1);
+export const requiredRepairRequests = (models?: AppliedProfile) => 1 + reviewRequests(models);
+// Legacy callers have one reviewer.
+export const repairRequests = requiredRepairRequests();
 export const requestsLeft = (s: State, limits: Policy['limits']) =>
   Math.max(0, limits.requests - used(s, 'requests'));
 // A development result still needs an independent review. The review can use the last call.
 export function modelTurnsLeft(s: State, limits: Policy['limits'], role: string) {
-  return Math.max(0, requestsLeft(s, limits) - (role === 'review' ? 0 : reviewRequests));
+  return Math.max(0, requestsLeft(s, limits) - (role === 'review' ? 0 : reviewRequests(s.models)));
 }
 
 // Retry attempts reuse the original request body. If it permits tools, allow room for
@@ -537,9 +540,10 @@ export function requireModelBudget(
   limits: Policy['limits'],
   role: string,
   tools: boolean,
+  minimum = tools ? 2 : 1,
 ) {
   const remaining = modelTurnsLeft(s, limits, role);
-  if (remaining >= (tools ? 2 : 1)) return;
+  if (remaining >= minimum) return;
   throw exhausted(
     s,
     'requests',
@@ -563,7 +567,7 @@ export function chargeRepair(s: State, limits: Policy['limits'], stage?: string)
   ];
   const spent = items.filter(([key, max]) => !within(used(s, key), max));
   const left = requestsLeft(s, limits);
-  if (spent.length || left < repairRequests) {
+  if (spent.length || left < requiredRepairRequests(s.models)) {
     const [key, max] = spent[0] ?? ['requests', limits.requests];
     throw exhausted(
       s,
@@ -574,13 +578,13 @@ export function chargeRepair(s: State, limits: Policy['limits'], stage?: string)
         '. ' +
         [
           ...spent.map(([k, m]) => usage(s, k, m) + '를 모두 사용했습니다(잔여 0회).'),
-          ...(left < repairRequests
+          ...(left < requiredRepairRequests(s.models)
             ? [
                 usage(s, 'requests', limits.requests) +
                   ' 사용으로 ' +
                   left +
                   '회가 남아, 보완 요청과 이후 필수 독립 리뷰에 필요한 최소 ' +
-                  repairRequests +
+                  requiredRepairRequests(s.models) +
                   '회에 못 미칩니다.',
               ]
             : []),

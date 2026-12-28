@@ -208,7 +208,7 @@ export abstract class Session {
     send: () => Promise<void>,
     before?: () => Promise<unknown>,
   ): Promise<void>;
-  beforeModel?: (kind: 'develop' | 'review') => Promise<void>;
+  beforeModel?: (kind: 'develop' | 'review', count: number) => Promise<void>;
   afterModel?: (known: boolean) => Promise<void>;
   async findPull() {
     const { s } = this;

@@ -51,9 +51,9 @@ class IssueSession extends Session {
     super(rt, book, s);
     this.book = book;
     let id: string;
-    this.beforeModel = async (kind) => {
-      const sequence = (s.counts.requests ?? 0) + 1;
-      id = await book.beginModel(rt, kind, s.head ?? s.base!, sequence);
+    this.beforeModel = async (kind, count) => {
+      const sequence = (s.counts.requests ?? 0) + count;
+      id = await book.beginModel(rt, kind, s.head ?? s.base!, sequence, count);
       s.counts.requests = sequence;
     };
     this.afterModel = async (known) => book.endModel(rt, id, known, s);
