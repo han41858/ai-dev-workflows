@@ -122,7 +122,33 @@ test('완료 이슈의 서명된 진행 댓글을 일괄 조회하고 불완전�
   for (const remaining of [0, undefined, 9]) {
     api.restRemaining = remaining;
     rest.length = 0;
-    await assert.rejects(scan(), { code: 'completion_unverified' });
+    await assert.rejects(scan(), {
+      code: remaining === undefined ? 'completion_unverified' : 'github_rate_limit',
+    });
     assert.equal(rest.length, 0);
   }
+  const list = api.list;
+  const reset = Date.now() + 120000;
+  for (const left of [0, 9, undefined]) {
+    api.restRemaining = 100;
+    api.restReset = reset;
+    rest.length = 0;
+    api.list = async (path) => {
+      const result = await list(path);
+      if (path.endsWith('/comments')) api.restRemaining = left;
+      return result;
+    };
+    await assert.rejects(
+      scan(),
+      left === undefined
+        ? { code: 'completion_unverified' }
+        : { code: 'github_rate_limit', retryAt: reset },
+    );
+    assert.deepEqual(rest, [1]);
+  }
+  api.list = list;
+  api.restRemaining = 11;
+  rest.length = 0;
+  await scan();
+  assert.equal(rest.length, 10);
 });

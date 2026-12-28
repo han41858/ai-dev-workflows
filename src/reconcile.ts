@@ -280,7 +280,7 @@ export async function reconcileV3(
       }
     }
   }
-  const completed = await completedIssues(repo, issues.values(), key);
+  const { done: completed, beforeRead } = await completedIssues(repo, issues.values(), key);
   const sent: number[] = [];
   let errors = 0;
   summary(
@@ -305,6 +305,7 @@ export async function reconcileV3(
         continue;
       }
       if (completed.has(id)) continue;
+      beforeRead(id);
       const state = await new CheckpointJournal(repo, id, key).load();
       if (!state) {
         note(
@@ -382,6 +383,7 @@ export async function reconcileV3(
       note(d.reason + ' · 재확인 요청');
     } catch (error) {
       if (error instanceof RateLimitError) throw error;
+      if (error instanceof Halt && error.code === 'completion_unverified') throw error;
       if (error instanceof Halt && error.code === 'checkpoint_legacy') {
         note('이전 실행 기록을 수동으로 확인하세요.');
         continue;
