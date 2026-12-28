@@ -247,6 +247,14 @@ test('작성자나 ID를 판별할 수 없는 상태 댓글을 부재로 보고 
     (row) => delete row.user,
     (row) => (row.user = null),
     (row) => (row.user = {}),
+    ...[
+      '',
+      '   ',
+      'github-actions[bot] ',
+      ' github-actions[bot]',
+      'github-actions[bot]\u200b',
+      7,
+    ].map((login) => (row) => (row.user = { login })),
     (row) => delete row.id,
     (row) => (row.id = '1'),
   ]) {
@@ -270,8 +278,12 @@ test('봇 댓글 조회는 표식이 있는 행만 작성자와 ID를 요구한�
   const bot = { id: 1, user: { login: 'github-actions[bot]' }, body: 'mark 상태' };
   const marked = (body) => body.startsWith('mark');
   const other = { body: '일반 댓글', user: null };
-  const quoted = { id: 2, body: 'mark 인용', user: { login: 'someone' } };
-  assert.deepEqual(botComments([other, bot, quoted], marked), [bot]);
+  const quoted = ['someone', 'some-one', 'some_one', 'other[bot]'].map((login, i) => ({
+    id: i + 2,
+    body: 'mark 인용',
+    user: { login },
+  }));
+  assert.deepEqual(botComments([other, bot, ...quoted], marked), [bot]);
   assert.deepEqual(botComments([], marked), []);
   for (const row of [{ ...bot, user: undefined }, { ...bot, id: undefined }, { id: 3 }])
     assert.throws(() => botComments([other, row], marked), { code: 'api_contract' });
