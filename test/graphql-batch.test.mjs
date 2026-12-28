@@ -252,3 +252,64 @@ test('상위 진행표는 대조의 근거를 쓰고 종료 직전에는 하위 
     assert.equal(w.issues.get(500).state, changed ? 'open' : 'closed');
   }
 });
+
+test('Issue 타입이 다르거나 식별자가 충돌하면 같은 대조에서도 사실을 채우지 않는다', async (t) => {
+  const w = await world(t);
+  const item = w.issues.get(301);
+  w.issueNode = (n) => ({ ...n, __typename: 'PullRequest' });
+  assert.equal((await readIssues(w.client(), [item])).size, 0);
+  w.issueNode = undefined;
+  for (const conflict of [
+    { ...item, number: 302 },
+    { ...item, node_id: 'I302' },
+  ]) {
+    const seeds = new Seeds();
+    assert.equal((await readIssues(w.client(), [item, conflict], seeds)).size, 0);
+    assert.equal(seeds.calls.size, 0);
+  }
+});
+test('라벨 페이지만 누락돼도 개별 이슈 재조회 예산부터 검사한다', async (t) => {
+  const w = await world(t);
+  w.unknown = true;
+  w.issueNode = (n) => ({ ...n, labels: { ...n.labels, pageInfo: { hasNextPage: true } } });
+  assert.equal((await w.scan()).result.code, 'completion_unverified');
+  assert.equal(w.rest.filter((p) => /^GET \/issues\/\d+$/.test(p)).length, 0);
+  assert.equal(w.dispatched.length, 0);
+});
+
+test('GraphQL 마지막 성공은 사용하고 초기화 전 다음 묶음은 전송하지 않는다', async (t) => {
+  const w = await world(t);
+  w.graphRemaining = 0;
+  w.reset = Date.now() + 30 * 60000;
+  const api = w.client(),
+    rows = [...w.issues.values()];
+  api.deadline = Date.now() + 14 * 60000;
+  const seeds = new Seeds();
+  await assert.rejects(readIssues(api, rows, seeds), { code: 'github_rate_limit' });
+  assert.equal(w.queries, 1);
+  assert.equal(seeds.calls.get('/issues/' + rows[0].number).number, rows[0].number);
+  api.wallNow = () => w.reset + 10;
+  assert.equal((await readIssues(api, rows.slice(0, 1))).size, 1);
+  assert.equal(w.queries, 2);
+});
+
+test('GraphQL 초기화가 마감 안이면 마지막 성공을 보존하고 대기 후 다음 묶음을 조회한다', async (t) => {
+  const w = await world(t);
+  let now = Date.UTC(2026, 11, 28, 10);
+  w.reset = now + 5 * 60000;
+  w.graphRemaining = 0;
+  const api = w.client();
+  api.wallNow = () => now;
+  api.deadline = now + 14 * 60000;
+  const pauses = [];
+  api.clock.sleep = async (ms) => {
+    pauses.push([w.queries, ms]);
+    now += ms;
+    w.graphRemaining = 100;
+  };
+  const rows = [...w.issues.values()];
+  assert.equal((await readIssues(api, rows)).size, rows.length);
+  assert.deepEqual(pauses, [[1, 300000]]);
+  assert.equal(api.waits, 1);
+  assert.equal(w.queries, 3);
+});

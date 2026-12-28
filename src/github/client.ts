@@ -67,6 +67,7 @@ function connectionCode(error: unknown) {
 }
 export type Json = Record<string, any>;
 const senders = new WeakMap<RateLimitError, string>();
+const timeoutMs = 30000;
 export class GitHub {
   repo: string;
   token: string;
@@ -78,6 +79,7 @@ export class GitHub {
   role: 'reader' | 'publisher' = 'reader';
   restRemaining?: number;
   restReset?: number;
+  graphExhaustedUntil?: number;
   // When the secondary limit of each token ends. Clients of one execution share it.
   #limits = new Map<string, number>();
   waits = 0;
@@ -97,6 +99,22 @@ export class GitHub {
   async call(path: string, method = 'GET', body?: unknown, optional = false): Promise<any> {
     return this.send(path, method, body, optional, false);
   }
+  async waitForGraphBudget() {
+    const until = this.graphExhaustedUntil;
+    if (!until) return;
+    const pause = until - this.wallNow();
+    if (pause <= 0) return;
+    const limit = new RateLimitError(until, 'primary');
+    if (until + timeoutMs >= this.deadline || pause > 2147483647 - timeoutMs) throw limit;
+    try {
+      await this.clock.sleep(pause, AbortSignal.timeout(pause + timeoutMs));
+    } catch {
+      throw limit;
+    }
+    const now = this.wallNow();
+    if (now < until || now + timeoutMs >= this.deadline) throw limit;
+    this.waits++;
+  }
   async query(body: { query: string; variables: Json }): Promise<Json> {
     requireThat(body.query.startsWith('query('), 'api_contract', '읽기 전용 쿼리를 확인하세요.');
     return this.send('/graphql', 'POST', body, false, true);
@@ -113,7 +131,6 @@ export class GitHub {
     const endpoint = graphql
       ? 'https://api.github.com/graphql'
       : 'https://api.github.com/repos/' + this.repo + path;
-    const timeoutMs = 30000;
     const { now, sleep } = this.clock;
     const started = now();
     const elapsed = () => now() - started;
@@ -235,12 +252,15 @@ export class GitHub {
         if (row) row.requestMs += now() - sent;
       }
       this.counts?.observe(graphql ? 'graphql' : 'core', response.headers, this.role);
+      const remaining = response.headers?.get?.('x-ratelimit-remaining');
+      const reset = response.headers?.get?.('x-ratelimit-reset');
+      const resetAt = reset && /^\d{1,12}$/.test(reset) ? Number(reset) * 1000 : undefined;
       if (!graphql) {
-        const remaining = response.headers?.get?.('x-ratelimit-remaining');
-        const reset = response.headers?.get?.('x-ratelimit-reset');
-        this.restReset = reset && /^\d{1,12}$/.test(reset) ? Number(reset) * 1000 : undefined;
+        this.restReset = resetAt;
         this.restRemaining =
           remaining && /^\d{1,12}$/.test(remaining) ? Number(remaining) : undefined;
+      } else if (response.ok && remaining === '0' && resetAt) {
+        this.graphExhaustedUntil = Math.max(this.graphExhaustedUntil ?? 0, resetAt);
       }
       data = graphql && response.ok ? await parse(response, row) : undefined;
       if (graphql) this.counts?.charge(data?.data?.rateLimit?.cost);

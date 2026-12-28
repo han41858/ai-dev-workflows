@@ -403,6 +403,15 @@ export interface State {
   summary?: string;
   counts: Record<string, number>;
   lastFinding?: string;
+  ciGrant?: ReturnType<typeof import('./repair-context.ts').grant>;
+  priorReview?: string;
+  comparison?: {
+    states: ('partial' | 'open' | 'absent' | 'resolved')[];
+    remaining: number;
+    absent: number;
+    added: number;
+    repeated: boolean;
+  };
   failureKind?: 'environment' | 'timeout' | 'validation' | 'model_step' | 'unknown';
   lastRepair?: {
     phase: string;
@@ -560,6 +569,44 @@ export function requireModelBudget(
   );
 }
 
+// Local stage charges and review revisions partition repairs. Manual CI is independent.
+function repairLedger(counts: State['counts']) {
+  const total = counts.repairs ?? 0;
+  const entries = Object.entries(counts)
+    .filter(([k, n]) => n > 0 && (k === 'anchor' || k.startsWith('check_')))
+    .sort(([a], [b]) => a.localeCompare(b));
+  const local = entries.reduce((n, [, v]) => n + v, 0);
+  const known =
+    !counts.unknown_repairs &&
+    total >= local &&
+    (counts.review_repairs !== undefined
+      ? counts.review_repairs === total - local
+      : local > 0 || total === 0);
+  return { entries, total, local, known };
+}
+export function repairSummary(counts: State['counts'], limits?: Policy['limits']) {
+  const { entries, total, local, known } = repairLedger(counts);
+  const stage = entries.reduce((max, [, n]) => Math.max(max, n), 0);
+  const byStage = entries
+    .map(([k, v]) => (k === 'anchor' ? 'anchor' : stageName(k)) + ' ' + v + '회')
+    .join(', ');
+  return (
+    '전체 보완 ' +
+    total +
+    (limits ? '/' + limits.repairs : '') +
+    '회' +
+    (limits && stage ? ' · 단계별 보완 최대 ' + stage + '/' + limits.stageRepairs + '회' : '') +
+    ' · 리뷰 반영 ' +
+    (known ? total - local + '회' : '미확인') +
+    ' · 로컬 검사 보완 ' +
+    (known ? local + '회' : '미확인') +
+    (byStage ? ' (' + byStage + ')' : '') +
+    ' · 수동 CI 보완 ' +
+    (counts.manual_ci ?? 0) +
+    '/1회 (별도)'
+  );
+}
+
 // Check every counter before charging any, so a refused repair leaves all of them unchanged.
 export function chargeRepair(s: State, limits: Policy['limits'], stage?: string) {
   const items: [string, number][] = [
@@ -591,10 +638,16 @@ export function chargeRepair(s: State, limits: Policy['limits'], stage?: string)
             : []),
         ].join(' ') +
         countsOnly +
+        ' 사용 내역 · ' +
+        repairSummary(s.counts, limits) +
+        '.' +
         ' 이슈를 나누어 새로 승인하거나 현재 후보를 직접 확인하세요. 승인된 이슈의 제목과 본문은 고치지 마세요.',
     );
   }
+  const old = repairLedger(s.counts);
   for (const [key, max] of items) charge(s, key, max);
+  if (!old.known) s.counts.unknown_repairs = 1;
+  else if (!stage) s.counts.review_repairs = old.total - old.local + 1;
 }
 
 export type Ci = 'pass' | 'waiting' | 'failed' | 'cancelled' | 'unknown';

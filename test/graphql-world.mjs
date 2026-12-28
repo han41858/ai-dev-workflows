@@ -231,6 +231,7 @@ export async function world(t) {
     nodes,
   });
   const issueNode = (i) => ({
+    __typename: 'Issue',
     id: i.node_id,
     number: i.number,
     title: i.title,
@@ -318,7 +319,10 @@ export async function world(t) {
         const body = options.body && JSON.parse(options.body);
         if (pathname === '/graphql') {
           w.queries++;
-          return reply(graph(body));
+          const res = reply(graph(body));
+          if (w.graphRemaining !== undefined)
+            res.headers.set('x-ratelimit-remaining', String(w.graphRemaining));
+          return res;
         }
         const path = decodeURIComponent(pathname.slice(('/repos/' + R).length));
         w.rest.push(options.method + ' ' + path);
@@ -326,6 +330,17 @@ export async function world(t) {
         if (w.remaining < 1) return reply({ message: 'API rate limit exceeded' }, 403);
         w.remaining--;
         const value = rest(path, searchParams, options.method, body);
+        if (w.etags && options.method === 'GET' && value !== undefined) {
+          const tag = '"' + sha(JSON.stringify(value)) + '"';
+          if (new Headers(options.headers).get('if-none-match') === tag) {
+            w.remaining++;
+            w.notModified++;
+            return new Response(null, { status: 304, headers: reply(null).headers });
+          }
+          const response = reply(value);
+          response.headers.set('etag', tag);
+          return response;
+        }
         return value === undefined ? reply({}, 404) : reply(value, value === null ? 204 : 200);
       },
       new HttpCounts(),
@@ -382,6 +397,7 @@ export async function world(t) {
   w.clear = () => {
     w.rest.length = 0;
     w.queries = 0;
+    w.notModified = 0;
     w.remaining = 1000;
   };
   w.scan = async (now = Date.now()) => {

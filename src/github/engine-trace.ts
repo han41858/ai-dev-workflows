@@ -1,4 +1,4 @@
-import { interrupted, isSha, positive } from '../policy.ts';
+import { repairSummary, type Policy, interrupted, isSha, positive } from '../policy.ts';
 import type { Checkpoint } from './checkpoint.ts';
 
 type Run = { runId: number; attempt: number; sha?: string };
@@ -49,9 +49,21 @@ export class EngineTrace {
   observe(record: Checkpoint) {
     this.record = record;
   }
+  limits?: Policy['limits'];
   // Same projection as a save, so a run that saves nothing still reports its own transition.
   summary() {
-    return engineLines(this.project(this.record, false));
+    const usage = this.record?.usage;
+    return (
+      engineLines(this.project(this.record, false)) +
+      (usage && this.limits
+        ? '  \n요청 ' +
+          (usage.requests ?? 0) +
+          '/' +
+          this.limits.requests +
+          '회 · ' +
+          repairSummary(usage, this.limits)
+        : '')
+    );
   }
   project(previous: Checkpoint | undefined, stopped: boolean): Versions {
     const old = previous?.versions;

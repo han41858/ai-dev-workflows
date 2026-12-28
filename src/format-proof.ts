@@ -90,7 +90,7 @@ export function formatRun(
     return cache.get(path);
   }
   function resolve(file: string) {
-    if (!cmd || all.has('.prettierignore') || all.has('.gitignore')) return;
+    if (!cmd) return;
     if (valid(cmd.width)) return { printWidth: cmd.width, source: 'command' as const };
     let path = cmd.config;
     if (!path) {
@@ -159,12 +159,12 @@ export function formatRun(
   };
 }
 export const formatGuide =
-  'candidateValidation.format은 해당 base와 head 검증에서 실행한 포맷 단계입니다. targeted는 이번 명령에 전달한 경로인지 표시하며 개별 파일 처리 성공을 보증하지 않습니다. printWidth는 권장 폭입니다. 미확인 설정은 80자 등 임의의 기본값으로 가정하지 마세요. 서식 차단에는 실제 적용 규칙과 위반 근거가 필요합니다. 선호는 권고로 남기고 기능 결함과 별도 명시 규칙 위반은 독립적으로 검사하세요.';
+  'candidateValidation.format은 해당 base와 head 검증에서 실행한 포맷 단계입니다. targeted는 이번 명령에 전달한 경로인지 표시하며 개별 파일 처리 성공을 보증하지 않습니다. printWidth는 설정상 권장 폭이며 ignored가 null이면 파일 제외 여부와 실제 적용은 미확인입니다. 미확인 설정은 80자 등 임의의 기본값으로 가정하지 마세요. 서식 차단에는 실제 적용 규칙과 위반 근거가 필요합니다. 선호는 권고로 남기고 기능 결함과 별도 명시 규칙 위반은 독립적으로 검사하세요.';
 export function describeFormat(c: Policy, run: FormatRun | undefined, paths: string[]) {
   const names = new Map(paths.map((p) => [hash(p), p]));
   const files =
     run?.files.flatMap(({ id, ...info }) =>
-      names.has(id) ? [{ path: names.get(id), ...info }] : [],
+      names.has(id) ? [{ path: names.get(id), ...info, ignored: null }] : [],
     ) ?? [];
   return {
     name: c.format.name,

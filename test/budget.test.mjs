@@ -46,7 +46,8 @@ test('단계별 한도만 소진하면 그 단계를 알리고 다른 횟수를 
   const error = halted(() => chargeRepair(s, limits, 'check_test'));
   assert.match(error.message, /^보완을 시작하지 않았습니다 · 단계 validation\./);
   assert.match(error.message, /단계별 보완\(test\) 2\/2회를 모두 사용했습니다\(잔여 0회\)/);
-  assert.doesNotMatch(error.message, /전체 보완|모델 요청/);
+  assert.doesNotMatch(error.message.split(' 사용 내역')[0], /전체 보완|모델 요청/);
+  assert.match(error.message, /사용 내역 · 전체 보완 2\/3회/);
   assert.deepEqual([error.budget, error.limit, error.size], ['stage_repairs', 2, 2]);
   assert.deepEqual(s.counts, { requests: 3, repairs: 2, check_test: 2 });
 });
@@ -55,7 +56,7 @@ test('전체 보완 한도 소진은 단계별 한도와 구분하고 단계 횟
   const s = { phase: 'validation', counts: { requests: 3, repairs: 3, check_test: 1 } };
   const error = halted(() => chargeRepair(s, limits, 'check_test'));
   assert.match(error.message, /전체 보완 3\/3회를 모두 사용했습니다\(잔여 0회\)/);
-  assert.doesNotMatch(error.message, /단계별 보완/);
+  assert.doesNotMatch(error.message.split(' 사용 내역')[0], /단계별 보완/);
   assert.deepEqual([error.budget, error.limit, error.size], ['repairs', 3, 3]);
   assert.deepEqual(s.counts, { requests: 3, repairs: 3, check_test: 1 });
   const review = { phase: 'review', counts: { requests: 3, repairs: 3 } };
@@ -92,8 +93,10 @@ test('마지막 1회는 허용하고 표시된 잔여량과 실제 허용 여부
   };
   assert.match(
     display(s, limits),
-    /요청 8\/10회 · 개발 실행 1\/2회 · 보완 2\/3회 · 단계별 보완 최대 1\/2회 · 기준 갱신 0\/2회 · 토큰 관측 0\/8건/,
+    /요청 8\/10회 · 개발 실행 1\/2회 · 기준 갱신 0\/2회 · 토큰 관측 0\/8건/,
   );
+  assert.equal(display(s, limits).match(/보완 2\/3회/g)?.length, 1);
+  assert.match(display(s, limits), /전체 보완 2\/3회 · 단계별 보완 최대 1\/2회/);
   chargeRepair(s, limits, 'check_test');
   assert.deepEqual(s.counts, { requests: 8, development_runs: 1, repairs: 3, check_test: 2 });
   assert.match(display(s, limits), /보완 3\/3회 · 단계별 보완 최대 2\/2회/);
@@ -103,7 +106,8 @@ test('마지막 1회는 허용하고 표시된 잔여량과 실제 허용 여부
   assert.match(error.message, /단계별 보완\(test\) 2\/2회.*전체 보완 3\/3회/);
   assert.deepEqual(resumed.counts, s.counts);
   // Without limits the line keeps the plain counts.
-  assert.match(display(s), /요청 8회 · 보완 3회 · 기준 갱신 0회/);
+  assert.match(display(s), /요청 8회 · 기준 갱신 0회/);
+  assert.match(display(s), /전체 보완 3회 · 리뷰 반영 1회/);
 });
 
 test('설정의 단계 이름은 마크업 없이 표시하고 로그에는 고정 분류만 남긴다', () => {
@@ -214,4 +218,44 @@ test('두 예제 모두 병렬 검토를 포함한 개발 및 네 차례 보완 
     assert(l.requests >= 5 * (l.turns + 2 * l.reviewTurns));
     assert(l.repairs >= 6 && l.stageRepairs >= 3);
   }
+});
+
+test('D03 보완 차감 내역은 모델 요청 및 수동 CI와 별개다', () => {
+  const s = {
+    counts: {
+      requests: 51,
+      repairs: 6,
+      check_test: 1,
+      anchor: 1,
+      step_revision: 13,
+      step_second_review: 5,
+    },
+    phase: 'validation',
+  };
+  const l = { ...limits, requests: 160, repairs: 6 };
+  for (const msg of [display(s, l), halted(() => chargeRepair(s, l)).message]) {
+    assert.match(
+      msg,
+      /전체 보완 6\/6회.*리뷰 반영 4회.*로컬 검사 보완 2회.*anchor 1회.*test 1회.*수동 CI 보완 0\/1회/,
+    );
+  }
+  assert.match(display({ counts: { repairs: 3 } }, l), /리뷰 반영 미확인/);
+});
+test('실행 요약은 같은 체크포인트를 다시 읽어도 차감 횟수만 표시한다', async () => {
+  const { EngineTrace } = await import('../src/github/engine-trace.ts');
+  const trace = new EngineTrace(1, 1);
+  trace.limits = limits;
+  const s = { counts: { manual_ci: 1, requests: 2, step_revision: 7, step_second_review: 5 } };
+  chargeRepair(s, limits);
+  chargeRepair(s, limits, 'anchor');
+  chargeRepair(s, limits, 'check_unit');
+  const record = { usage: s.counts, execution: { status: 'developing' }, interruptions: [] };
+  trace.observe(record);
+  const first = trace.summary();
+  trace.observe(structuredClone(record));
+  assert.equal(trace.summary(), first);
+  assert.match(
+    first,
+    /전체 보완 3\/3회.*리뷰 반영 1회.*로컬 검사 보완 2회.*anchor 1회.*unit 1회.*수동 CI 보완 1\/1회/,
+  );
 });

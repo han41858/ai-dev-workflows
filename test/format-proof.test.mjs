@@ -155,7 +155,8 @@ test('동적 설정과 보호된 설정을 실행하거나 추측하지 않는�
 test('npx 실행에서 설정 없는 package.json은 건너뛰고 제외 가능성은 추정하지 않는다', async (t) => {
   for (const ignore of [false, true]) {
     const f = setup(t, 'npx prettier --write "$@"');
-    const paths = ['package.json', '.prettierrc'];
+    const paths = ['package.json', '.prettierrc', '.gitignore'];
+    writeFileSync(f.local.dir + '/.gitignore', 'node_modules/\n');
     if (ignore) paths.push('.prettierignore');
     f.rt.config.reviewReadOnly = paths;
     f.rt.config.protect.push(...paths);
@@ -170,6 +171,19 @@ test('npx 실행에서 설정 없는 package.json은 건너뛰고 제외 가능�
     await f.run();
     const format = f.requests[0].format;
     assert.equal(format.files[0].targeted, true);
-    assert.equal(format.files[0].printWidth, ignore ? null : 100);
+    assert.equal(format.files[0].printWidth, 100);
+    assert.equal(format.files[0].ignored, null);
   }
+});
+
+test('일반적인 .gitignore는 명령에 명시한 폭을 지우지 않는다', async (t) => {
+  const f = setup(t, 'prettier --write --print-width 100 "$@"');
+  writeFileSync(f.local.dir + '/.gitignore', 'node_modules/\n');
+  execFileSync('git', ['add', '.gitignore'], { cwd: f.local.dir });
+  execFileSync('git', ['commit', '-qm', 'ignore dependencies'], { cwd: f.local.dir });
+  await f.run();
+  const [file] = f.requests[0].format.files;
+  assert.equal(file.source, 'command');
+  assert.equal(file.printWidth, 100);
+  assert.equal(file.ignored, null);
 });

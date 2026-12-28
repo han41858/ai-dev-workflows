@@ -108,6 +108,7 @@ test('완료 이슈의 서명된 진행 댓글을 일괄 조회하고 불완전�
       number: i.number,
       repository: { nameWithOwner: config.repository },
       state: 'CLOSED',
+      __typename: 'Issue',
       stateReason: 'COMPLETED',
       comments: {
         totalCount: 1,

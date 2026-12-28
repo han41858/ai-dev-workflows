@@ -1,3 +1,4 @@
+import { contract } from '../repair-context.ts';
 import { targetPreview } from '../outcome.ts';
 import { observe } from './observe.ts';
 import { completion } from './completion.ts';
@@ -208,6 +209,7 @@ export async function current(
       .map((v) => v.actor.login as string),
   );
   if (rt.actor) people.add(rt.actor);
+  if (record?.execution.ciGrant) people.add(record.execution.ciGrant.actor);
   for (const login of people) if (await repo.writer(login)) writers.push(login);
   const issues: number[] = [],
     pulls: number[] = [];
@@ -295,6 +297,7 @@ export async function current(
         kind: 'ci',
         actor,
         source: rt.ciAttempt,
+        contract: contract(rt.note),
         head: pr?.head.sha,
         failureVerified:
           !!rt.note ||

@@ -1,3 +1,4 @@
+import { matchesGrantBase } from '../repair-context.ts';
 import { RateLimitError } from '../github/rate-limit.ts';
 import { unconditional } from '../github/client.ts';
 import type { EngineTrace, Versions } from './engine-trace.ts';
@@ -51,6 +52,10 @@ type Snapshot = {
     | 'reasonDetailCode'
     | 'failureKind'
     | 'lastRepair'
+    | 'lastFinding'
+    | 'ciGrant'
+    | 'priorReview'
+    | 'comparison'
     | 'runId'
     | 'attempt'
     | 'updatedAt'
@@ -296,6 +301,55 @@ function project(s: State): Snapshot {
       : undefined;
   if (s.failureKind !== undefined) valid(failureKinds.has(s.failureKind));
   const lastRepair = validRepair(s.lastRepair);
+  const grant = s.ciGrant;
+  if (grant) {
+    valid(
+      Object.keys(grant).every((k) =>
+        [
+          'actor',
+          'base',
+          'pr',
+          'head',
+          'source',
+          'runId',
+          'attempt',
+          'stop',
+          'digest',
+          'sealed',
+        ].includes(k),
+      ) &&
+        typeof grant.actor === 'string' &&
+        /^[a-zA-Z0-9_-]{1,100}$/.test(grant.actor) &&
+        isSha(grant.base) &&
+        matchesGrantBase(grant, base, head, usage) &&
+        isSha(grant.head) &&
+        positive(grant.pr) &&
+        grant.pr === pullNumber &&
+        positive(grant.runId) &&
+        grant.attempt === 1 &&
+        grant.stop === confirmedStop &&
+        /^[1-9]\d*\/[1-9]\d*$/.test(grant.source) &&
+        /^[a-f0-9]{64}$/.test(grant.digest) &&
+        /^[a-zA-Z0-9_-]{40,12000}$/.test(grant.sealed) &&
+        usage.manual_ci === 1,
+    );
+  }
+  if (s.lastFinding !== undefined) valid(/^[a-f0-9]{64}$/.test(s.lastFinding));
+  if (s.priorReview !== undefined) valid(/^[a-zA-Z0-9_-]{40,40000}$/.test(s.priorReview));
+  const compared = s.comparison;
+  if (compared)
+    valid(
+      Object.keys(compared).every((k) =>
+        ['remaining', 'absent', 'added', 'repeated', 'states'].includes(k),
+      ) &&
+        typeof compared.repeated === 'boolean' &&
+        [compared.remaining, compared.absent, compared.added].every(
+          (n) => Number.isSafeInteger(n) && n >= 0,
+        ) &&
+        Array.isArray(compared.states) &&
+        compared.states.length <= 12 &&
+        compared.states.every((v) => ['partial', 'open', 'absent', 'resolved'].includes(v)),
+    );
   if (s.model !== undefined) code(s.model, /^[\w.:-]{1,128}$/);
   return {
     request: { repo, issue, scope, plan, parentOrder },
@@ -317,6 +371,10 @@ function project(s: State): Snapshot {
       reasonDetailCode,
       failureKind: interrupted(status) ? s.failureKind : undefined,
       lastRepair,
+      lastFinding: s.lastFinding,
+      ciGrant: s.ciGrant,
+      priorReview: s.priorReview,
+      comparison: s.comparison,
       model: s.model,
       actors: actors(s.actors),
       authors: authors(s.authors),
@@ -371,6 +429,7 @@ function next(previous: Checkpoint | undefined, s: State): Checkpoint {
     e.receipts = old.receipts;
     e.abandoned = old.abandoned;
     if (old.pending) compatible(JSON.stringify(e.pending) === JSON.stringify(old.pending));
+    if (old.ciGrant) compatible(JSON.stringify(old.ciGrant) === JSON.stringify(e.ciGrant));
     if (old.manualDevelopment)
       compatible(
         old.manualDevelopment.source === e.manualDevelopment?.source &&

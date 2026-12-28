@@ -89,8 +89,13 @@ export function recordReview(ctx: Session, result: Json, work?: Snapshot) {
   );
   const title = verdicts[result.verdict];
   const held = result.status === 'needs_human';
-  const summary = held ? holdMessage('review_blocked', result.reasonDetailCode) : result.summary;
-  const items = held
+  const restricted = held || !!s.ciGrant;
+  const summary = held
+    ? holdMessage('review_blocked', result.reasonDetailCode)
+    : s.ciGrant
+      ? 'CI 보완 검토'
+      : result.summary;
+  const items = restricted
     ? ordered.map((f) => '- ' + levels[f.level] + heldLocation(ctx, work, f))
     : ordered.map((f) =>
         [
@@ -118,7 +123,7 @@ export function recordReview(ctx: Session, result: Json, work?: Snapshot) {
       '` · ' +
       title +
       ' · ' +
-      (held
+      (restricted
         ? summary
         : ordered
             .filter((f) => f.level === 'blocker')
