@@ -1,4 +1,4 @@
-import { RateLimitError, requireRest } from './github/rate-limit.ts';
+import { RateLimitError, primaryLimit, requireRest } from './github/rate-limit.ts';
 import { unconditional } from './github/client.ts';
 import { completedIssues } from './github/completed.ts';
 import { dispatchInput } from './outcome.ts';
@@ -240,12 +240,19 @@ async function reserveDispatch(repo: GitHub, id: number, token: string, now: num
   );
   requireThat(saved?.body === body, 'dispatch_record', '후속 요청 기록을 확인하세요.');
   return async (retryAt: number) => {
-    const match = await unconditional(() => repo.list(path));
-    const row = botComments(match, (x) => x === body);
-    if (row.length === 1 && row[0].id === saved.id && positive(saved.id))
-      await repo.call('/issues/comments/' + saved.id, 'PATCH', {
-        body: prefix + 'retry-' + retryAt + ' -->\nGitHub 한도 초기화 후 다시 대조합니다.',
+    const waiting = prefix + 'retry-' + retryAt + ' -->\nGitHub 한도 초기화 후 다시 대조합니다.';
+    try {
+      const match = await unconditional(() => repo.list(path));
+      const row = botComments(match, (x) => x === body);
+      if (row.length === 1 && row[0].id === saved.id && positive(saved.id))
+        await repo.call('/issues/comments/' + saved.id, 'PATCH', { body: waiting });
+    } catch (error) {
+      if (!primaryLimit(error) || !positive(saved.id) || !saved.node_id) throw error;
+      // The receipt read back above identifies the comment. GraphQL has its own quota.
+      await repo.replaceComment(saved.node_id, saved.id, id, body, waiting).catch(() => {
+        throw error;
       });
+    }
   };
 }
 

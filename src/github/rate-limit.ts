@@ -3,6 +3,8 @@ import { Halt } from '../policy.ts';
 export class RateLimitError extends Halt {
   retryAt: number;
   kind: 'primary' | 'secondary';
+  // Set by the client only when GitHub answered this very write with a limit refusal.
+  refused = false;
   constructor(retryAt: number, kind: 'primary' | 'secondary') {
     super('github_rate_limit', 'GitHub API 한도 초기화를 기다립니다.');
     this.retryAt = retryAt;
@@ -52,6 +54,10 @@ export async function rateLimit(
     Number.isSafeInteger(until) && until > now && until <= 8640000000000000 ? until : now + 60000;
   return new RateLimitError(retryAt, primary ? 'primary' : 'secondary');
 }
+
+// REST core and GraphQL have separate primary quotas. A secondary limit covers both.
+export const primaryLimit = (error: unknown): error is RateLimitError =>
+  error instanceof RateLimitError && error.kind === 'primary';
 
 // Do not spend the last requests on a reservation when its write cannot follow.
 // This lower bound cannot exclude concurrent consumption by another job.

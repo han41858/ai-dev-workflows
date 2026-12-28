@@ -60,7 +60,13 @@ type Snapshot = {
     | 'authors'
     | 'queueAt'
     | 'manualDevelopment'
-  > & { retryAt?: number; reservation?: Reservation; receipts?: string[]; abandoned?: string[] };
+  > & {
+    retryAt?: number;
+    refused?: string;
+    reservation?: Reservation;
+    receipts?: string[];
+    abandoned?: string[];
+  };
   evidence: Pick<State, 'base' | 'head' | 'pullNumber' | 'validated' | 'reviewed' | 'mergedSha'> & {
     preview?: {
       head: string;
@@ -397,6 +403,7 @@ export function parseCheckpoint(body: string, repo: string, issue: number, key: 
   requireThat(signed.version === 3, 'checkpoint_legacy', '이전 기록은 수동으로 확인하세요.');
   const at = signed.execution.retryAt;
   valid(at === undefined || (Number.isSafeInteger(at) && at > 0 && at <= 8640000000000000));
+  valid(signed.execution.refused === undefined || isSha(signed.execution.refused));
   models(signed.approval.models);
   return signed;
 }
@@ -425,6 +432,7 @@ export class CheckpointJournal extends CommentStore {
     this.trace?.observe(signed);
     this.#prior = signed;
     this.id = c.id;
+    this.node = c.node_id;
     this.last = c.body;
     return structuredClone(this.#prior);
   }
@@ -610,9 +618,17 @@ export class CheckpointJournal extends CommentStore {
               verifyUnapplied(this.api, rt.config, c),
             ).then(
               () => true,
-              (err) => {
-                if (err instanceof RateLimitError) throw err;
-                return false;
+              async (err) => {
+                if (!(err instanceof RateLimitError)) return false;
+                const last = err.retryAt > error.retryAt ? err : error;
+                // GitHub refused this write, but its absence cannot be read yet.
+                if (error.refused) {
+                  c.execution.refused = started.id;
+                  c.execution.retryAt = last.retryAt;
+                  c.execution.updatedAt = new Date().toISOString();
+                  await this.#persist(c, rt.config.limits);
+                }
+                throw last;
               },
             );
             if (unapplied) {
@@ -630,8 +646,28 @@ export class CheckpointJournal extends CommentStore {
 
   async recover(rt: Context) {
     return singleWriter(this.api.repo, this.issue, async () => {
-      const e = this.#current(rt).execution;
+      const c = this.#current(rt);
+      const e = c.execution;
       if (!e.pending && e.reservation) await this.#hold(rt);
+      // A recorded refusal still needs live evidence that nothing was applied.
+      if (e.pending && e.refused && e.refused === e.reservation?.id) {
+        const unapplied = await unconditional(() => verifyUnapplied(this.api, rt.config, c)).then(
+          () => true,
+          (error) => {
+            if (error instanceof RateLimitError) throw error;
+            return false;
+          },
+        );
+        if (unapplied) {
+          (e.abandoned ??= []).push(e.refused);
+          delete e.reservation;
+          delete e.pending;
+          delete e.refused;
+          e.updatedAt = new Date().toISOString();
+          await this.#persist(c, rt.config.limits);
+          return;
+        }
+      }
       confirmed(e.pending);
       await this.#finish(rt);
     });
@@ -665,6 +701,7 @@ export class CheckpointJournal extends CommentStore {
       (e.abandoned ??= []).push(id);
       delete e.reservation;
       delete e.pending;
+      delete e.refused;
       e.reasonCode = 'operation_abandoned';
       e.updatedAt = new Date().toISOString();
       c.interruptions.push({
@@ -700,6 +737,7 @@ export class CheckpointJournal extends CommentStore {
     if (e.reservation) (e.receipts ??= []).push(e.reservation.id);
     delete e.pending;
     delete e.reservation;
+    delete e.refused;
     e.updatedAt = new Date().toISOString();
     if (settled) {
       const { head, base, pullNumber } = c.evidence;
