@@ -1,3 +1,5 @@
+import { RateLimitError } from '../github/rate-limit.ts';
+import { unconditional } from '../github/client.ts';
 import { CheckpointJournal, type Checkpoint } from '../github/checkpoint.ts';
 import { scope } from '../dependencies.ts';
 import { Session } from '../session.ts';
@@ -5,11 +7,11 @@ import { Development, verifiedProgress, type Hooks } from '../development.ts';
 import { charge, Halt, proof, requireThat, positive, type State, type Intent } from '../policy.ts';
 import { observationReader, current, dispatchKey, type Execution } from './live.ts';
 import { publishReview } from '../review-report.ts';
-import { profileFor } from '../model/profile.ts';
+import { profileFor, type Step } from '../model/profile.ts';
 import { ModelHold } from '../model/hold.ts';
 import { resultError } from '../model/result-error.ts';
 import { failureKind, GithubUnavailable, reportError, reportHalt } from '../diagnostic.ts';
-import type { Json } from '../github/client.ts';
+import type { GitHub, Json } from '../github/client.ts';
 
 type Stage = 'issue' | 'merge' | 'followup';
 type Live = Awaited<ReturnType<typeof current>>;
@@ -47,13 +49,57 @@ function state(rt: Execution, c: Checkpoint | null, live: Live): State {
 // The checkpoint owns the request/write counters, including transport retries.
 class IssueSession extends Session {
   book: CheckpointJournal;
+  policies?: Map<string, string>;
+  private verified?: string;
+  protected override async verifyPolicy(repo: GitHub) {
+    // When the plan is present, current() verifies policy against its observed base.
+    if (!this.s.plan) await super.verifyPolicy(repo);
+  }
+  private stamp(issue: Json, step?: Step) {
+    return step && this.s.plan
+      ? JSON.stringify([
+          step,
+          this.s.plan,
+          this.s.approval,
+          issue.node_id,
+          issue.repository_url,
+          scope(issue),
+          issue.labels,
+          issue.parent_issue_url,
+          issue.sub_issues_summary,
+          issue.issue_dependencies_summary,
+        ])
+      : undefined;
+  }
+  async beginPhase(live: Live) {
+    const { action } = live.decision;
+    const step =
+      action === 'develop'
+        ? 'development'
+        : action === 'review'
+          ? 'review'
+          : action === 'repair'
+            ? 'ci_repair'
+            : undefined;
+    // current() has just checked the complete plan, authorizations and edit history.
+    this.verified = this.stamp(live.issue, step);
+    await this.guard(true, step);
+  }
+  protected override async verifyPreflight(repo: GitHub, issue: Json, step?: Step) {
+    // Only model turns opt in. Never carry a grant or dependency decision across a write.
+    const stamp = this.stamp(issue, step);
+    if (stamp && stamp === this.verified) return;
+    this.verified = undefined;
+    await super.verifyPreflight(repo, issue, step);
+    this.verified = stamp;
+  }
   constructor(rt: Execution, book: CheckpointJournal, s: State) {
     super(rt, book, s);
     this.book = book;
     let id: string;
     this.beforeModel = async (kind, count) => {
       const sequence = (s.counts.requests ?? 0) + count;
-      id = await book.beginModel(rt, kind, s.head ?? s.base!, sequence, count);
+      id = await book.beginModel(rt, kind, s.head ?? s.base!, sequence, count, s);
       s.counts.requests = sequence;
     };
     this.afterModel = async (known) => book.endModel(rt, id, known, s);
@@ -70,6 +116,7 @@ class IssueSession extends Session {
     if (this.book.received(c)) delete c.execution.reservation;
     const { decision } = await current({ ...this.rt, resume: false }, c, false, {
       reader,
+      policies: this.policies,
       relationsOnly: !c.evidence.mergedSha && c.execution.status !== 'merged',
     });
     return {
@@ -142,7 +189,7 @@ async function work(ctx: IssueSession, live: Live, hooks: Hooks) {
   else if (action === 'develop' || action === 'review')
     charge(s, 'development_runs', c.limits.attempts);
   await ctx.save('developing', 'preflight');
-  await ctx.guard();
+  await ctx.beginPhase(live);
   requireThat(
     (await ctx.pub.access(c.base, true)) === target.base,
     'base_moved',
@@ -153,7 +200,13 @@ async function work(ctx: IssueSession, live: Live, hooks: Hooks) {
     await dev.source();
     if (action === 'refresh') return await dev.refresh(target.base!);
     requireThat(s.base === target.base, 'base_moved', '기준이 변경됐습니다.');
-    if (action === 'validate') await dev.revalidate();
+    if (action === 'validate') {
+      await dev.revalidate();
+      if (!s.pullNumber) {
+        s.title = '자동 개발 #' + s.issue;
+        s.summary = 'GitHub 한도 초기화 후 기존 후보를 다시 검증했습니다.';
+      }
+    }
     if (failure) {
       s.lastRepair = { phase: 'ci_repair', reason: 'required_ci_failed', result: 'pending' };
       await dev.develop('ci_repair', { failedCI: failure });
@@ -182,6 +235,8 @@ async function merge(ctx: IssueSession, live: Live) {
       });
     },
     async () => {
+      const before = rt.repo.waits,
+        pubBefore = ctx.pub.waits;
       // Recheck the exact approved target after reservation, before transport.
       const { decision: d } = await current(rt, approved, true);
       return (
@@ -190,7 +245,9 @@ async function merge(ctx: IssueSession, live: Live) {
         d.target.base === base &&
         d.target.pull === pull &&
         d.target.preview === live.decision.target.preview &&
-        (await ctx.pub.access(ctx.config.base, true)) === base
+        (await ctx.pub.access(ctx.config.base, true)) === base &&
+        before === rt.repo.waits &&
+        pubBefore === ctx.pub.waits
       );
     },
   );
@@ -209,10 +266,35 @@ export async function execute(rt: Execution, stage: Stage, hooks: Hooks = {}) {
     '실행 대상을 확인하세요.',
   );
   const book = new CheckpointJournal(repo, issue, key);
+  try {
+    const run = () => advance(rt, stage, hooks, book);
+    return await (stage === 'merge' ? unconditional(run) : run());
+  } catch (error) {
+    if (!(error instanceof RateLimitError)) throw error;
+    try {
+      await book.defer(rt, error.retryAt);
+    } catch (write) {
+      if (!(write instanceof RateLimitError)) throw write;
+    }
+    return waiting(rt);
+  }
+}
+function waiting(rt: Execution): Live['decision'] {
+  return {
+    action: 'wait',
+    reason: 'github_rate_limit',
+    target: { repo: rt.repo.repo, issue: rt.issue },
+    recheck: 'observation',
+  };
+}
+async function advance(rt: Execution, stage: Stage, hooks: Hooks, book: CheckpointJournal) {
+  const { repo, issue } = rt;
+  const policies = stage === 'merge' ? undefined : new Map<string, string>();
   book.trace = rt.trace;
   let task = rt;
   for (let step = 0; step < 8; step++) {
     const c = await load(book);
+    if ((c?.execution.retryAt ?? 0) > Date.now()) return waiting(rt);
     if (rt.abandon) {
       requireThat(
         stage === 'issue' && rt.resume && rt.actor && rt.attempt === 1,
@@ -222,7 +304,7 @@ export async function execute(rt: Execution, stage: Stage, hooks: Hooks = {}) {
       await book.abandon(rt, rt.abandon, rt.actor);
       return (await current({ ...rt, resume: false }, await load(book), false)).decision;
     }
-    const live = await current(task, c, stage === 'merge');
+    const live = await current(task, c, stage === 'merge', { policies });
     const d = live.decision;
     if (
       step === 0 &&
@@ -297,6 +379,7 @@ export async function execute(rt: Execution, stage: Stage, hooks: Hooks = {}) {
     if (d.action === 'done' || d.action === 'release' || d.action === 'queue_merge') return d;
     if (!d.target.plan || !d.target.approval || d.reason === 'sequence_changed') return d;
     const ctx = new IssueSession(task, book, state(task, c, live));
+    ctx.policies = policies;
     const s = ctx.s;
     if (d.action === 'hold' || d.action === 'wait' || d.action === 'human') {
       if (c && d.reason === 'manual_merge' && (confirmed || s.reasonCode !== 'manual_merge'))
@@ -365,6 +448,7 @@ export async function execute(rt: Execution, stage: Stage, hooks: Hooks = {}) {
     try {
       await work(ctx, live, hooks);
     } catch (error) {
+      if (error instanceof RateLimitError) throw error;
       if (
         error instanceof Halt &&
         ['stale_state', 'checkpoint_conflict', 'duplicate_state', 'writer_busy'].includes(

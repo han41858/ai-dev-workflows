@@ -11,11 +11,9 @@ for (const path of config.reviewReadOnly ?? []) {
   // Escape legacy Actions command markers in untrusted PR paths.
   console.log('리뷰 전용 보호 파일 · ' + JSON.stringify(path).replaceAll('##[', '##%5B'));
 }
-const registered = new Set(
-  (await new GitHub(config.repository, process.env.GH_TOKEN ?? '').list('/labels')).map(
-    (l) => l.name,
-  ),
-);
+const api = new GitHub(config.repository, process.env.GH_TOKEN ?? '');
+api.deadline = Date.now() + 7 * 60000;
+const registered = new Set((await api.list('/labels')).map((l) => l.name));
 const missing = labels.filter((x) => !registered.has(x));
 if (missing.length) throw new Error('등록할 이슈 라벨 · ' + missing.join(', '));
 console.log('자동 개발 설정 확인 완료 · ' + pin);

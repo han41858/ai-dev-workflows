@@ -1,3 +1,4 @@
+import { RateLimitError } from './rate-limit.ts';
 import { engineLines } from './engine-trace.ts';
 import type { Checkpoint } from './checkpoint.ts';
 import { createHmac, timingSafeEqual } from 'node:crypto';
@@ -15,7 +16,7 @@ import {
   type State,
 } from '../policy.ts';
 import { reviewer, stepLabels, steps } from '../model/profile.ts';
-import { GitHub, botComments, type Json } from './client.ts';
+import { GitHub, botComments, unconditional, type Json } from './client.ts';
 
 type Limits = Policy['limits'];
 function recovery(s: State, limits?: Limits) {
@@ -232,7 +233,18 @@ export function signedComment(
   const trace =
     engine.version === 3 && engine.versions ? '\n\n' + engineLines(engine.versions) : '';
   return (
-    display(s, limits) + trace + '\n\n<!-- ' + s.repo.split('/')[1] + '-ai-state:' + blob + ' -->'
+    display(s, limits) +
+    (engine.version === 3 && engine.execution.retryAt
+      ? '\n\nGitHub 한도 대기 · ' +
+        new Date(engine.execution.retryAt).toISOString() +
+        ' 이후 재대조'
+      : '') +
+    trace +
+    '\n\n<!-- ' +
+    s.repo.split('/')[1] +
+    '-ai-state:' +
+    blob +
+    ' -->'
   );
 }
 export function readSigned(
@@ -289,11 +301,12 @@ export class CommentStore {
     requireThat(matches.length < 2, 'duplicate_state', '중복 상태 댓글을 확인하세요.');
     return matches[0];
   }
-  protected async publish(makeBody: () => string) {
+  protected async publish(makeBody: () => string, retry = true): Promise<void> {
     const target = this.id ? '/issues/comments/' + this.id : '/issues/' + this.issue + '/comments';
-    const old = this.id ? await this.api.call(target) : await this.find();
+    const old = await unconditional(() => (this.id ? this.api.call(target) : this.find()));
     requireThat(old?.body === this.last, 'stale_state', '이미 다른 실행이 상태를 갱신했습니다.');
     const body = makeBody();
+    if (body === this.last) return;
     const matches = (row?: Json) =>
       row?.body === body && row.user?.login === 'github-actions[bot]' && positive(row.id);
     let written: Json | undefined;
@@ -305,8 +318,20 @@ export class CommentStore {
     }
     // A lost or incomplete response does not decide whether the comment was written.
     if (!matches(written)) {
-      written = await this.find();
-      if (failure && !matches(written)) throw failure.error;
+      written = await unconditional(() => this.find());
+      if (failure && !matches(written)) {
+        const error = failure.error;
+        if (
+          retry &&
+          error instanceof RateLimitError &&
+          this.api.wallNow() >= error.retryAt &&
+          this.api.wallNow() + 30000 < this.api.deadline &&
+          written?.body === this.last &&
+          written?.id === this.id
+        )
+          return this.publish(() => body, false);
+        throw error;
+      }
     }
     requireThat(
       written && matches(written),

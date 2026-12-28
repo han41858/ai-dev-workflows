@@ -122,6 +122,14 @@
 
 `dependency_reference`는 잘못된 선언이나 자기 참조, `dependency_order`는 순서 충돌, `dependency_cycle`은 순환을 나타냅니다. 본문을 고치면 기존 승인이 무효가 되므로 작업과 사용량을 대조한 후 다시 승인합니다. 상위 진행표에서 이전 기록이 표시되면 [수동 처리 절차](v3-transition.md)를 확인하세요.
 
+## GitHub 한도와 조건부 조회
+
+같은 Job·토큰의 같은 GET 경로와 쿼리는 ETag가 있으면 다시 검증합니다. [GitHub 공식 안내](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests-if-appropriate)에 따르면 인증된 조건부 요청의 304는 기본 한도에서 차감되지 않습니다. 실제 요청에는 포함하며 `github_http.notModified`에는 304 건수가 있을 때만 따로 표시합니다. 쓰기 전에 해당 클라이언트 캐시를 비웁니다. 머지 단계와 체크포인트 쓰기 결과 확인은 조건부 조회를 생략합니다. 다른 Job으로 응답을 넘기지 않습니다.
+
+- 403에서 잔여량이 0이거나 Retry-After, 2차 한도·abuse 안내가 있으면 한도 대기로 처리합니다. 일반 권한 403은 중단합니다. 429도 한도 대기입니다. 초기화 시각과 대기 초를 적용하며 유효한 지시가 없으면 60초를 기다립니다. Job 종료 전 새 요청 30초를 확보할 수 있는 경우에만 기다립니다. 실제 대기는 `retryWaitMs`에 포함됩니다.
+- 조회는 한도 대기 뒤 한 번만 재시도합니다. 쓰기는 전송 계층에서 반복하지 않습니다. 상태 댓글은 한도 거절 후 기존 본문과 ID가 그대로임을 확인해야 한 번 다시 시도합니다. PR 생성·머지 등은 예약과 실제 결과를 검증하고 다음 실행에서 새로 승인 상태와 후보를 대조합니다. 응답 유실은 명시적 한도 거절과 구분합니다.
+- 한도만으로 사람 확인으로 바꾸지 않습니다. 기존 서명 기록에 선택 항목 `execution.retryAt`(Unix 밀리초)을 저장하면 그때까지 새 실행을 요청하지 않습니다. 다음 대조 이벤트 또는 수동 대조에서 이어갑니다. 별도 타이머는 없습니다. 최초 승인 기록 이전이거나 상태 댓글 자체를 쓸 수 없으면 시각을 저장할 수 없습니다. 이 경우 Actions 기록과 기존 진행 댓글을 먼저 확인하세요. 미확정 쓰기의 기존 중복 방지와 사용량 상한은 유지됩니다.
+
 ## GitHub 연결 오류
 
 GitHub REST GET은 응답 전에 `EPIPE`, `ECONNRESET`, `UND_ERR_SOCKET`, `ETIMEDOUT`, `UND_ERR_CONNECT_TIMEOUT`, `ENETUNREACH`, `EHOSTUNREACH`가 발생하면 새 연결로 한 번 재시도합니다. 본문 없는 GET과 이슈 수정 시각·종료 PR을 읽는 GraphQL 조회의 HTTP 502·503·504는 0.5초, 1초 순으로 대기한 뒤 재시도합니다. 연결 오류를 포함해 최초 요청과 재시도 최대 두 번이 30초를 공유하며, 요청이 취소됐거나 30초가 지났으면 재시도하지 않습니다. PR 준비 상태 변경을 포함한 쓰기 요청, 그 밖의 HTTP 오류, 응답 본문 오류에는 이 재시도를 적용하지 않습니다. Actions 로그의 `github_request`에서 실행 단계와 요청 종류, 마지막 HTTP 상태, 첫 요청부터의 경과 시간(`elapsedMs`), 재시도 결과를 확인할 수 있습니다. 최초 요청과 새 연결 모두 `User-Agent: ai-dev-workflows`를 보내며, 재시도 응답에는 HTTP 상태 코드(`httpStatus`)를 기록합니다.

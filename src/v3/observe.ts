@@ -1,3 +1,4 @@
+import { RateLimitError } from '../github/rate-limit.ts';
 import { references } from '../dependencies.ts';
 import { GitHub, has, type Json } from '../github/client.ts';
 import { Halt, isSha, positive, requireThat, type Policy } from '../policy.ts';
@@ -294,6 +295,7 @@ export async function observe(
       candidate: pr === undefined ? null : await candidate(r, c, pr, previewRequested),
     };
   } catch (error) {
+    if (error instanceof RateLimitError) throw error;
     if (
       error instanceof SyntaxError ||
       (error instanceof Halt && ['api_contract', 'pagination'].includes(error.code))

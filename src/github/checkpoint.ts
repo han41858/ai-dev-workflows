@@ -1,3 +1,5 @@
+import { RateLimitError } from '../github/rate-limit.ts';
+import { unconditional } from '../github/client.ts';
 import type { EngineTrace, Versions } from './engine-trace.ts';
 import { stored } from '../outcome.ts';
 import {
@@ -58,7 +60,7 @@ type Snapshot = {
     | 'authors'
     | 'queueAt'
     | 'manualDevelopment'
-  > & { reservation?: Reservation; receipts?: string[]; abandoned?: string[] };
+  > & { retryAt?: number; reservation?: Reservation; receipts?: string[]; abandoned?: string[] };
   evidence: Pick<State, 'base' | 'head' | 'pullNumber' | 'validated' | 'reviewed' | 'mergedSha'> & {
     preview?: {
       head: string;
@@ -387,6 +389,18 @@ function displayState(c: Checkpoint): State {
   };
 }
 
+export function parseCheckpoint(body: string, repo: string, issue: number, key: string) {
+  const prefix = '<!-- ' + repo.split('/')[1] + '-ai-state:';
+  requireThat(body.split(prefix).length === 2, 'duplicate_state', '중복 상태 표식을 확인하세요.');
+  const signed = readSigned(body, repo, issue, key);
+  valid(signed);
+  requireThat(signed.version === 3, 'checkpoint_legacy', '이전 기록은 수동으로 확인하세요.');
+  const at = signed.execution.retryAt;
+  valid(at === undefined || (Number.isSafeInteger(at) && at > 0 && at <= 8640000000000000));
+  models(signed.approval.models);
+  return signed;
+}
+
 export class CheckpointJournal extends CommentStore {
   trace?: EngineTrace;
   #prior?: Checkpoint;
@@ -407,37 +421,53 @@ export class CheckpointJournal extends CommentStore {
       compatible(!this.#prior);
       return;
     }
-    const prefix = '<!-- ' + this.api.repo.split('/')[1] + '-ai-state:';
-    requireThat(
-      c.body.split(prefix).length === 2,
-      'duplicate_state',
-      '중복 상태 표식을 확인하세요.',
-    );
-    const signed = readSigned(c.body, this.api.repo, this.issue, this.key);
-    valid(signed);
-    requireThat(signed.version === 3, 'checkpoint_legacy', '이전 기록은 수동으로 확인하세요.');
-    models(signed.approval.models);
+    const signed = parseCheckpoint(c.body, this.api.repo, this.issue, this.key);
     this.trace?.observe(signed);
     this.#prior = signed;
     this.id = c.id;
     this.last = c.body;
     return structuredClone(this.#prior);
   }
+  #prepare(state: State, limits?: Policy['limits'], input?: LimitInput) {
+    valid(state.repo === this.api.repo && positive(this.issue) && state.issue === this.issue);
+    const prior = structuredClone(this.#prior);
+    if (prior && this.received(prior)) {
+      const e = prior.execution;
+      (e.receipts ??= []).push(e.reservation!.id);
+      delete e.reservation;
+    }
+    const record = next(prior, { ...state, updatedAt: new Date().toISOString() });
+    record.limit = limitFacts(state, limits, input);
+    if (record.execution.reasonCode === 'invalid_result' || record.limit)
+      record.resultError = input?.resultError;
+    return record;
+  }
+
   async save(state: State, limits?: Policy['limits'], input?: LimitInput) {
     return singleWriter(this.api.repo, this.issue, async () => {
-      valid(state.repo === this.api.repo && positive(this.issue) && state.issue === this.issue);
-      const prior = structuredClone(this.#prior);
-      if (prior && this.received(prior)) {
-        const e = prior.execution;
+      const record = this.#prepare(state, limits, input);
+      await this.#persist(record, limits);
+      this.#received = undefined;
+    });
+  }
+
+  async defer(rt: Context, retryAt: number) {
+    if (
+      !this.#prior ||
+      this.#prior.execution.status === 'completed' ||
+      rt.policySHA !== this.#prior.approval.policy
+    )
+      return;
+    await singleWriter(this.api.repo, this.issue, async () => {
+      const c = this.#current(rt),
+        e = c.execution;
+      if (this.received(c)) {
         (e.receipts ??= []).push(e.reservation!.id);
         delete e.reservation;
       }
-      const record = next(prior, { ...state, updatedAt: new Date().toISOString() });
-      record.limit = limitFacts(state, limits, input);
-      if (record.execution.reasonCode === 'invalid_result' || record.limit)
-        record.resultError = input?.resultError;
-      await this.#persist(record, limits);
-      this.#received = undefined;
+      e.retryAt = retryAt;
+      e.updatedAt = new Date().toISOString();
+      await this.#persist(c, rt.config.limits);
     });
   }
 
@@ -460,6 +490,7 @@ export class CheckpointJournal extends CommentStore {
     sha: string,
     sequence: number,
     count = 1,
+    state?: State,
   ) {
     return singleWriter(this.api.repo, this.issue, async () => {
       valid(
@@ -468,8 +499,9 @@ export class CheckpointJournal extends CommentStore {
             kind === 'review' &&
             this.#current(rt).approval.models?.profile === 'quality'),
       );
-      const started = await this.#begin(rt, { kind, sha, sequence }, count);
+      const started = await this.#begin(rt, { kind, sha, sequence }, count, state);
       confirmed(started);
+      this.#received = undefined;
       return started.id;
     });
   }
@@ -493,8 +525,9 @@ export class CheckpointJournal extends CommentStore {
       this.#received = id;
     });
   }
-  async #begin(rt: Context, op: Operation, count = 1) {
-    const c = this.#current(rt);
+  async #begin(rt: Context, op: Operation, count = 1, state?: State) {
+    const current = this.#current(rt);
+    const c = state ? this.#prepare(state, rt.config.limits) : current;
     const e = c.execution,
       f = c.evidence;
     const reservation = identify(c, op);
@@ -535,13 +568,25 @@ export class CheckpointJournal extends CommentStore {
       if (!started) return { status: 'duplicate' } as const;
       const { model } = started;
       // Cancellation is only possible before the transport is entered.
-      if (preflight && !(await preflight().catch(() => false))) {
+      let rate: RateLimitError | undefined;
+      const cancel = async () => {
         const c = this.#current(rt);
         (c.execution.abandoned ??= []).push(started.id);
         delete c.execution.reservation;
         delete c.execution.pending;
+        if (rate) c.execution.retryAt = rate.retryAt;
         c.execution.updatedAt = new Date().toISOString();
         await this.#persist(c, rt.config.limits);
+      };
+      if (
+        preflight &&
+        !(await preflight().catch((error) => {
+          if (error instanceof RateLimitError) rate = error;
+          return false;
+        }))
+      ) {
+        await cancel();
+        if (rate) throw rate;
         return { status: 'cancelled' } as const;
       }
       let value: T | undefined;
@@ -555,7 +600,24 @@ export class CheckpointJournal extends CommentStore {
       } else {
         try {
           await run();
-        } catch {
+        } catch (error) {
+          if (error instanceof RateLimitError) {
+            rate = error;
+            const c = this.#current(rt);
+            const unapplied = await unconditional(() =>
+              verifyUnapplied(this.api, rt.config, c),
+            ).then(
+              () => true,
+              (err) => {
+                if (err instanceof RateLimitError) throw err;
+                return false;
+              },
+            );
+            if (unapplied) {
+              await cancel();
+              throw error;
+            }
+          }
           /* GitHub may have applied the write. */
         }
       }
@@ -597,7 +659,7 @@ export class CheckpointJournal extends CommentStore {
           actor &&
           (await this.api.writer(actor)),
       );
-      await verifyUnapplied(this.api, rt.config, c);
+      await unconditional(() => verifyUnapplied(this.api, rt.config, c));
       (e.abandoned ??= []).push(id);
       delete e.reservation;
       delete e.pending;
@@ -622,8 +684,9 @@ export class CheckpointJournal extends CommentStore {
     const e = c.execution;
     if (e.pending) {
       try {
-        await reconcileWrite(this.api, rt.config, c);
+        await unconditional(() => reconcileWrite(this.api, rt.config, c));
       } catch (error) {
+        if (error instanceof RateLimitError) throw error;
         await this.#hold(rt);
         throw error;
       }
@@ -660,6 +723,15 @@ export class CheckpointJournal extends CommentStore {
     if (this.trace)
       record.versions = this.trace.project(this.#prior, interrupted(record.execution.status));
     else if (this.#prior?.versions) record.versions = this.#prior.versions;
+    // Repeated observations must not move the checkpoint clock or trigger another PATCH.
+    if (this.#prior) {
+      const unchangedTime = {
+        ...record,
+        execution: { ...record.execution, updatedAt: this.#prior.execution.updatedAt },
+      };
+      if (JSON.stringify(unchangedTime) === JSON.stringify(this.#prior))
+        record.execution.updatedAt = this.#prior.execution.updatedAt;
+    }
     const previous = this.last;
     const state = { ...displayState(record), preview };
     await this.publish(() => {

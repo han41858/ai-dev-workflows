@@ -45,6 +45,7 @@ type Row = {
   route: string;
   count: number;
   retries: number;
+  notModified?: number;
   // Attempts from send to headers, plus reading the final successful body.
   requestMs: number;
   // Actual pauses between attempts. Never part of requestMs.
@@ -62,7 +63,7 @@ export class HttpCounts {
     const key = path.split('?', 1)[0] || '/';
     const route = routes.find((r) => r.pattern.test(key))?.route ?? 'other';
     const id = [stage, method, route].join(' ');
-    const row = this.rows.get(id) ?? {
+    const row: Row = this.rows.get(id) ?? {
       stage,
       method,
       route,
@@ -85,8 +86,10 @@ export class HttpCounts {
     }));
     const sum = (key: 'count' | 'retries' | 'requestMs' | 'retryWaitMs') =>
       requests.reduce((total, row) => total + row[key], 0);
+    const notModified = requests.reduce((n, row) => n + (row.notModified ?? 0), 0);
     return {
       event: 'github_http',
+      ...(notModified ? { notModified } : {}),
       total: sum('count'),
       initial: sum('count') - sum('retries'),
       retries: sum('retries'),

@@ -1,0 +1,43 @@
+import { Halt } from '../policy.ts';
+
+export class RateLimitError extends Halt {
+  retryAt: number;
+  kind: 'primary' | 'secondary';
+  constructor(retryAt: number, kind: 'primary' | 'secondary') {
+    super('github_rate_limit', 'GitHub API 한도 초기화를 기다립니다.');
+    this.retryAt = retryAt;
+    this.kind = kind;
+  }
+}
+
+// A secondary limit may have no Retry-After. GitHub specifies at least a minute then.
+// An ordinary permission denial can also have a reset header, so never rely on that alone.
+export async function rateLimit(
+  response: Pick<Response, 'status' | 'headers' | 'json'>,
+  now: number,
+) {
+  const { status, headers } = response;
+  if (status !== 403 && status !== 429) return;
+  const primary = headers.get('x-ratelimit-remaining') === '0';
+  const after = headers.get('retry-after');
+  if (status === 403 && !primary && after === null) {
+    let message;
+    try {
+      message = (await response.json()).message;
+    } catch {
+      return;
+    }
+    if (
+      typeof message !== 'string' ||
+      !/secondary rate limit|abuse detection|abuse rate limit/i.test(message)
+    )
+      return;
+  }
+  const reset = primary || (status === 429 && !after) ? headers.get('x-ratelimit-reset') : null;
+  const stamp = reset && /^\d+$/.test(reset) ? Number(reset) * 1000 : 0;
+  const delay = after && /^\d+$/.test(after) ? Number(after) * 1000 : 0;
+  const until = Math.max(stamp, now + delay);
+  const retryAt =
+    Number.isSafeInteger(until) && until > now && until <= 8640000000000000 ? until : now + 60000;
+  return new RateLimitError(retryAt, primary ? 'primary' : 'secondary');
+}

@@ -112,7 +112,7 @@ export class Development {
           ? 'review'
           : 'development';
       const tools = attempts.some((a) => a.tools);
-      await ctx.guard();
+      await ctx.guard(true, role === 'review' ? 'review' : attempts[0].step);
       requireModelBudget(
         s,
         limits,
@@ -134,8 +134,10 @@ export class Development {
         };
         if (role !== 'review') recordAuthor(s, agent, s.actors[step]!.requested);
       }
-      await ctx.save();
-      await ctx.beforeModel?.(role === 'review' ? 'review' : 'develop', attempts.length);
+      // v3 persists the counters and authors in the same write as the reservation.
+      if (ctx.beforeModel)
+        await ctx.beforeModel(role === 'review' ? 'review' : 'develop', attempts.length);
+      else await ctx.save();
     };
     const finish = async (rows: Json[]) => {
       for (const row of rows) {
@@ -216,7 +218,7 @@ export class Development {
   async ask(phase: DevelopmentPhase | 'review', extra: object, step: Step = phase) {
     const mode = phase === 'review' ? 'review' : 'development';
     const { s, config } = this.ctx;
-    const issue = await this.ctx.guard();
+    const issue = await this.ctx.guard(true, step);
 
     this.answers = [];
     requireIndependent(s, this.answers);
@@ -341,7 +343,7 @@ export class Development {
       ' 새 이슈는 자동으로 만들지 않으며 승인 범위와 누적 한도는 바뀌지 않습니다.';
     return error;
   }
-  async publish(tree: string, parents: string[], base: string, message: string) {
+  async publish(tree: string, parents: string[], base: string, message: string, step?: Step) {
     const { work, ctx } = this;
     const { s } = ctx;
     requireThat(
@@ -357,7 +359,7 @@ export class Development {
       message + '\n\nRefs #' + s.issue + '\n\nCo-authored-by: ' + name + '\n',
     );
     requireThat(isSha(sha), 'invalid_commit', '커밋을 확인할 수 없습니다.');
-    await ctx.guard();
+    await ctx.guard(true, step);
     if (s.pullNumber)
       requireThat((await ctx.pull()).state === 'open', 'pr_closed', 'PR이 닫혔습니다.');
     if (ctx.rt.ciAttempt && s.reviewed === s.validated) await ctx.failedCI();
@@ -379,11 +381,8 @@ export class Development {
     let previous: string | undefined;
     for (;;) {
       // A candidate the local checks refused is a separate task from the one that produced it.
-      const result = await this.ask(
-        phase,
-        { feedback, previousCandidate: failed },
-        failed ? 'validation_repair' : phase,
-      );
+      const step = failed ? 'validation_repair' : phase;
+      const result = await this.ask(phase, { feedback, previousCandidate: failed }, step);
       if (result.status !== 'completed')
         throw new ModelHold('developer_blocked', result.reasonDetailCode);
       const edits: Edit[] = result.edits;
@@ -440,7 +439,7 @@ export class Development {
       s.title = safeText(result.title);
       s.summary = safeText(result.summary);
       requireThat(s.title && s.summary, 'invalid_title', '제목과 요약을 확인하세요.');
-      await this.publish(tree, [prior], s.base!, s.title);
+      await this.publish(tree, [prior], s.base!, s.title, step);
       work.checkout(s.head!);
       return;
     }

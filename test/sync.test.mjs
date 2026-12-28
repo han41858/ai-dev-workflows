@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
-import { install } from '../scripts/installation.ts';
+import { check, install } from '../scripts/installation.ts';
 import { plan } from '../scripts/sync/plan.ts';
 import { api, targets, snapshot, source } from '../scripts/sync/github.ts';
 import { publish, merge } from '../scripts/sync/publish.ts';
@@ -58,6 +58,39 @@ function installed(t) {
   );
   return { root, files };
 }
+test('기존 대조 대기열만 설치와 전파에서 갱신하고 임의 변경은 보류한다', async (t) => {
+  const { root, files } = installed(t);
+  const path = '.github/workflows/ai-reconcile.yml';
+  const current = files.get(path);
+  const previous = current.replace(
+    `jobs:
+  reconcile:
+    concurrency:
+      group: ai-reconcile
+      cancel-in-progress: false
+`,
+    `concurrency:
+  group: ai-reconcile
+  queue: max
+jobs:
+  reconcile:
+`,
+  );
+  for (const body of [previous.replace('queue: max', 'cancel-in-progress: true'), previous]) {
+    files.set(path, body);
+    writeFileSync(join(root, path), body);
+    assert.throws(() => check(root), { code: 'caller' });
+    if (body !== previous) {
+      await assert.rejects(plan(root, files, src), { code: 'caller' });
+      assert.throws(() => install(root, version), { code: 'conflict' });
+    }
+  }
+  const expected = current.replaceAll(old, version);
+  assert.equal((await plan(root, files, src)).changes.get(path), expected);
+  install(root, version);
+  assert.equal(readFileSync(join(root, path), 'utf8'), expected);
+  assert.equal(check(root).pin, version);
+});
 test('기본 호출부와 부가 참조를 함께 갱신하고 셸 검색 패턴을 유지한다', async (t) => {
   const { root, files } = installed(t);
   const extra = '.github/workflows/other.yml';

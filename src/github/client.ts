@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { rateLimit, RateLimitError } from './rate-limit.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { HttpCounts } from './http-counts.ts';
 import type { IncomingMessage } from 'node:http';
@@ -5,6 +7,10 @@ import https from 'node:https';
 import { Readable } from 'node:stream';
 import { GithubUnavailable, errorCode, isNetworkCode } from '../diagnostic.ts';
 import { isSha, positive, Halt, requireThat, type Policy, type Ci } from '../policy.ts';
+
+// Safety observations must work even when the publisher and reader use different tokens.
+const freshReads = new AsyncLocalStorage<boolean>();
+export const unconditional = <T>(fn: () => T) => freshReads.run(true, fn);
 
 type Reply = Pick<Response, 'ok' | 'status' | 'headers' | 'body' | 'json'>;
 
@@ -18,7 +24,7 @@ function freshGet(
     const receive = (res: IncomingMessage) => {
       const status = res.statusCode ?? 0;
       const headers = new Headers();
-      for (const key of ['x-ratelimit-remaining', 'retry-after']) {
+      for (const key of ['x-ratelimit-remaining', 'x-ratelimit-reset', 'retry-after', 'etag']) {
         const value = res.headers[key];
         if (typeof value === 'string') headers.set(key, value);
       }
@@ -65,6 +71,11 @@ export class GitHub {
   token: string;
   fetcher: typeof fetch;
   counts?: HttpCounts;
+  // Client lifetime is one job. Bound both the entry count and retained body size.
+  private validators = new Map<string, { tag: string; json: string }>();
+  wallNow = () => Date.now();
+  waits = 0;
+  deadline = Date.now() + 30000;
   // Replaced in tests only.
   clock = {
     now: () => performance.now(),
@@ -80,7 +91,7 @@ export class GitHub {
   async call(path: string, method = 'GET', body?: unknown, optional = false): Promise<any> {
     return this.send(path, method, body, optional, false);
   }
-  private async query(body: { query: string; variables: Json }): Promise<Json> {
+  async query(body: { query: string; variables: Json }): Promise<Json> {
     requireThat(body.query.startsWith('query('), 'api_contract', '읽기 전용 쿼리를 확인하세요.');
     return this.send('/graphql', 'POST', body, false, true);
   }
@@ -99,10 +110,18 @@ export class GitHub {
     const { now, sleep } = this.clock;
     const started = now();
     const elapsed = () => now() - started;
+    const safe = method === 'GET' && body === undefined;
+    const read = safe || query;
+    if (!read) this.validators.clear();
+    const conditional = safe && !freshReads.getStore();
+    const prior = conditional ? this.validators.get(path) : undefined;
+    // Evict before I/O so errors, missing validators and failed writes cannot revive a body.
+    if (safe) this.validators.delete(path);
     const options = {
       method,
       headers: {
         authorization: 'Bearer ' + this.token,
+        ...(prior ? { 'if-none-match': prior.tag } : {}),
         'user-agent': 'ai-dev-workflows',
         accept: 'application/vnd.github+json',
         'content-type': 'application/json',
@@ -120,8 +139,6 @@ export class GitHub {
         : (path.match(
             /^\/(issues|pulls|actions|git|commits|deployments|branches|collaborators|rules)(?:[/?]|$)/,
           )?.[1] ?? 'repository');
-    const safe = method === 'GET' && body === undefined;
-    const read = safe || query;
     // A lost or malformed write result needs verification. Only a 4xx refusal is final.
     const recovery = (httpStatus?: number, transient = true) =>
       read
@@ -153,6 +170,8 @@ export class GitHub {
         }),
       );
 
+    let waited = false;
+    let rate: RateLimitError | undefined;
     let retries = 0,
       fresh = false,
       row;
@@ -168,6 +187,7 @@ export class GitHub {
         const code = connectionCode(error);
         if (
           safe &&
+          !waited &&
           !fresh &&
           retries < 2 &&
           code &&
@@ -193,7 +213,28 @@ export class GitHub {
       } finally {
         if (row) row.requestMs += now() - sent;
       }
-      if (!read || ![502, 503, 504].includes(response.status) || retries >= 2) break;
+      rate = await rateLimit(response, this.wallNow());
+      if (rate && !waited) {
+        const pause = Math.max(0, rate.retryAt - this.wallNow());
+        if (rate.retryAt + timeoutMs < this.deadline && pause <= 2147483647 - timeoutMs) {
+          void response.body?.cancel().catch(() => {});
+          const paused = now();
+          try {
+            await sleep(pause, AbortSignal.timeout(pause + timeoutMs));
+          } finally {
+            if (row) row.retryWaitMs += now() - paused;
+          }
+          if (this.wallNow() + timeoutMs >= this.deadline) break;
+          this.waits++;
+          // A rejected write must return to its owner for a fresh read before any retry.
+          if (!read) break;
+          waited = true;
+          options.signal = AbortSignal.timeout(timeoutMs);
+          log('retry', ++retries, rate.kind, response.status);
+          continue;
+        }
+      }
+      if (waited || !read || ![502, 503, 504].includes(response.status) || retries >= 2) break;
       const pause = 500 * 2 ** retries;
       if (options.signal.aborted || elapsed() + pause >= timeoutMs) break;
       void response.body?.cancel().catch(() => {});
@@ -210,29 +251,31 @@ export class GitHub {
       log('retry', ++retries, undefined, response.status);
     }
     const { ok, status } = response;
-    const rate =
-      status === 429 ||
-      (status === 403 &&
-        (response.headers.get('x-ratelimit-remaining') === '0' ||
-          response.headers.has('retry-after')));
+    if (status === 304 && prior) {
+      const tag = response.headers?.get('etag');
+      requireThat(!tag || tag === prior.tag, 'api_contract', '조건부 조회의 응답 버전이 다릅니다.');
+      if (row) row.notModified = (row.notModified ?? 0) + 1;
+      this.validators.set(path, prior);
+      return JSON.parse(prior.json);
+    }
     if (retries || (!ok && !(optional && status === 404)))
       log(
         ok ? 'response' : 'http_error',
         retries,
         undefined,
         status,
-        ok ? undefined : recovery(status, status >= 500 || rate),
+        ok ? undefined : recovery(status, status >= 500 || !!rate),
       );
+    if (rate) throw rate;
     if (optional && status === 404) return null;
     if (!ok)
       throw new Halt(
-        rate ? 'github_rate_limit' : 'github_' + status,
+        'github_' + status,
         'GitHub ' +
           ([301, 302, 303, 307, 308].includes(status) ? 'redirect · ' : '') +
           method +
           ' HTTP ' +
-          status +
-          (rate ? ' · API 한도' : ''),
+          status,
       );
     if (status === 204 && !read) return null;
     let data: unknown;
@@ -251,6 +294,15 @@ export class GitHub {
     if (data === null || typeof data !== 'object') {
       log('invalid_response', retries, undefined, status, recovery(status));
       throw new Halt('api_contract', 'GitHub ' + method + ' 응답 본문을 확인할 수 없습니다.');
+    }
+    const tag = conditional && response.headers?.get?.('etag');
+    if (tag && tag.length <= 512 && !/\r|\n/.test(tag)) {
+      const json = JSON.stringify(data);
+      if (json.length <= 256000) {
+        if (this.validators.size >= 96)
+          this.validators.delete(this.validators.keys().next().value!);
+        this.validators.set(path, { tag, json });
+      }
     }
     return data;
   }

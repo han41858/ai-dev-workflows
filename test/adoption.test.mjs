@@ -87,7 +87,11 @@ test('대조 호출부는 필수 CI 완료에서도 시작하고 CI 표시 이�
     'ai-dependencies-changed-v1',
   ]);
   assert.deepEqual(doc.on.issues.types, ['closed', 'reopened', 'edited', 'unlabeled']);
-  assert.deepEqual(doc.concurrency, { group: 'ai-reconcile', queue: 'max' });
+  assert.equal(doc.concurrency, undefined);
+  assert.deepEqual(doc.jobs.reconcile.concurrency, {
+    group: 'ai-reconcile',
+    'cancel-in-progress': false,
+  });
   assert.equal(doc.jobs.reconcile.steps.length, 1);
   assert.equal(doc.jobs.reconcile.steps[0].with.stage, 'v3-reconcile');
   for (const guard of [
