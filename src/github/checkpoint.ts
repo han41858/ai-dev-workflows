@@ -96,6 +96,7 @@ const fixedReasons: Record<string, string> = {
   strict_checks: '기준 브랜치의 최신 반영 필수 검사 보호 규칙을 확인하세요.',
   required_ci_failed: '필수 CI가 실패했습니다. 실패한 작업을 확인한 뒤 재개하세요.',
   github_unavailable: 'GitHub API 연결에 실패했습니다.',
+  api_contract: 'GitHub 응답의 필수 값을 확인하지 못했습니다.',
   github_rate_limit: 'GitHub API 호출 한도에 도달했습니다.',
   execution_error: '실행 중 예기치 않은 오류가 발생했습니다.',
   scope_changed: '승인 후 이슈 제목·본문 또는 승인 범위가 변경됐습니다.',

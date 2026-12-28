@@ -189,7 +189,7 @@ test('순차 진행표는 수동 인계를 구분하며 검증된 하위가 모�
   f.api.call = async (p, m, b) => {
     if (m === 'POST' || m === 'PATCH') {
       writes.push({ p, b });
-      return;
+      return m === 'PATCH' && p === '/issues/33' ? { ...parent, ...b } : undefined;
     }
     if (p.startsWith('/contents/')) return { content: Buffer.from('config').toString('base64') };
     return p === '/issues/33' ? parent : call(p, m, b);

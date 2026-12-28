@@ -2,6 +2,7 @@ import type { CheckpointJournal } from './github/checkpoint.ts';
 import { scope, branch } from './dependencies.ts';
 import {
   hash,
+  isSha,
   positive,
   proof,
   requireThat,
@@ -99,6 +100,13 @@ export abstract class Session {
     );
     const issue = await repo.call('/issues/' + s.issue);
     requireThat(
+      issue?.number === s.issue &&
+        typeof issue.state === 'string' &&
+        typeof issue.title === 'string',
+      'api_contract',
+      '이슈 응답을 확인할 수 없습니다.',
+    );
+    requireThat(
       !issue.pull_request &&
         issue.state === 'open' &&
         !has(issue, 'ai:stop') &&
@@ -155,6 +163,11 @@ export abstract class Session {
   async pull() {
     const { s } = this;
     const pr = await this.repo.call('/pulls/' + s.pullNumber);
+    requireThat(
+      pr?.number === s.pullNumber && isSha(pr.head?.sha) && typeof pr.draft === 'boolean',
+      'api_contract',
+      'PR 응답을 확인할 수 없습니다.',
+    );
     requireThat(
       !!s.head &&
         matchesPull(pr, s.repo, this.branch, this.config.base, s.head) &&

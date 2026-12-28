@@ -3,7 +3,7 @@ import { appendFileSync } from 'node:fs';
 import type { Snapshot } from './workspace.ts';
 import { allowed, other, positive, proof, type Ci } from './policy.ts';
 import type { Session } from './session.ts';
-import type { Json } from './github/client.ts';
+import { botComments, type Json } from './github/client.ts';
 
 const verdicts: Record<string, string> = {
   approve: '🟢 현재 상태로 머지 권고',
@@ -183,11 +183,8 @@ export async function publishReview(ctx: Session) {
     '<!-- ai-dev-workflows:review ' + s.repo + ' ' + s.issue + ' ' + s.pullNumber + ' -->\n';
   const body = marker + text;
   const find = async () => {
-    const comments = (await repo.list(target)).filter(
-      (c) => c.user?.login === 'github-actions[bot]' && c.body?.startsWith(marker),
-    );
-    if (comments.length > 1 || (comments.length && !positive(comments[0].id)))
-      throw new Error('review_comment');
+    const comments = botComments(await repo.list(target), (c) => c.startsWith(marker));
+    if (comments.length > 1) throw new Error('review_comment');
     return comments[0];
   };
   try {
