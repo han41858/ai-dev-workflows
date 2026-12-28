@@ -1,4 +1,4 @@
-import { isSha, positive } from '../policy.ts';
+import { interrupted, isSha, positive } from '../policy.ts';
 import type { Checkpoint } from './checkpoint.ts';
 
 type Run = { runId: number; attempt: number; sha?: string };
@@ -6,7 +6,8 @@ export type Versions = {
   current: Run;
   firstStop?: Run;
   lastKnown?: Run;
-  changes: { from: Run; to: Run }[];
+  // `unverified` marks a run without a known SHA between the two known runs.
+  changes: { from: Run; to: Run; unverified?: true }[];
 };
 function label(run: Run) {
   if (!positive(run.runId) || !positive(run.attempt)) return '미확인';
@@ -22,15 +23,21 @@ function label(run: Run) {
 export function engineLines(v: Versions) {
   const lines = ['엔진 SHA · ' + label(v.current)];
   if (v.firstStop) lines.push('최초 중단 · ' + label(v.firstStop));
-  for (const { from, to } of v.changes)
-    lines.push('엔진 변경 · ' + label(from) + ' → ' + label(to));
+  for (const { from, to, unverified } of v.changes)
+    lines.push(
+      '엔진 변경 · ' +
+        label(from) +
+        ' → ' +
+        label(to) +
+        (unverified ? ' · 사이에 미확인 실행 있음' : ''),
+    );
   return lines.join('  \n');
 }
 
 // Only the executing action's repository and full ref identify the engine.
 export class EngineTrace {
   readonly current: Run;
-  private saved?: Versions;
+  private record?: Checkpoint;
   constructor(runId: number, attempt: number, repo?: string, ref?: string) {
     this.current = {
       runId,
@@ -40,10 +47,11 @@ export class EngineTrace {
     };
   }
   observe(record: Checkpoint) {
-    this.saved = record.versions;
+    this.record = record;
   }
+  // Same projection as a save, so a run that saves nothing still reports its own transition.
   summary() {
-    return engineLines({ changes: [], ...this.saved, current: this.current });
+    return engineLines(this.project(this.record, false));
   }
   project(previous: Checkpoint | undefined, stopped: boolean): Versions {
     const old = previous?.versions;
@@ -51,8 +59,11 @@ export class EngineTrace {
     const current = this.current;
     const changes = old?.changes.slice() ?? [];
     if (prior?.sha && current.sha && prior.sha !== current.sha)
-      changes.push({ from: prior, to: current });
-    const first = previous?.interruptions[0];
+      changes.push({ from: prior, to: current, ...(!old?.current.sha && { unverified: true }) });
+    // An uncertain operation stops a run without adding an interruption entry.
+    const first =
+      previous?.interruptions[0] ??
+      (previous && interrupted(previous.execution.status) ? previous.execution : undefined);
     const firstStop =
       old?.firstStop ??
       (first ? { runId: first.runId, attempt: first.attempt } : stopped ? current : undefined);
