@@ -66,7 +66,12 @@ export function compareBlockers(
   }
   const remaining = matched.size;
   const absent = (old?.items.length ?? 0) - remaining;
-  const repeated = mark === s.lastFinding || !!(old && previous && unchanged && !absent);
+  const repeated = !!(
+    old &&
+    previous &&
+    old.head !== s.head &&
+    (mark === s.lastFinding || (unchanged && !absent))
+  );
   if (old)
     s.comparison = {
       remaining,

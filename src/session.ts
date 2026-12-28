@@ -1,3 +1,4 @@
+import { matchesGrantBase } from './repair-context.ts';
 import type { Step } from './model/profile.ts';
 import type { CheckpointJournal } from './github/checkpoint.ts';
 import { scope, branch } from './dependencies.ts';
@@ -44,6 +45,7 @@ export interface Runtime {
 // Model steps, and the interval between a complete check and the first change that follows it.
 export type Phase = Step | 'entry';
 export abstract class Session {
+  protected refreshTarget?: string;
   reviewChanged = false;
   observedCi?: { proof: string; result: Ci };
   rt: Runtime;
@@ -133,9 +135,9 @@ export abstract class Session {
       requireThat(
         grant.stop === s.confirmedStop &&
           grant.pr === s.pullNumber &&
-          grant.base === s.base &&
+          matchesGrantBase(grant, s.base, s.head, s.counts) &&
           (await repo.writer(grant.actor)) &&
-          (await repo.head(this.config.base)) === grant.base,
+          (await repo.head(this.config.base)) === (this.refreshTarget ?? s.base),
         'scope_changed',
         'CI 추가 승인이 철회되었거나 기준이 변경됐습니다.',
       );

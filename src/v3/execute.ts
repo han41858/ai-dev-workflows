@@ -83,6 +83,7 @@ class IssueSession extends Session {
   }
   async beginPhase(live: Live) {
     const { action } = live.decision;
+    if (action === 'refresh') this.refreshTarget = live.decision.target.base;
     const step =
       action === 'develop'
         ? 'development'

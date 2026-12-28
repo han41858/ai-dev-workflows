@@ -1,3 +1,4 @@
+import { matchesGrantBase } from '../repair-context.ts';
 import type { observe } from './observe.ts';
 import { identify } from '../github/operation.ts';
 import type { Checkpoint } from '../github/checkpoint.ts';
@@ -228,7 +229,8 @@ export function decide(x: Input) {
     !f?.mergedSha &&
     (!writers.includes(ciGrant.actor) ||
       ciGrant.stop !== target.stop ||
-      (!pr?.merged && ciGrant.base !== base) ||
+      !matchesGrantBase(ciGrant, f?.base, f?.head, usage) ||
+      (!pr?.merged && f?.base !== base && ciGrant.head === f?.head) ||
       (f?.pullNumber !== undefined && ciGrant.pr !== pr?.number) ||
       usage.manual_ci !== 1)
   )

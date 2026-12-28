@@ -539,25 +539,7 @@ export class Development {
       requireThat(reviewed.state === 'open', 'pr_closed', 'PR이 닫혔습니다.');
       // A passed draft gets the full check below before it is marked ready.
       await ctx.guard(true, result.status === 'pass' && reviewed.draft ? 'review' : undefined);
-      recordReview(
-        ctx,
-        s.ciGrant
-          ? {
-              ...result,
-              summary: 'CI 보완 검토',
-              findings: result.findings.map((v: Json) => ({
-                level: v.level,
-                path: '비공개',
-                line: 1,
-                defect: 'CI 보완 지적',
-                impact: '비공개',
-                fix: '비공개',
-                evidence: '비공개',
-              })),
-            }
-          : result,
-        this.work,
-      );
+      recordReview(ctx, result, this.work);
       if (result.status === 'pass') {
         if (old)
           s.comparison = {

@@ -1,3 +1,4 @@
+import { matchesGrantBase } from '../repair-context.ts';
 import { RateLimitError } from '../github/rate-limit.ts';
 import { unconditional } from '../github/client.ts';
 import type { EngineTrace, Versions } from './engine-trace.ts';
@@ -285,7 +286,7 @@ function project(s: State): Snapshot {
         typeof grant.actor === 'string' &&
         /^[a-zA-Z0-9_-]{1,100}$/.test(grant.actor) &&
         isSha(grant.base) &&
-        grant.base === base &&
+        matchesGrantBase(grant, base, head, usage) &&
         isSha(grant.head) &&
         positive(grant.pr) &&
         grant.pr === pullNumber &&

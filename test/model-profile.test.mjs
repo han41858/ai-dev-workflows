@@ -1023,3 +1023,89 @@ test('위치·순서가 바뀐 재요청과 부분 수정·새 회귀를 구분�
   );
   assert.throws(() => prior('another-key', s), { code: 'checkpoint_invalid' });
 });
+
+test('수정 응답 후 게시 전 한도 대기는 동일 HEAD 반복 지적으로 보지 않는다', async (t) => {
+  const { RateLimitError } = await import('../src/github/rate-limit.ts');
+  const f = balanced(t, [
+    undefined,
+    block,
+    (r) => edit(r, 'first'),
+    block,
+    (r) => edit(r, 'second'),
+  ]);
+  const runner = f.hooks.runner;
+  let interrupted = false;
+  f.hooks.runner = (...args) => {
+    if (!interrupted && f.sent.length === 3) {
+      interrupted = true;
+      throw new RateLimitError(Date.now() + 60000, 'primary');
+    }
+    return runner(...args);
+  };
+  assert.equal((await f.run()).reason, 'github_rate_limit');
+  const original = await f.read();
+  assert.equal(original.usage.repairs, 1);
+  const now = Date.now;
+  t.mock.method(Date, 'now', () => now() + 61000);
+  const resumed = await f.run('issue', { runId: 124 });
+  assert.equal(resumed.action, 'queue_merge', resumed.reason);
+  const end = await f.read();
+  assert.notEqual(end.evidence.head, original.evidence.head);
+  assert.equal(end.usage.repairs, 2);
+  assert.equal(end.usage.requests, 6);
+  assert.equal(end.evidence.reviewed, end.evidence.validated);
+});
+test('CI 승인 뒤 기준 전진은 기존 근거를 보존하고 새 후보를 검사·재리뷰한다', async (t) => {
+  const f = balanced(t, [
+    undefined,
+    undefined,
+    (r) => edit(r, 'excel'),
+    (r) => {
+      f.local.ci = 'pass';
+      return r;
+    },
+  ]);
+  const failedState = await failed(f);
+  const d = await f.run('issue', {
+    ...resume,
+    ciAttempt: '91/1',
+    note: ciNote(f, failedState),
+    runId: 124,
+  });
+  assert.equal(d.action, 'queue_merge');
+  const old = await f.read();
+  f.local.advance();
+  const updated = await f.run('issue', { runId: 125 });
+  assert.equal(updated.action, 'queue_merge', updated.reason);
+  const c = await f.read();
+  assert.deepEqual(c.execution.ciGrant, old.execution.ciGrant);
+  assert.equal(c.execution.ciGrant.base, failedState.evidence.base);
+  assert.notEqual(c.evidence.head, old.evidence.head);
+  assert.notEqual(c.evidence.base, old.evidence.base);
+  assert.equal(c.usage.manual_ci, 1);
+  assert.equal(c.usage.base_refresh, 1);
+  assert.equal(c.evidence.validated, c.evidence.reviewed);
+  assert.notEqual(c.evidence.reviewed, old.evidence.reviewed);
+  assert.match(f.sent.at(-1).body, /conditional-159/);
+  assert.equal(f.sent.length, 5);
+});
+test('추가 승인 보류 리뷰에는 검증한 위치만 공개하고 승인 원문은 숨긴다', async (t) => {
+  const f = balanced(t, [
+    undefined,
+    undefined,
+    (r) => edit(r, 'excel'),
+    (r) => ({
+      ...reviewHold(r),
+      summary: 'conditional-159',
+      findings: [
+        { ...blocker, defect: 'conditional-159' },
+        { ...blocker, path: 'src/missing.mjs' },
+      ],
+    }),
+  ]);
+  const c = await failed(f);
+  await f.run('issue', { ...resume, ciAttempt: '91/1', note: ciNote(f, c), runId: 124 });
+  const body = f.local.reports.at(-1).body;
+  assert.match(body, /src\/sum\.mjs:2/);
+  assert.doesNotMatch(body, /conditional-159|missing\.mjs/);
+});

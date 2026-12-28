@@ -75,13 +75,25 @@ export function grant(key: string, s: State, actor: string, v: Contract) {
     sealed: seal(key, s, 'ci', v.requirement),
   };
 }
+// The original grant is immutable. Only the signed branch advanced by the engine can
+// carry it forward after a charged fast-forward of the base.
+export function matchesGrantBase(
+  grant: NonNullable<State['ciGrant']>,
+  base: State['base'],
+  head: State['head'],
+  counts: State['counts'],
+) {
+  return (
+    grant.base === base || (!!base && !!head && grant.head !== head && counts.base_refresh > 0)
+  );
+}
 export function approved(key: string, s: State) {
   if (!s.ciGrant) return;
   const { sealed, ...facts } = s.ciGrant;
   const requirement = open<string>(key, s, 'ci', sealed);
   requireThat(
     facts.digest === hash(requirement) &&
-      s.base === facts.base &&
+      matchesGrantBase(s.ciGrant, s.base, s.head, s.counts) &&
       s.pullNumber === facts.pr &&
       s.confirmedStop === facts.stop &&
       s.counts.manual_ci === 1,
