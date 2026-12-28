@@ -35,7 +35,7 @@ export async function rateLimit(
   const exhausted = headers?.get?.('x-ratelimit-remaining') === '0';
   const after = headers?.get?.('retry-after') ?? null;
   const secondary = /secondary rate limit|abuse detection|abuse rate limit/i;
-  const abuse =
+  let abuse =
     graph && errors.some((e) => typeof e?.message === 'string' && secondary.test(e.message));
   const limited =
     graph &&
@@ -46,17 +46,19 @@ export async function rateLimit(
         (typeof e?.message === 'string' && /api rate limit exceeded/i.test(e.message)),
     );
   if (graph && !exhausted && !abuse && !limited && after === null) return;
-  const primary = exhausted || (limited && !abuse && after === null);
-  if (status === 403 && !primary && after === null) {
-    let message;
+  if (!graph)
     try {
-      message = (await response.json()).message;
+      const { message } = await response.json();
+      abuse = typeof message === 'string' && secondary.test(message);
     } catch {
-      return;
+      // The headers still decide.
     }
-    if (typeof message !== 'string' || !secondary.test(message)) return;
-  }
-  const reset = primary || (status === 429 && !after) ? headers?.get?.('x-ratelimit-reset') : null;
+  if (status === 403 && !exhausted && !abuse && after === null) return;
+  // Both limits can apply to one reply. Only a secondary one also covers the other API,
+  // so its signals win over an empty primary quota. The later of the two times counts.
+  const primary = (exhausted || limited) && !abuse && after === null;
+  const reset =
+    exhausted || limited || (status === 429 && !after) ? headers?.get?.('x-ratelimit-reset') : null;
   const stamp = reset && /^\d+$/.test(reset) ? Number(reset) * 1000 : 0;
   const delay = after && /^\d+$/.test(after) ? Number(after) * 1000 : 0;
   const until = Math.max(stamp, now + delay);

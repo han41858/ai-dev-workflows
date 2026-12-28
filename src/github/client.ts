@@ -66,6 +66,7 @@ function connectionCode(error: unknown) {
     : undefined;
 }
 export type Json = Record<string, any>;
+const senders = new WeakMap<RateLimitError, string>();
 export class GitHub {
   repo: string;
   token: string;
@@ -77,7 +78,9 @@ export class GitHub {
   role: 'reader' | 'publisher' = 'reader';
   restRemaining?: number;
   restReset?: number;
-  #held?: RateLimitError;
+  // Secondary limits still in force: for this token, and for another one in the same job.
+  #held = 0;
+  #other = 0;
   waits = 0;
   deadline = Date.now() + 30000;
   // Replaced in tests only.
@@ -106,6 +109,7 @@ export class GitHub {
     optional: boolean,
     query: boolean,
   ): Promise<any> {
+    this.#open(this.#held);
     const graphql = path === '/graphql';
     const endpoint = graphql
       ? 'https://api.github.com/graphql'
@@ -300,6 +304,7 @@ export class GitHub {
       );
     if (rate) {
       rate.refused = !read;
+      senders.set(rate, this.token);
       this.hold(rate);
       throw rate;
     }
@@ -509,15 +514,20 @@ export class GitHub {
     );
     return edit;
   }
-  // A secondary limit covers REST and GraphQL. Until it ends, neither may stand in for the other.
+  // A secondary limit covers every REST and GraphQL request of the same token, so nothing is
+  // sent until it ends. One of another token only forbids the GraphQL fallback here.
   hold(error: RateLimitError) {
-    if (error.kind === 'secondary' && error.retryAt > (this.#held?.retryAt ?? 0))
-      this.#held = error;
+    if (error.kind !== 'secondary') return;
+    if ((senders.get(error) ?? this.token) === this.token)
+      this.#held = Math.max(this.#held, error.retryAt);
+    else this.#other = Math.max(this.#other, error.retryAt);
+  }
+  #open(until: number) {
+    if (until > this.wallNow()) throw new RateLimitError(until, 'secondary');
   }
   // Fallback for an existing bot comment when only the REST core quota is exhausted.
   async commentBody(node: string, id: number, issue: number): Promise<string> {
-    if (this.#held && this.#held.retryAt > this.wallNow())
-      throw new RateLimitError(this.#held.retryAt, 'secondary');
+    this.#open(Math.max(this.#held, this.#other));
     const data = await this.query({
       query: `query($id:ID!){rateLimit{cost} node(id:$id){... on IssueComment{
      id fullDatabaseId body author{__typename login} issue{number} repository{nameWithOwner}

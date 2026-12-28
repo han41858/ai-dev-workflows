@@ -374,8 +374,10 @@ for (const kind of ['명시적 거절', '응답 유실', '2차 한도 거절'])
       receipt,
       mutations = 0,
       clock = Date.now();
-    const sent = [];
+    const sent = [],
+      after = [];
     repo.list = async (p, ...a) => {
+      if (limited) after.push(p);
       if (limited) throw limit(false);
       if (p.includes('/runs?created=')) return [];
       if (p.startsWith('/issues?'))
@@ -390,6 +392,7 @@ for (const kind of ['명시적 거절', '응답 유실', '2차 한도 거절'])
         if (armed && slow) throw limit(true, 'secondary');
         if (!armed) return void sent.push(b.inputs);
       }
+      if (limited) after.push(p);
       if (limited) throw limit(!!m && m !== 'GET');
       if (b?.body?.startsWith('<!-- ai-v3-dispatch:'))
         return (receipt = {
@@ -417,6 +420,8 @@ for (const kind of ['명시적 거절', '응답 유실', '2차 한도 거절'])
     await assert.rejects(scan(start), slow ? { kind: 'secondary' } : undefined);
     limited = armed = false;
     assert.equal(mutations, lost || slow ? 0 : 1);
+    if (slow) assert.deepEqual(after, []);
+    if (slow) assert.match(receipt.body, /^<!-- ai-v3-dispatch:7:[0-9a-f]{64} -->/);
     if (lost || slow) {
       await assert.rejects(scan(start + later + 1000), { code: 'dispatch_incomplete' });
       assert.match(notes.join(), /dispatch_stalled/);

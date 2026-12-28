@@ -267,7 +267,8 @@ async function reserveDispatch(repo: GitHub, id: number, token: string, now: num
   );
   requireThat(saved?.body === body, 'dispatch_record', '후속 요청 기록을 확인하세요.');
   return async (limit: RateLimitError) => {
-    repo.hold(limit);
+    // A secondary refusal forbids every further request until then. The reservation stays.
+    if (limit.kind === 'secondary' && limit.retryAt > repo.wallNow()) throw limit;
     const waiting =
       prefix + 'retry-' + limit.retryAt + ' -->\nGitHub 한도 초기화 후 다시 대조합니다.';
     try {
@@ -276,8 +277,6 @@ async function reserveDispatch(repo: GitHub, id: number, token: string, now: num
       if (row.length === 1 && row[0].id === saved.id && positive(saved.id))
         await repo.call('/issues/comments/' + saved.id, 'PATCH', { body: waiting });
     } catch (error) {
-      // A secondary refusal also covers GraphQL. Keep its own retry time for the caller.
-      if (!primaryLimit(limit)) throw limit;
       if (!primaryLimit(error) || !positive(saved.id) || !saved.node_id) throw error;
       // The receipt read back above identifies the comment. GraphQL has its own quota.
       await repo.replaceComment(saved.node_id, saved.id, id, body, waiting).catch(() => {
