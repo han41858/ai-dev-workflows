@@ -427,8 +427,9 @@ export class Development {
       let final;
       try {
         const changes = edit(work.dir, edits, c);
+        const previous = s.head ? checkedPaths(work, c, s.base!, s.head) : [];
         final = work.withBaseline(s.base!, (dir) =>
-          validate(work.dir, changes, c, this.hooks.runner, dir, this.captureFormat),
+          validate(work.dir, changes, c, this.hooks.runner, dir, this.captureFormat, previous),
         );
       } catch (error) {
         if (

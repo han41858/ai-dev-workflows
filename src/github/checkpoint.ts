@@ -204,7 +204,8 @@ function pending(intent: Intent): Intent {
 function formatEvidence(s: State) {
   const f = s.formatProof;
   if (!f || f.scope !== s.validated) return;
-  const { total, files } = f.run;
+  const { total, files, skipped } = f.run;
+  valid(skipped === undefined || typeof skipped === 'boolean');
   valid(
     Number.isSafeInteger(total) &&
       total >= 0 &&
@@ -215,7 +216,9 @@ function formatEvidence(s: State) {
     scope: f.scope,
     run: {
       total,
-      files: files.map(({ id, printWidth, source }) => {
+      skipped,
+      files: files.map(({ id, targeted, printWidth, source }) => {
+        valid(targeted === undefined || typeof targeted === 'boolean');
         valid(
           typeof id === 'string' &&
             /^[a-f0-9]{64}$/.test(id) &&
@@ -225,7 +228,7 @@ function formatEvidence(s: State) {
                 positive(printWidth) &&
                 printWidth <= 99999),
         );
-        return { id, printWidth, source };
+        return { id, targeted, printWidth, source };
       }),
     },
   };

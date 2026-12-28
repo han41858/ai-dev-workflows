@@ -324,6 +324,7 @@ export function validate(
   runner: Runner = docker,
   baseDir = dir,
   onFormat?: (run: FormatRun) => void,
+  previous: string[] = [],
 ) {
   for (const [path, value] of changes) {
     requireEditable(path, c);
@@ -340,7 +341,7 @@ export function validate(
     apply(candidate, changes);
     const changed = [...changes].filter(([, v]) => v !== null).map(([p]) => p);
     const fingerprints = new Map(files(candidate).map((p) => [p, fingerprint(join(candidate, p))]));
-    const evidence = onFormat && formatRun(candidate, changed, fingerprints, c);
+    const evidence = onFormat && formatRun(candidate, changed, fingerprints, c, previous);
     if (changed.length) {
       const check = runner(candidate, c.image, c.format, changed, true);
       if (!check.ok) throw checkFailure(c.format.name, check);

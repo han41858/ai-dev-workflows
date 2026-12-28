@@ -5,7 +5,7 @@ import { allowed, hash, safePath, type Policy } from './policy.ts';
 // Only literal invocations are described. Never run config code or echo arbitrary shell text.
 function command(s: string) {
   const m =
-    /^(?:\.\/node_modules\/\.bin\/)?prettier ((?:--(?:write|check|print-width(?:=| )[1-9]\d{0,4}|config(?:=| )[a-zA-Z0-9._/-]+) )+)"\$@"$/.exec(
+    /^(?:npx |\.\/node_modules\/\.bin\/)?prettier ((?:--(?:write|check|print-width(?:=| )[1-9]\d{0,4}|config(?:=| )[a-zA-Z0-9._/-]+) )+)"\$@"$/.exec(
       s,
     );
   if (!m) return;
@@ -63,18 +63,34 @@ function widthFor(config: any, file: string) {
   }
   return valid(width) ? width : undefined;
 }
-type Entry = { id: string; printWidth: number | null; source: 'command' | 'json' | 'unknown' };
-export type FormatRun = { total: number; files: Entry[] };
+type Entry = {
+  id: string;
+  targeted?: boolean;
+  printWidth: number | null;
+  source: 'command' | 'json' | 'unknown';
+};
+export type FormatRun = { total: number; skipped?: boolean; files: Entry[] };
 export function formatRun(
   dir: string,
   paths: string[],
   all: ReadonlyMap<string, unknown>,
   c: Policy,
+  previous: string[] = [],
 ): FormatRun {
   const cmd = command(c.format.command);
   const cache = new Map<string, unknown>();
+  function configAt(path: string) {
+    if (!safePath(path) || !all.has(path)) return;
+    if (!allowed(path, c) && !c.reviewReadOnly?.includes(path)) return;
+    if (!cache.has(path)) {
+      const name = join(dir, path);
+      if (statSync(name).size > 32768) return;
+      cache.set(path, JSON.parse(readFileSync(name, 'utf8')));
+    }
+    return cache.get(path);
+  }
   function resolve(file: string) {
-    if (!cmd) return;
+    if (!cmd || all.has('.prettierignore') || all.has('.gitignore')) return;
     if (valid(cmd.width)) return { printWidth: cmd.width, source: 'command' as const };
     let path = cmd.config;
     if (!path) {
@@ -94,7 +110,13 @@ export function formatRun(
           ]),
         ]
           .map((p) => join(d, p))
-          .filter((p) => all.has(p));
+          .filter((p) => {
+            if (!all.has(p)) return false;
+            if (basename(p) !== 'package.json') return true;
+            const pkg = configAt(p);
+            if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) return true;
+            return Object.hasOwn(pkg, 'prettier');
+          });
         if (candidates.length) {
           if (candidates.length !== 1) return;
           path = candidates[0];
@@ -103,40 +125,41 @@ export function formatRun(
         if (d === '.') return;
       }
     }
-    if (
-      !safePath(path) ||
-      !all.has(path) ||
-      (!allowed(path, c) && !c.reviewReadOnly?.includes(path)) ||
-      (!['.prettierrc', 'package.json'].includes(basename(path)) && !path.endsWith('.json'))
-    )
-      return;
+    const name = basename(path);
+    if (!['.prettierrc', 'package.json'].includes(name) && !path.endsWith('.json')) return;
     const rel = relative(dirname(path), file);
     if (rel.startsWith('../')) return;
-    if (!cache.has(path)) {
-      const name = join(dir, path);
-      if (statSync(name).size > 32768) return;
-      const data = JSON.parse(readFileSync(name, 'utf8'));
-      cache.set(path, basename(path) === 'package.json' && !cmd.config ? data.prettier : data);
+    const data = configAt(path);
+    const pkg = name === 'package.json' && !cmd.config;
+    if (pkg) {
+      if (!data || typeof data !== 'object' || !('prettier' in data)) return;
+      return fromJson(data.prettier, rel);
     }
-    const printWidth = widthFor(cache.get(path), rel);
+    return fromJson(data, rel);
+  }
+  function fromJson(config: unknown, rel: string) {
+    const printWidth = widthFor(config, rel);
     if (printWidth) return { printWidth, source: 'json' as const };
   }
+  const targets = new Set(paths);
+  const current = [...new Set([...paths, ...previous])].filter((path) => all.has(path));
   return {
-    total: paths.length,
-    files: paths.slice(0, 32).map((path) => {
-      const id = hash(path);
+    total: current.length,
+    skipped: paths.length === 0,
+    files: current.slice(0, 32).map((path) => {
+      const entry = { id: hash(path), targeted: targets.has(path) };
       try {
         const width = resolve(path);
-        if (width) return { id, ...width };
+        if (width) return { ...entry, ...width };
       } catch {
         /* Unknown settings cannot decide a review. */
       }
-      return { id, printWidth: null, source: 'unknown' };
+      return { ...entry, printWidth: null, source: 'unknown' };
     }),
   };
 }
 export const formatGuide =
-  'candidateValidation.format은 해당 base와 head 검증에서 실행한 포맷 단계입니다. files의 경로만 이번 실행의 대상이며 printWidth는 권장 폭입니다. 미확인 설정은 80자 등 임의의 기본값으로 가정하지 마세요. 서식 차단에는 실제 적용 규칙과 위반 근거가 필요합니다. 선호는 권고로 남기고 기능 결함과 별도 명시 규칙 위반은 독립적으로 검사하세요.';
+  'candidateValidation.format은 해당 base와 head 검증에서 실행한 포맷 단계입니다. targeted는 이번 명령에 전달한 경로인지 표시하며 개별 파일 처리 성공을 보증하지 않습니다. printWidth는 권장 폭입니다. 미확인 설정은 80자 등 임의의 기본값으로 가정하지 마세요. 서식 차단에는 실제 적용 규칙과 위반 근거가 필요합니다. 선호는 권고로 남기고 기능 결함과 별도 명시 규칙 위반은 독립적으로 검사하세요.';
 export function describeFormat(c: Policy, run: FormatRun | undefined, paths: string[]) {
   const names = new Map(paths.map((p) => [hash(p), p]));
   const files =
@@ -146,8 +169,8 @@ export function describeFormat(c: Policy, run: FormatRun | undefined, paths: str
   return {
     name: c.format.name,
     command: command(c.format.command)?.tool ?? null,
-    result: !run ? 'unknown' : run.total ? 'passed' : 'skipped',
+    result: !run ? 'unknown' : run.skipped || !run.total ? 'skipped' : 'passed',
     files,
-    omitted: run ? run.total - files.length : undefined,
+    omitted: run ? paths.length - files.length : undefined,
   };
 }

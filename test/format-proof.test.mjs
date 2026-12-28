@@ -72,7 +72,7 @@ test('임의 래퍼와 옵션은 미확인이고 실패한 포맷은 리뷰까�
   assert.equal(g.local.prCount, 0);
 });
 
-test('포맷 통과 뒤에도 기능 결함을 반영하고 새 HEAD의 대상만 재리뷰한다', async (t) => {
+async function rereview(t, other) {
   const f = setup(t, 'prettier --write --print-width=100 "$@"');
   f.rt.config.modelProfile = 'balanced';
   let review = 0;
@@ -99,7 +99,9 @@ test('포맷 통과 뒤에도 기능 결함을 반영하고 새 HEAD의 대상�
     if (review)
       return {
         ...r,
-        edits: [{ path: 'src/sum.mjs', before: '(a, b) => a - b', after: '(a, b = 0) => a - b' }],
+        edits: other
+          ? [{ path: 'src/other.mjs', before: null, after: 'export const other = 1;\n' }]
+          : [{ path: 'src/sum.mjs', before: '(a, b) => a - b', after: '(a, b = 0) => a - b' }],
       };
     return r;
   };
@@ -111,6 +113,22 @@ test('포맷 통과 뒤에도 기능 결함을 반영하고 새 HEAD의 대상�
   const { evidence, usage } = await f.read();
   assert.equal(evidence.formatProof.scope, evidence.reviewed);
   assert.equal(usage.repairs, 1);
+  return second.format;
+}
+test('포맷 통과 뒤에도 기능 결함을 반영하고 새 HEAD의 대상만 재리뷰한다', async (t) => {
+  const format = await rereview(t, false);
+  assert.equal(format.files[0].targeted, true);
+});
+test('재리뷰는 이전 파일의 폭과 이번 포맷 대상 여부를 구분한다', async (t) => {
+  const format = await rereview(t, true);
+  assert.equal(format.omitted, 0);
+  assert.deepEqual(
+    format.files.map((x) => [x.path, x.printWidth, x.targeted]),
+    [
+      ['src/other.mjs', 100, true],
+      ['src/sum.mjs', 100, false],
+    ],
+  );
 });
 test('동적 설정과 보호된 설정을 실행하거나 추측하지 않는다', async (t) => {
   const f = setup(t, 'prettier --write "$@"');
@@ -123,4 +141,26 @@ test('동적 설정과 보호된 설정을 실행하거나 추측하지 않는�
     execFileSync('git', args, { cwd: f.local.dir });
   await f.run();
   assert.equal(f.requests[0].format.files[0].printWidth, null);
+});
+
+test('npx 실행에서 설정 없는 package.json은 건너뛰고 제외 가능성은 추정하지 않는다', async (t) => {
+  for (const ignore of [false, true]) {
+    const f = setup(t, 'npx prettier --write "$@"');
+    const paths = ['package.json', '.prettierrc'];
+    if (ignore) paths.push('.prettierignore');
+    f.rt.config.reviewReadOnly = paths;
+    f.rt.config.protect.push(...paths);
+    writeFileSync(f.local.dir + '/package.json', '{"name":"sample"}');
+    writeFileSync(f.local.dir + '/.prettierrc', '{"printWidth":100}');
+    if (ignore) writeFileSync(f.local.dir + '/.prettierignore', 'src/sum.mjs\n');
+    for (const args of [
+      ['add', ...paths],
+      ['commit', '-qm', 'formatter'],
+    ])
+      execFileSync('git', args, { cwd: f.local.dir });
+    await f.run();
+    const format = f.requests[0].format;
+    assert.equal(format.files[0].targeted, true);
+    assert.equal(format.files[0].printWidth, ignore ? null : 100);
+  }
 });
