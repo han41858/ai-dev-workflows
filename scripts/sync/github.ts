@@ -53,7 +53,7 @@ export function api(token: string, write = false): Api {
     }
     if (data === null || typeof data !== 'object')
       throw new GitHubFailure('invalid-response', operation, 'body');
-    if (!complete(operation, data))
+    if (!complete(operation, path, data))
       throw new GitHubFailure('invalid-response', operation, 'fields');
     return data;
   }
@@ -135,10 +135,21 @@ export async function source(
       ),
       'source-ci-pending',
     );
-    assert(run.conclusion === 'success', 'source-ci');
-    const { jobs } = await get(path + 'actions/runs/' + run.id + '/jobs');
+    assert(run.status === 'completed' && run.conclusion === 'success', 'source-ci');
+    const { jobs, total_count: total } = await get(
+      path + 'actions/runs/' + run.id + '/jobs?per_page=100',
+    );
+    // The same evidence as a product check: the whole list, with one job of this run,
+    // this attempt and this commit. A new run of one commit starts again at attempt 1.
+    const required = jobs.filter((j: any) => j.name === job);
     assert(
-      jobs.some((j: any) => j.name === job && j.conclusion === 'success'),
+      total === jobs.length &&
+        required.length === 1 &&
+        required[0].status === 'completed' &&
+        required[0].conclusion === 'success' &&
+        required[0].head_sha === sha &&
+        required[0].run_id === run.id &&
+        required[0].run_attempt === run.run_attempt,
       'source-ci',
     );
   }

@@ -22,6 +22,7 @@ const pull = (v: any) =>
   positive(v.number) &&
   ['open', 'closed'].includes(v.state) &&
   flag(v.draft) &&
+  time(v.created_at) &&
   exact(v.head?.ref) &&
   isSha(v.head.sha) &&
   exact(v.base?.ref) &&
@@ -43,12 +44,30 @@ const mergedPull = (v: any) =>
   exact(v.base.repo?.full_name) &&
   (v.merged_at === null || (time(v.merged_at) && isSha(v.merge_commit_sha)));
 
-// A null status is a run that has not completed, which already counts as waiting.
-const runs = (v: any) => list(v.workflow_runs, (r) => r.status === null || exact(r.status));
+// Only a completed run or job has a conclusion. Any other pair would let unfinished work count
+// as a success, or a finished one as still running. A null status has not completed.
+const progress = (v: any) =>
+  v.status === 'completed'
+    ? exact(v.conclusion)
+    : (v.status === null || exact(v.status)) && v.conclusion === null;
+// The ID and the attempt select the jobs that are read next.
+const runs = (v: any) =>
+  list(
+    v.workflow_runs,
+    (r) =>
+      progress(r) &&
+      positive(r.id) &&
+      positive(r.run_attempt) &&
+      isSha(r.head_sha) &&
+      time(r.created_at) &&
+      (!Array.isArray(r.pull_requests) || list(r.pull_requests, (p) => positive(p.number))),
+  );
 
-const contracts: Record<string, (v: any) => boolean> = {
+const contracts: Record<string, (v: any, path: string) => boolean> = {
   identify: (v) => exact(v.login) && exact(v.type),
-  'list-repos': (v) => list(Array.isArray(v) ? v : v.repositories, repository),
+  // A user token lists repositories directly, an installation token inside an object.
+  'list-repos': (v, path) =>
+    path.startsWith('user/') ? list(v, repository) : list(v.repositories, repository),
   'read-repo': (v) => exact(v.name) && exact(v.default_branch),
   'list-pulls': (v) => list(v, pull),
   'read-pull': onePull,
@@ -65,7 +84,15 @@ const contracts: Record<string, (v: any) => boolean> = {
   'read-commit': (v) => isSha(v.tree?.sha),
   'read-tree': (v) =>
     flag(v.truncated) &&
-    list(v.tree, (e) => named(e.path) && exact(e.mode) && exact(e.type) && isSha(e.sha)),
+    list(
+      v.tree,
+      (e) =>
+        named(e.path) &&
+        exact(e.mode) &&
+        exact(e.type) &&
+        isSha(e.sha) &&
+        (e.type !== 'blob' || Number.isSafeInteger(e.size)),
+    ),
   'read-blob': (v) => text(v.content) && exact(v.encoding) && Number.isSafeInteger(v.size),
   'branch-rules': (v) =>
     list(
@@ -76,7 +103,16 @@ const contracts: Record<string, (v: any) => boolean> = {
     ),
   'list-runs': runs,
   'list-workflow-runs': runs,
-  'list-jobs': (v) => list(v.jobs),
+  'list-jobs': (v) =>
+    list(
+      v.jobs,
+      (j) =>
+        named(j.name) &&
+        progress(j) &&
+        isSha(j.head_sha) &&
+        positive(j.run_id) &&
+        positive(j.run_attempt),
+    ),
   'create-tree': (v) => isSha(v.sha),
   'create-commit': (v) => isSha(v.sha),
   'create-ref': reference,
@@ -84,7 +120,7 @@ const contracts: Record<string, (v: any) => boolean> = {
   'create-pull': pull,
   'merge-pull': (v) => v.merged === true && isSha(v.sha),
 };
-export function complete(operation: string, value: unknown) {
+export function complete(operation: string, path: string, value: unknown) {
   if (value === null || typeof value !== 'object') return false;
-  return contracts[operation]?.(value) ?? true;
+  return contracts[operation]?.(value, path) ?? true;
 }

@@ -95,6 +95,7 @@ async function received(get: Api, repo: string, tip: Tip, since: string) {
         (j: any) =>
           j.name === '개발 및 독립 리뷰' &&
           j.head_sha === tip.sha &&
+          j.run_id === run.id &&
           j.run_attempt === run.run_attempt &&
           j.steps?.some(
             (st: any) => st.name === '자동 대조 인계 수신' && st.conclusion === 'success',
