@@ -36,9 +36,9 @@
     "edits": 40,
     "idleTimeout": 90000,
     "requestTimeout": 300000,
-    "requests": 55,
-    "repairs": 4,
-    "stageRepairs": 2,
+    "requests": 160,
+    "repairs": 6,
+    "stageRepairs": 3,
     "refreshes": 2,
     "attempts": 10,
     "minutes": 65

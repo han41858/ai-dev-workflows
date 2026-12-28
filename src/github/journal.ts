@@ -146,6 +146,13 @@ export function display(s: State, limits?: Limits) {
   const counts =
     '요청 ' +
     of('requests', limits?.requests) +
+    (limits && s.models?.profile === 'quality'
+      ? ' · 잔여 ' +
+        requestsLeft(s, limits) +
+        '회 · 보완과 병렬 재리뷰 최소 ' +
+        requiredRepairRequests(s.models) +
+        '회'
+      : '') +
     (limits ? ' · 개발 실행 ' + of('development_runs', limits.attempts) : '') +
     ' · 보완 ' +
     of('repairs', limits?.repairs) +

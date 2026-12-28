@@ -21,6 +21,7 @@ import {
   charge,
   chargeRepair,
   modelTurnsLeft,
+  requiredRepairRequests,
   requireModelBudget,
   hash,
   Halt,
@@ -180,8 +181,20 @@ export class Development {
       request: hooks.request ?? fetch,
       usageTracker: this.usage,
       log: () => {},
-      turnsLeft: (role: string) =>
-        Math.floor(modelTurnsLeft(s, limits, role) / (this.parallel?.active ?? 1)),
+      turnsLeft: (role: string) => {
+        const left = modelTurnsLeft(s, limits, role);
+        const active = this.parallel?.active ?? 1;
+        // Ask for a verdict before optional tool calls consume the next repair.
+        // A required correction or transport retry still uses the real shared cap.
+        const reserve =
+          role === 'review' &&
+          s.models?.profile === 'quality' &&
+          (s.counts.repairs ?? 0) < limits.repairs
+            ? requiredRepairRequests(s.models)
+            : 0;
+        const available = left >= active + reserve ? left - reserve : left;
+        return Math.floor(available / active);
+      },
       beforeCall: async (_role: string, _input: string, tools: boolean, step: Step) => {
         const attempt = { step, tools };
         if (this.parallel) return this.parallel.before.join(attempt, this.parallel.active);

@@ -625,6 +625,16 @@ for (const first of [true, false]) {
     },
   );
 }
+test('quality는 병렬 리뷰에서 다음 보완과 양쪽 재리뷰를 위한 최소 세 요청을 남긴다', async (t) => {
+  const f = balanced(t, [undefined, block, undefined, (r) => edit(r, 'earth')]);
+  f.rt.config.modelProfile = 'quality';
+  f.rt.config.limits.requests = 6;
+  assert.equal((await f.run()).action, 'queue_merge');
+  assert.equal(f.sent.length, 6);
+  assert.match(f.local.comment.body, /잔여 0회 · 보완과 병렬 재리뷰 최소 3회/);
+  for (const s of f.sent.slice(1)) assert.equal(JSON.parse(s.body).tool_choice, 'none');
+});
+
 test('quality는 두 리뷰의 예산을 먼저 확보하고 재리뷰 예산이 없으면 보완하지 않는다', async (t) => {
   const f = balanced(t, [undefined, block]);
   f.rt.config.modelProfile = 'quality';
