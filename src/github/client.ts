@@ -443,7 +443,8 @@ export function botComments(rows: Json[], marked: (body: string) => boolean) {
   return rows.filter((row) => {
     valid(typeof row.body === 'string');
     if (!marked(row.body)) return false;
-    valid(typeof row.user?.login === 'string');
+    // Never trim: a damaged name is neither the bot nor proof of another author.
+    valid(typeof row.user?.login === 'string' && /^[\w-]+(?:\[bot\])?$/.test(row.user.login));
     if (row.user.login !== 'github-actions[bot]') return false;
     valid(positive(row.id));
     return true;
