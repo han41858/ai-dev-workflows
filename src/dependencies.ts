@@ -18,6 +18,8 @@ const undecorated = (content: string) =>
     .trim();
 // One strikethrough around the whole content withdraws the line.
 const withdrawn = /^[*_]*(~~?)(?![\s~])[^~]*[^\s~\\]\1[*_]*$/;
+// A comment on one line is hidden from readers, such as guidance in an issue template.
+const comment = /^<!--(?:(?!-->).)*-->$/;
 const sectionName = /^선행\s*(?:이슈|PR)\s*[:：]?$/i;
 const mention = /[#＃]\d|\/(?:issues|pull)\/\d/;
 const label = /^선행\s*(?:이슈|PR)/i;
@@ -64,11 +66,11 @@ export function references(issue: Json) {
       sections.push({ depth, count: named ? Number(struck) : undefined });
       if (named) continue;
     }
-    if (struck) continue;
+    if (struck || comment.test(content)) continue;
     const found = label.exec(plain);
     if (!found) {
-      // Under the heading, after a sentence about predecessors or beside the label, any reference may name a
-      // predecessor. Prose cannot be told apart reliably, so it needs a declaration or a heading.
+      // Under the heading, after a sentence about predecessors or beside the label, any
+      // reference may name a predecessor. Prose cannot be told apart reliably, so it halts.
       requireThat(
         !mention.test(plain) ||
           (explained === undefined &&
