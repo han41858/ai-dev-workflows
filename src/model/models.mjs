@@ -6,7 +6,13 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { Halt } from '../policy.ts';
 const agents = { codex: { name: 'Codex' }, claude: { name: 'Claude' } };
 const modelVariables = { codex: 'AI_CODEX_MODEL', claude: 'AI_CLAUDE_MODEL' };
-class FormatError extends Error {}
+class FormatError extends Error {
+  // One of the fixed types in result-error.ts.
+  constructor(message, type = 'invalid_fields') {
+    super(message);
+    this.type = type;
+  }
+}
 
 const object = (properties) => ({
   type: 'object',
@@ -130,7 +136,10 @@ function claudeAssistantContent(blocks) {
       case 'redacted_thinking':
         return [block];
       default:
-        throw new FormatError('Claude 도구 호출에 지원하지 않는 응답 블록이 있습니다.');
+        throw new FormatError(
+          'Claude 도구 호출에 지원하지 않는 응답 블록이 있습니다.',
+          'invalid_response',
+        );
     }
   });
 }
@@ -186,6 +195,17 @@ export function validateDevelopment(value, maxEdits) {
   )
     throw new FormatError('개발 결과의 제목은 GitMoji와 한국어를 포함한 저장소 형식이어야 합니다.');
   return value;
+}
+
+// Net changes across edits are only known after they are applied. The engine checks those.
+function requireChange(edits) {
+  if (!edits.length)
+    throw new FormatError('completed로 제출했지만 적용할 편집이 없습니다.', 'empty_edits');
+  if (edits.every(({ before, after }) => before === after))
+    throw new FormatError(
+      'completed로 제출한 모든 편집이 내용을 바꾸지 않습니다.',
+      'no_effective_change',
+    );
 }
 
 export function createModels({
@@ -260,6 +280,8 @@ export function createModels({
       const meter = inputMeter(context, ++runSequence);
       let corrected = false;
       let correcting = false;
+      // The response error that no later valid response has settled yet.
+      let unresolved;
       let requiredStatus;
       let originalFindings = [];
       let nextMessage = context;
@@ -271,9 +293,10 @@ export function createModels({
         edits: submitted.length,
         paths: [...new Set(submitted.map(({ path }) => path))],
       });
-      const invalidResult = (message) =>
+      const invalidResult = ({ message, type }) =>
         Object.assign(
           new Halt('invalid_result', message),
+          { resultError: type },
           mode === 'development' ? { progress: progress() } : {},
         );
       const isCodex = agent === 'codex';
@@ -467,10 +490,11 @@ export function createModels({
           if (isCodex) {
             const output = data.output ?? [];
             if (data.status !== 'completed')
-              throw new FormatError('Codex 응답이 완료되지 않았습니다.');
+              throw new FormatError('Codex 응답이 완료되지 않았습니다.', 'invalid_response');
             const calls = output.filter(({ type }) => type === 'function_call');
             if (calls.length) {
-              if (finalOutput) throw new FormatError('최종 요청에서 도구를 호출했습니다.');
+              if (finalOutput)
+                throw new FormatError('최종 요청에서 도구를 호출했습니다.', 'invalid_response');
               meter.response(output);
               input.push(
                 ...output,
@@ -502,10 +526,14 @@ export function createModels({
               });
             };
             if (data.stop_reason === 'tool_use') {
-              if (finalOutput) throw new FormatError('최종 요청에서 도구를 호출했습니다.');
+              if (finalOutput)
+                throw new FormatError('최종 요청에서 도구를 호출했습니다.', 'invalid_response');
               const calls = output.filter(({ type }) => type === 'tool_use');
               if (!calls.length)
-                throw new FormatError('Claude 도구 호출 응답에 실행할 도구가 없습니다.');
+                throw new FormatError(
+                  'Claude 도구 호출 응답에 실행할 도구가 없습니다.',
+                  'invalid_response',
+                );
               remember();
               input.push({
                 role: 'user',
@@ -518,7 +546,7 @@ export function createModels({
               continue;
             }
             if (data.stop_reason !== 'end_turn')
-              throw new FormatError('Claude 응답이 완료되지 않았습니다.');
+              throw new FormatError('Claude 응답이 완료되지 않았습니다.', 'invalid_response');
             text = output
               .filter(({ type }) => type === 'text')
               .map(({ text }) => text)
@@ -541,7 +569,10 @@ export function createModels({
                   ),
               )
             )
-              throw new FormatError('형식 교정에서 기존 중단 결정과 리뷰 지적을 보존해야 합니다.');
+              throw new FormatError(
+                '형식 교정에서 기존 중단 결정과 리뷰 지적을 보존해야 합니다.',
+                'status_changed',
+              );
             if (mode === 'development' && result.status !== 'needs_human') {
               const total = submitted.length + result.edits.length;
               if (total > limits.edits)
@@ -549,8 +580,11 @@ export function createModels({
                   `누적 edits ${total}개 제출(이전 중간 제출 ${submitted.length}개 포함), 최대 ${limits.edits}개입니다. 이번 응답의 편집만 다시 제출하세요.`,
                 );
             }
-            if (result.status === 'completed' && submitted.length)
-              return { ...result, edits: [...submitted, ...result.edits] };
+            if (mode === 'development' && result.status === 'completed') {
+              const edits = [...submitted, ...result.edits];
+              requireChange(edits);
+              return { ...result, edits };
+            }
             if (result.status !== 'in_progress') return result;
           } catch (error) {
             if (error instanceof Halt || !(error instanceof FormatError)) throw error;
@@ -560,9 +594,10 @@ export function createModels({
               (mode === 'review' &&
                 !['pass', 'changes_requested', 'needs_human'].includes(value?.status))
             )
-              throw invalidResult(error.message);
+              throw invalidResult(error);
             corrected = true;
             correcting = true;
+            unresolved = error.type;
             if (value?.status === 'needs_human' || value?.status === 'changes_requested')
               requiredStatus = value.status;
             const findings = Array.isArray(value?.findings) ? value.findings : [];
@@ -582,7 +617,9 @@ export function createModels({
             )
               requiredStatus = 'changes_requested';
             const correction = requiredStatus ? ` 상태는 ${requiredStatus}로 유지하세요.` : '';
-            nextMessage = `출력 형식만 수정하세요. ${error.message}${correction} 기존 리뷰 지적은 모두 유지하세요.`;
+            nextMessage = ['empty_edits', 'no_effective_change'].includes(error.type)
+              ? `${error.message} 이 응답은 적용되지 않았습니다. previousCandidate가 있으면 이전 후보의 편집도 적용되지 않았습니다. 실제로 내용을 바꾸는 편집을 제출하세요. 변경이 필요 없다고 판단하거나 근거가 부족하면 needs_human을 반환하고 reasonDetailCode를 선택하세요.`
+              : `출력 형식만 수정하세요. ${error.message}${correction} 기존 리뷰 지적은 모두 유지하세요.`;
             meter.correction(nextMessage);
             remember();
             continue;
@@ -596,6 +633,7 @@ export function createModels({
               ),
               { progress: progress() },
             );
+          unresolved = undefined;
           if (value.edits.length) {
             submitted.push(...value.edits);
             submissions++;
@@ -613,7 +651,14 @@ export function createModels({
           mode === 'development' ? { progress: progress() } : {},
         );
       } catch (error) {
-        if (error instanceof FormatError) throw invalidResult(error.message);
+        if (error instanceof FormatError) throw invalidResult(error);
+        // A limit can stop the correction. Keep the limit code and say what was left uncorrected.
+        if (
+          unresolved &&
+          error instanceof Halt &&
+          ['budget_exhausted', 'input_limit', 'output_limit'].includes(error.code)
+        )
+          error.resultError = unresolved;
         throw error;
       }
     },
@@ -624,7 +669,7 @@ function parseJSON(text) {
   try {
     return JSON.parse(text);
   } catch {
-    throw new FormatError('AI가 유효한 JSON을 반환하지 않았습니다.');
+    throw new FormatError('AI가 유효한 JSON을 반환하지 않았습니다.', 'invalid_json');
   }
 }
 

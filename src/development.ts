@@ -243,7 +243,7 @@ export class Development {
       (cut ? '잘린 응답에서 ' : '') +
       '확인할 수 없습니다.' +
       (invalid
-        ? ' 응답 형식 오류 원인을 확인한 뒤 수동 재개하세요.'
+        ? ' 응답 오류 유형과 원인을 확인한 뒤 수동 재개하세요.'
         : /나누어/.test(error.message)
           ? ''
           : ' 이슈를 독립적으로 검증 가능한 단위로 나누어 각각 다시 승인하세요.') +
@@ -331,10 +331,16 @@ export class Development {
         failed = { edits, diagnosis: error.message };
         continue;
       }
-      if (s.lastRepair?.result === 'pending') s.lastRepair.result = 'passed';
       const tree = work.tree(final);
       const prior = s.head ?? s.base!;
+      // A candidate without a net change is not a passed repair.
       requireThat(work.diff(prior, tree).length, 'no_change', '변경점이 없습니다.');
+      requireThat(
+        work.diff(s.base!, tree).length,
+        'empty_diff',
+        '기준과 같은 트리는 게시하지 않습니다.',
+      );
+      if (s.lastRepair?.result === 'pending') s.lastRepair.result = 'passed';
       s.title = safeText(result.title);
       s.summary = safeText(result.summary);
       requireThat(s.title && s.summary, 'invalid_title', '제목과 요약을 확인하세요.');

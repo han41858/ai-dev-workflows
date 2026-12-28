@@ -1,10 +1,12 @@
 import { allowed, budgetLabel, positive, requireThat, type Policy, type State } from '../policy.ts';
 import { publicModelText } from '../review-report.ts';
+import type { ResultError } from '../model/result-error.ts';
 
 export type LimitInput = {
   budget?: string;
   size?: number;
   limit?: number;
+  resultError?: ResultError;
   progress?: {
     submissions: number;
     edits: number;

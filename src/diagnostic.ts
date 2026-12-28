@@ -34,6 +34,7 @@ export function reportHalt(detail: {
   budget?: unknown;
   limit?: unknown;
   size?: unknown;
+  resultError?: string;
 }) {
   const count = (value: unknown) =>
     typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
@@ -51,6 +52,7 @@ export function reportHalt(detail: {
           : undefined,
       limit: count(detail.limit),
       size: count(detail.size),
+      resultError: detail.resultError,
     }),
   );
 }
