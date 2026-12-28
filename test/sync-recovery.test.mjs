@@ -488,3 +488,113 @@ test('전파 현황은 확인되지 않은 쓰기를 미반영이나 PR 없음�
     assert.match(render([row]).split('\n').at(-2), expected);
   }
 });
+
+test('손상된 리뷰 상태는 변경 요청 없음으로 읽지 않고 머지 전에 중단한다', async (t) => {
+  const review = (over) => ({ id: 1, user: { id: 17, login: 'reviewer' }, ...over });
+  const run = (over) =>
+    server(t, {
+      state: { tip: sha },
+      faults: { 'GET pulls/7/reviews': { before: () => Response.json([review(over)]) } },
+    });
+  for (const state of [
+    'CHANGES_REQUESTED ',
+    ' CHANGES_REQUESTED',
+    'changes_requested',
+    'UNKNOWN',
+    '',
+    null,
+    undefined,
+    ['CHANGES_REQUESTED'],
+    'constructor',
+  ]) {
+    const f = run({ state });
+    const { info } = await caught(merge(f.get, pending, src));
+    assert.deepEqual(
+      [info.code, info.operation, info.reason],
+      ['invalid-response', 'list-reviews', 'fields'],
+      JSON.stringify(state),
+    );
+    assert.equal(f.writes('PUT'), 0);
+  }
+  const requested = run({ state: 'CHANGES_REQUESTED' });
+  await assert.rejects(merge(requested.get, pending, src), { message: 'review-requested' });
+  assert.equal(requested.writes('PUT'), 0);
+  // A deleted account has no user, and a pending review decides nothing.
+  for (const over of [
+    { state: 'APPROVED' },
+    { state: 'COMMENTED', user: null },
+    { state: 'DISMISSED' },
+    { state: 'PENDING' },
+  ])
+    assert.equal(await merge(run(over).get, pending, src), true);
+});
+
+test('원본 머지 증거는 실제 머지 시각과 커밋이 있을 때만 인정한다', async (t) => {
+  const verify = (over) => {
+    const reply = (repo, merged) =>
+      Response.json([
+        {
+          merged_at: '2026-01-01T00:00:00Z',
+          merge_commit_sha: merged,
+          base: { ref: 'main', repo: { full_name: 'han41858/' + repo } },
+          ...over,
+        },
+      ]);
+    t.mock.method(globalThis, 'fetch', async (url) =>
+      String(url).includes('/ai-native/')
+        ? reply('ai-native', nativeSha)
+        : reply('ai-dev-workflows', engineSha),
+    );
+    return github.verifyMergedSources(api('token'), src);
+  };
+  await verify({});
+  for (const merged_at of [
+    'false',
+    '',
+    ' ',
+    true,
+    1,
+    {},
+    [],
+    undefined,
+    '2026-01-01',
+    '2026-02-30T00:00:00Z',
+    '2026-01-01T00:00:00Z ',
+  ]) {
+    const { info } = await caught(verify({ merged_at }));
+    assert.deepEqual([info.code, info.operation], ['invalid-response', 'source-pulls']);
+  }
+  for (const merge_commit_sha of [null, undefined, '', 'main', engineSha + ' '])
+    assert.equal((await caught(verify({ merge_commit_sha }))).info.operation, 'source-pulls');
+  await assert.rejects(verify({ merged_at: null }), { message: 'source-not-merged' });
+  await assert.rejects(verify({ merged_at: null, merge_commit_sha: null }), {
+    message: 'source-not-merged',
+  });
+});
+
+test('쓰기 대상에서 제외할 표시가 손상되면 대상으로 삼지 않는다', async (t) => {
+  const item = {
+    name: 'sample',
+    owner: { login: 'han41858' },
+    size: 1,
+    archived: false,
+    disabled: false,
+    fork: false,
+  };
+  const list = (over) => {
+    t.mock.method(globalThis, 'fetch', async () => Response.json([{ ...item, ...over }]));
+    return github.targets(api('token'), true);
+  };
+  assert.deepEqual(await list({}), ['sample']);
+  assert.deepEqual(await list({ archived: true }), []);
+  for (const over of [
+    { archived: undefined },
+    { archived: null },
+    { disabled: 'true' },
+    { fork: undefined },
+    { size: null },
+    { size: '0' },
+    { name: 'ai-native ' },
+  ])
+    assert.equal((await caught(list(over))).info.operation, 'list-repos', JSON.stringify(over));
+});

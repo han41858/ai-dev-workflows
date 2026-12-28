@@ -5,57 +5,71 @@ import { isSha, positive } from '../../src/policy.ts';
 const object = (v: any) => !!v && typeof v === 'object' && !Array.isArray(v);
 const text = (v: any) => typeof v === 'string';
 const named = (v: any) => text(v) && v.trim() !== '';
+// Names compared exactly. Extra whitespace would make a match silently fail.
+const exact = (v: any) => named(v) && v === v.trim();
+const flag = (v: any) => typeof v === 'boolean';
+const time = (v: any) =>
+  text(v) &&
+  /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(v) &&
+  !Number.isNaN(Date.parse(v)) &&
+  new Date(v).toISOString().slice(0, 19) === v.slice(0, 19);
+const reviewStates = ['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED', 'PENDING'];
 const list = (v: any, valid: (item: any) => boolean = () => true) =>
   Array.isArray(v) && v.every((item) => object(item) && valid(item));
 const pull = (v: any) =>
   positive(v.number) &&
-  named(v.state) &&
-  typeof v.draft === 'boolean' &&
-  named(v.head?.ref) &&
+  ['open', 'closed'].includes(v.state) &&
+  flag(v.draft) &&
+  exact(v.head?.ref) &&
   isSha(v.head.sha) &&
-  named(v.base?.ref) &&
+  exact(v.base?.ref) &&
   isSha(v.base.sha);
 const onePull = (v: any) =>
   pull(v) &&
-  typeof v.merged === 'boolean' &&
-  (v.mergeable === null || typeof v.mergeable === 'boolean') &&
-  named(v.mergeable_state);
-const reference = (v: any) => named(v.ref) && isSha(v.object?.sha);
-const repository = (v: any) => named(v.name) && named(v.owner?.login);
+  flag(v.merged) &&
+  (v.mergeable === null || flag(v.mergeable)) &&
+  exact(v.mergeable_state);
+const reference = (v: any) => exact(v.ref) && isSha(v.object?.sha);
+// These flags exclude a repository from writes, so a missing one is not the same as false.
+const repository = (v: any) =>
+  exact(v.name) &&
+  exact(v.owner?.login) &&
+  Number.isSafeInteger(v.size) &&
+  [v.archived, v.disabled, v.fork].every(flag);
+const mergedPull = (v: any) =>
+  exact(v.base?.ref) &&
+  exact(v.base.repo?.full_name) &&
+  (v.merged_at === null || (time(v.merged_at) && isSha(v.merge_commit_sha)));
 
 // A null status is a run that has not completed, which already counts as waiting.
-const runs = (v: any) => list(v.workflow_runs, (r) => r.status === null || named(r.status));
+const runs = (v: any) => list(v.workflow_runs, (r) => r.status === null || exact(r.status));
 
 const contracts: Record<string, (v: any) => boolean> = {
-  identify: (v) => named(v.login) && named(v.type),
+  identify: (v) => exact(v.login) && exact(v.type),
   'list-repos': (v) => list(Array.isArray(v) ? v : v.repositories, repository),
-  'read-repo': (v) => named(v.name) && named(v.default_branch),
+  'read-repo': (v) => exact(v.name) && exact(v.default_branch),
   'list-pulls': (v) => list(v, pull),
   'read-pull': onePull,
-  'list-reviews': (v) => list(v, (r) => named(r.state)),
-  'source-pulls': (v) =>
-    list(
-      v,
-      (p) => named(p.base?.ref) && named(p.base.repo?.full_name) && p.merged_at !== undefined,
-    ),
+  'list-reviews': (v) => list(v, (r) => reviewStates.includes(r.state)),
+  'source-pulls': (v) => list(v, mergedPull),
   'read-head': (v) => isSha(v.sha),
   compare: (v) =>
-    named(v.status) &&
+    exact(v.status) &&
     Number.isSafeInteger(v.total_commits) &&
     list(v.files, (f) => named(f.filename)) &&
     list(v.commits, (c) => isSha(c.sha) && isSha(c.commit?.tree?.sha) && list(c.parents)),
-  'read-file': (v) => text(v.content) && named(v.encoding),
+  'read-file': (v) => text(v.content) && exact(v.encoding),
   'list-refs': (v) => list(v, reference),
   'read-commit': (v) => isSha(v.tree?.sha),
   'read-tree': (v) =>
-    typeof v.truncated === 'boolean' &&
-    list(v.tree, (e) => named(e.path) && named(e.mode) && named(e.type) && isSha(e.sha)),
-  'read-blob': (v) => text(v.content) && named(v.encoding) && Number.isSafeInteger(v.size),
+    flag(v.truncated) &&
+    list(v.tree, (e) => named(e.path) && exact(e.mode) && exact(e.type) && isSha(e.sha)),
+  'read-blob': (v) => text(v.content) && exact(v.encoding) && Number.isSafeInteger(v.size),
   'branch-rules': (v) =>
     list(
       v,
       (r) =>
-        named(r.type) &&
+        exact(r.type) &&
         (r.type !== 'required_status_checks' || list(r.parameters?.required_status_checks)),
     ),
   'list-runs': runs,
