@@ -7,24 +7,41 @@ import { mergedOnBase, reachable } from '../dependencies.ts';
 import { result as preview } from '../preview.ts';
 import { hash, isSha, requireThat, type State } from '../policy.ts';
 import type { Runtime } from '../session.ts';
-import type { Checkpoint } from '../github/checkpoint.ts';
+import { CheckpointJournal, type Checkpoint } from '../github/checkpoint.ts';
+import { prefetchIssues, readPulls, seed, Seeds, seedsOf } from '../github/batch.ts';
 
 import type { EngineTrace } from '../github/engine-trace.ts';
 export type Execution = Runtime & { trace?: EngineTrace; actor?: string; abandon?: string };
 
-// Scoped strictly to a single guard or current() observation; never shared across runs or writes.
+// Scoped strictly to a single guard, current() observation or dispatch scan; never shared across
+// runs or writes. A failed read is not kept, so one error cannot decide later issues of a scan.
 export function observationReader(api: GitHub): GitHub {
   const reads = new Map<string, Promise<Json | null>>();
   const lists = new Map<string, Promise<Json[]>>();
   const writers = new Map<string, Promise<boolean>>();
   const proxy = Object.create(api) as GitHub;
+  const seeds = new Seeds();
+  seed(proxy, seeds);
+  const firstPage = '?per_page=100&page=1';
+  const keep = <T>(map: Map<string, Promise<T>>, id: string, pending: Promise<T>) => {
+    map.set(id, pending);
+    pending.catch(() => map.delete(id));
+    return pending;
+  };
   proxy.call = async (path: string, method = 'GET', body?: unknown, optional = false) => {
     requireThat(method === 'GET' && body === undefined, 'api_contract', '읽기 전용 관측입니다.');
     const id = (optional ? 'optional:' : 'required:') + path;
     let pending = reads.get(id);
     if (!pending) {
-      pending = api.call(path, 'GET', undefined, optional);
-      reads.set(id, pending);
+      const rows = path.endsWith(firstPage) && seeds.lists.get(path.slice(0, -firstPage.length));
+      const known = rows || seeds.calls.get(path);
+      pending = keep(
+        reads,
+        id,
+        known !== undefined && (known || optional)
+          ? Promise.resolve(known)
+          : api.call(path, 'GET', undefined, optional),
+      );
     }
     return structuredClone(await pending);
   };
@@ -35,23 +52,56 @@ export function observationReader(api: GitHub): GitHub {
           const id = (key ?? '') + ':' + path;
           let pending = lists.get(id);
           if (!pending) {
-            pending = api.list(path, key);
-            lists.set(id, pending);
+            const known = key ? undefined : seeds.lists.get(path);
+            pending = keep(lists, id, known ? Promise.resolve(known) : api.list(path, key));
           }
           return structuredClone(await pending);
         };
   proxy.writer = (login: string) => {
     let pending = writers.get(login);
     if (!pending) {
-      pending =
+      pending = keep(
+        writers,
+        login,
         api.writer === GitHub.prototype.writer
           ? GitHub.prototype.writer.call(proxy, login)
-          : api.writer(login);
-      writers.set(login, pending);
+          : api.writer(login),
+      );
     }
     return pending;
   };
+  if (typeof api.closingPulls === 'function')
+    proxy.closingPulls = async (node: string) => {
+      const known = seeds.closing.get(node);
+      return known ? new Set(known) : api.closingPulls(node);
+    };
+  if (typeof api.lastEdit === 'function')
+    proxy.lastEdit = async (node: string) => {
+      const known = seeds.edits.get(node);
+      return known === undefined ? api.lastEdit(node) : known;
+    };
   return proxy;
+}
+
+// Read the PRs behind several signed records together. The record is verified again by completion().
+export async function prefetchPulls(
+  api: GitHub,
+  reader: GitHub,
+  issues: Json[],
+  key: string,
+  closing: boolean,
+) {
+  const seeds = seedsOf(reader);
+  if (!seeds) return;
+  const numbers: number[] = [];
+  for (const { number, node_id } of issues) {
+    if (!seeds.lists.has('/issues/' + number + '/comments')) continue;
+    const record = await new CheckpointJournal(reader, number, key).load().catch(() => undefined);
+    if (record?.evidence.pullNumber) numbers.push(record.evidence.pullNumber);
+    if (closing && record?.execution.status !== 'completed')
+      numbers.push(...(seeds.closing.get(node_id) ?? []));
+  }
+  await readPulls(api, numbers, seeds);
 }
 
 export async function current(
@@ -72,12 +122,14 @@ export async function current(
     options?.relationsOnly === true &&
     !record?.evidence.mergedSha &&
     record?.execution.status !== 'merged';
+  const seeds = seedsOf(repo);
   const o = await observe(
     repo,
     c,
     n,
     relationsOnly ? undefined : record?.evidence.pullNumber,
     !!record?.evidence.preview,
+    seeds && ((rows) => prefetchIssues(rt.repo, rows, seeds)),
   );
   requireThat(o.kind === 'observed', 'observation', 'GitHub 관측을 다시 확인하세요.');
   // A commit's contents are immutable. Only cache successful reads in this execution.
@@ -119,6 +171,14 @@ export async function current(
     pulls: number[] = [];
   const order = r.order.length ? hash(JSON.stringify([r.parent, r.order])) : undefined;
   let legacyIssue: number | undefined;
+  if (r.issues.length > 1)
+    await prefetchPulls(
+      rt.repo,
+      repo,
+      o.nodes.map((x) => x.issue).filter((x) => r.issues.includes(x.number)),
+      rt.key,
+      c.dependencies?.githubCompletion === true,
+    );
   for (const i of r.issues) {
     const result = await completion(
       repo,

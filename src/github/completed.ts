@@ -1,4 +1,5 @@
-import { RateLimitError, requireRest } from './rate-limit.ts';
+import { requireRest } from './rate-limit.ts';
+import { readIssues, type Seeds } from './batch.ts';
 import { type GitHub, has, type Json } from './client.ts';
 import { positive, Halt } from '../policy.ts';
 import { parseCheckpoint } from './checkpoint.ts';
@@ -46,7 +47,14 @@ function finished(item: Json, node: Json, repo: string, key: string) {
 
 // Limit the size of each reply. Large, incomplete or ambiguous threads are
 // handled by the ordinary paginated REST loader, as are single candidates.
-export async function completedIssues(api: GitHub, issues: Iterable<Json>, key: string) {
+// Active issues share the same replies, but only fill the scan's own observation.
+export async function completedIssues(
+  api: GitHub,
+  issues: Iterable<Json>,
+  key: string,
+  active: Json[] = [],
+  seeds?: Seeds,
+) {
   const done = new Set<number>();
   const candidates =
     !key || key.length < 32
@@ -61,28 +69,11 @@ export async function completedIssues(api: GitHub, issues: Iterable<Json>, key: 
             positive(item.comments) &&
             item.comments <= 8,
         );
-  for (let i = 0; i + 1 < candidates.length; i += 8) {
-    const batch = candidates.slice(i, i + 8);
-    const ids = batch.map((item) => item.node_id);
-    let reply;
-    try {
-      reply = await api.query({
-        query: `query($ids:[ID!]!){rateLimit{cost} nodes(ids:$ids){... on Issue{
-     id number repository{nameWithOwner} state stateReason
-     comments(first:8){totalCount pageInfo{hasNextPage} nodes{author{__typename login} body}}
-    }}}`,
-        variables: { ids },
-      });
-    } catch (error) {
-      if (error instanceof RateLimitError) throw error;
-      // A failed optional batch must not suppress a follow-up.
-      break;
-    }
-    const nodes = reply?.data?.nodes;
-    if (reply?.errors || !Array.isArray(nodes) || nodes.length !== ids.length) break;
-    batch.forEach((item, index) => {
-      if (finished(item, nodes[index], api.repo, key)) done.add(item.number);
-    });
+  const items = candidates.length > 1 || active.length ? candidates : [];
+  const nodes = await readIssues(api, [...active, ...items], seeds, new Set(active));
+  for (const item of items) {
+    const node = nodes.get(item.number);
+    if (node && finished(item, node, api.repo, key)) done.add(item.number);
   }
   const pending = new Set<number>(
     candidates.filter((x) => !done.has(x.number)).map((x) => x.number),
