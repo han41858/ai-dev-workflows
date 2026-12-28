@@ -50,6 +50,7 @@ async function main() {
   );
   const raw = Buffer.from(data.content, 'base64').toString();
   const config = parsePolicy(raw);
+  trace.limits = config.limits;
   repo.deadline = Math.min(repo.deadline, start + config.limits.minutes * 60000);
   requireThat(
     config.base === source && config.repository === repo.repo,

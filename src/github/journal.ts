@@ -7,6 +7,7 @@ import {
   requireThat,
   positive,
   summaryStatus,
+  repairSummary,
   canRetryReview,
   proof,
   canExtendDevelopment,
@@ -186,6 +187,8 @@ export function display(s: State, limits?: Limits) {
     links.join(' · ') +
     '\n\n' +
     counts +
+    '\n\n' +
+    repairSummary(s.counts, limits) +
     (actors.length
       ? '\n\n모델 구성 ' + (s.models?.profile ?? 'legacy') + ' · ' + actors.join(' · ')
       : '') +
