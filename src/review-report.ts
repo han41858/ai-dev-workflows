@@ -44,11 +44,15 @@ export function publicModelText(value: string) {
     .trim();
 }
 
-function literal(value: string, max = 160, line?: number) {
+export function publicExcerpt(value: string, max: number, line?: number) {
   const clean = publicModelText(value);
-  if (clean === undefined) return '`[인증정보 형식 감지로 생략]`';
+  if (clean === undefined) return '[인증정보 형식 감지로 생략]';
   const text = clean.length > max ? clean.slice(0, max).toWellFormed() + '…' : clean || '생략';
-  return '`' + text + (line === undefined ? '' : ':' + line) + '`';
+  return text + (line === undefined ? '' : ':' + line);
+}
+
+function literal(value: string, max = 160, line?: number) {
+  return '`' + publicExcerpt(value, max, line) + '`';
 }
 
 // Model paths are untrusted. Only point to an exact, publishable line of the candidate.

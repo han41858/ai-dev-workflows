@@ -584,20 +584,47 @@ test('quality는 Astra만 차단해도 Terra가 수정하고 양쪽이 새 후�
   assert.equal((await f.read()).usage.requests, 6);
 });
 
-test('quality는 한쪽 판정 유보 시 다른 쪽의 차단 지적도 자동 적용하지 않는다', async (t) => {
-  const f = balanced(t, [
-    undefined,
-    block,
-    (r) => ({ ...r, status: 'needs_human', verdict: 'hold', reasonDetailCode: 'missing_context' }),
-  ]);
-  f.rt.config.modelProfile = 'quality';
-  await f.run();
-  const c = await f.read();
-  assert.equal(c.execution.reasonCode, 'review_blocked');
-  assert.equal(c.evidence.reviewed, undefined);
-  assert.equal(c.usage.requests, 3);
-  assert.equal(f.local.pr.draft, true);
-});
+for (const first of [true, false]) {
+  const who = first ? 'Sol' : 'Astra';
+  test('quality는 ' + who + ' 요약의 잘림 경계에 걸친 인증정보를 공개하지 않는다', async (t) => {
+    const prefix = first ? 'AKIA' : 'AIza';
+    const sensitive = (r) => ({
+      ...r,
+      summary: '가'.repeat(151) + prefix + 'Z'.repeat(first ? 16 : 35),
+    });
+    const clean = (r) => ({ ...r, summary: '다른 리뷰의 안전한 요약' });
+    const f = balanced(t, [undefined, ...(first ? [sensitive, clean] : [clean, sensitive])]);
+    f.rt.config.modelProfile = 'quality';
+    assert.equal((await f.run()).action, 'queue_merge');
+    const body = f.local.reports[0].body;
+    assert.ok(!body.includes(prefix));
+    assert.match(body, /인증정보 형식 감지로 생략/);
+    assert.match(body, /다른 리뷰의 안전한 요약/);
+  });
+  test(
+    'quality는 ' + who + ' 유보 시 상대의 차단 위치만 보존하고 자동 보완하지 않는다',
+    async (t) => {
+      const hold = (r) => ({
+        ...r,
+        status: 'needs_human',
+        verdict: 'hold',
+        reasonDetailCode: 'missing_context',
+      });
+      const f = balanced(t, [undefined, ...(first ? [hold, block] : [block, hold])]);
+      f.rt.config.modelProfile = 'quality';
+      await f.run();
+      const c = await f.read();
+      assert.equal(c.execution.reasonCode, 'review_blocked');
+      assert.equal(c.evidence.reviewed, undefined);
+      assert.equal(c.usage.requests, 3);
+      assert.equal(f.local.pr.draft, true);
+      const body = f.local.reports[0].body;
+      assert.match(body, /판단 보류/);
+      assert.match(body, /머지 차단 .*src\/sum\.mjs:2/);
+      assert.doesNotMatch(body, /음수 처리 누락|보완 필요/);
+    },
+  );
+}
 test('quality는 두 리뷰의 예산을 먼저 확보하고 재리뷰 예산이 없으면 보완하지 않는다', async (t) => {
   const f = balanced(t, [undefined, block]);
   f.rt.config.modelProfile = 'quality';

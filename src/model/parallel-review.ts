@@ -1,3 +1,4 @@
+import { publicExcerpt } from '../review-report.ts';
 import type { Json } from '../github/client.ts';
 import type { Step } from './profile.ts';
 
@@ -65,7 +66,6 @@ export class ParallelReview {
 function combineReviews(a: Json, b: Json) {
   const both = [a, b];
   const held = both.find((r) => r.status === 'needs_human');
-  if (held) return held;
   const verdict = both.some((r) => r.verdict === 'major')
     ? 'major'
     : both.some((r) => r.verdict === 'minor')
@@ -77,13 +77,19 @@ function combineReviews(a: Json, b: Json) {
       const key = JSON.stringify([f.level, f.path, f.line, f.defect]);
       if (!findings.has(key)) findings.set(key, f);
     }
+  // Holds suppress free text, but keep the safe location hints from both reviews.
+  if (held) return { ...held, findings: [...findings.values()] };
   return {
     status: verdict === 'approve' ? 'pass' : 'changes_requested',
     verdict,
     summary: both
       .map(
         (r, i) =>
-          (i ? '추가 독립 리뷰' : '독립 리뷰') + ' (' + r.verdict + ') ' + r.summary.slice(0, 165),
+          (i ? '추가 독립 리뷰' : '독립 리뷰') +
+          ' (' +
+          r.verdict +
+          ') ' +
+          publicExcerpt(r.summary, 165),
       )
       .join(' / '),
     findings: [...findings.values()],
