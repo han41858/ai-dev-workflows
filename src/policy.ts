@@ -576,6 +576,7 @@ function repairLedger(counts: State['counts']) {
 }
 export function repairSummary(counts: State['counts'], limits?: Policy['limits']) {
   const { entries, total, local, known } = repairLedger(counts);
+  const stage = entries.reduce((max, [, n]) => Math.max(max, n), 0);
   const byStage = entries
     .map(([k, v]) => (k === 'anchor' ? 'anchor' : stageName(k)) + ' ' + v + '회')
     .join(', ');
@@ -583,7 +584,9 @@ export function repairSummary(counts: State['counts'], limits?: Policy['limits']
     '전체 보완 ' +
     total +
     (limits ? '/' + limits.repairs : '') +
-    '회 · 리뷰 반영 ' +
+    '회' +
+    (limits && stage ? ' · 단계별 보완 최대 ' + stage + '/' + limits.stageRepairs + '회' : '') +
+    ' · 리뷰 반영 ' +
     (known ? total - local + '회' : '미확인') +
     ' · 로컬 검사 보완 ' +
     (known ? local + '회' : '미확인') +
