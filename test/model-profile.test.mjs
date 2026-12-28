@@ -450,7 +450,8 @@ function answerAs(f, names) {
   f.hooks.request = async (...args) => {
     const data = await (await request(...args)).json();
     const name = names[f.sent.length - 1];
-    return Response.json(name === undefined ? data : { ...data, model: name });
+    const usage = tokens(10, 0, 0, 5);
+    return Response.json({ ...data, usage, ...(name !== undefined && { model: name }) });
   };
 }
 async function refused(f, calls) {
@@ -474,12 +475,16 @@ test('중간 제출이나 교정 전 응답을 리뷰 모델이 작성했으면 
       answerAs(f, { 2: name });
       await f.run();
       const before = f.local.git('rev-parse', 'ai/issue-' + f.rt.issue);
-      const c = await refused(f, 4);
+      // The conflict is known after the third reply, so no fourth request is paid for.
+      const c = await refused(f, 3);
+      assert.equal(c.usage.requests, 3);
+      assert.equal(c.usage.measured, 3);
+      assert.equal(c.usage.step_revision, 1);
       assert.equal(c.evidence.head, before);
       assert.throws(() => f.local.git('show', before + ':src/orbit.mjs'));
       // A later run must not forget who answered, nor spend another request.
       await f.run('issue', { ...resume, runId: 124 });
-      assert.equal(f.sent.length, 4);
+      assert.equal(f.sent.length, 3);
       assert.equal((await f.read()).evidence.reviewed, undefined);
     }
 });
@@ -534,6 +539,6 @@ test('리뷰 대화의 앞선 응답에 작성 모델이 섞이면 마지막 응
   const f = balanced(t, [undefined, (r) => ({ ...r, summary: '' })]);
   answerAs(f, { 1: terra });
   await f.run();
-  assert.deepEqual(f.models(), [terra, sol, sol]);
-  await refused(f, 3);
+  assert.deepEqual(f.models(), [terra, sol]);
+  await refused(f, 2);
 });

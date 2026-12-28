@@ -147,6 +147,8 @@ export class Development {
         }
         if (ctx.afterModel) await ctx.afterModel(row.complete || row.httpStatus >= 400);
         else await ctx.save();
+        // The usage and the author are saved, so stop before another request is paid for.
+        requireIndependent(s, this.answers);
       },
     });
     this.model.verify(s.models && steps.map((step) => assignment(s, step)));
@@ -187,7 +189,7 @@ export class Development {
     const candidate = mode === 'review' && s.head ? { work: this.work, head: s.head } : undefined;
     const inspect = explorer(this.work.dir, config, diff, candidate);
     try {
-      const result = await this.model.run({
+      return await this.model.run({
         mode,
         agent,
         model,
@@ -209,8 +211,6 @@ export class Development {
         }),
         inspect,
       });
-      requireIndependent(s, this.answers);
-      return result;
     } catch (error) {
       throw this.handover(mode, error);
     }
