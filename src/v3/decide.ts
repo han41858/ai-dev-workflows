@@ -1,6 +1,7 @@
 import type { observe } from './observe.ts';
 import { identify } from '../github/operation.ts';
 import type { Checkpoint } from '../github/checkpoint.ts';
+import { profileFor } from '../model/profile.ts';
 import { developmentLabel, has, matchesPull, type Json } from '../github/client.ts';
 import { branch, scope } from '../dependencies.ts';
 import { hash, isSha, positive, proof, repairRequests, type Policy } from '../policy.ts';
@@ -121,6 +122,7 @@ export function decide(x: Input) {
     parentOrder?: string;
     stop?: number;
   } = { repo: c.repository };
+  let otherModels = false;
   function result(
     action: Action,
     reason: string,
@@ -136,6 +138,12 @@ export function decide(x: Input) {
       action = 'wait';
       reason = 'issue_busy';
       recheck = 'turn';
+    }
+    // The approved models cannot be replaced by an engine update. Steps without a call go on.
+    if (otherModels && ['develop', 'repair', 'validate', 'review', 'refresh'].includes(action)) {
+      action = 'human';
+      reason = 'model_profile_changed';
+      recheck = 'operator';
     }
     return { action, target, reason, recheck, ...(missing && { missing }) };
   }
@@ -180,6 +188,7 @@ export function decide(x: Input) {
   const developer = label === 'ai:develop' ? 'codex' : 'claude';
   Object.assign(target, { developer, approval: grant });
   if (a && (a.event !== grant || a.developer !== developer)) return hold('approval_changed');
+  otherModels = !!a?.models && a.models.id !== profileFor(c, developer)?.id;
   const terminal =
     e?.status === 'completed' && issue.state === 'closed' && issue.state_reason === 'completed';
   if (a && a.policy !== x.policy && !terminal) return human('policy_changed');
@@ -208,6 +217,8 @@ export function decide(x: Input) {
     e.phase === 'merge' &&
     e.reasonCode === 'operation_abandoned' &&
     !!e.abandoned?.length;
+  // Nothing else stopped this work, so restoring the engine lets the same step continue.
+  const restored = resume && e?.reasonCode === 'model_profile_changed';
   const confirmingStop = target.stop && target.stop !== a?.confirmedStop;
   if (
     confirmingStop &&
@@ -354,7 +365,11 @@ export function decide(x: Input) {
       pr!.draft === false &&
       pr!.base.sha === base &&
       (e.status === 'stopped' || (confirmingStop && !stopped) || abandonedMerge);
-    if (((stopped || manual) && !restart) || has(issue, 'ai:manual-merge') || has(issue, 'preview'))
+    if (
+      ((stopped || manual) && !restart && !restored) ||
+      has(issue, 'ai:manual-merge') ||
+      has(issue, 'preview')
+    )
       return hold('base_changed');
     if (exhausted) return human('budget_exhausted');
     return result('refresh', 'base_changed', 'result');
@@ -378,7 +393,7 @@ export function decide(x: Input) {
   }
   // A retired response is never a verdict. Only its verified candidate may be reviewed again.
   const retryReview =
-    e.reasonCode === 'review_blocked' ||
+    ['review_blocked', 'model_profile_changed'].includes(e.reasonCode ?? '') ||
     (e.reasonCode === 'operation_abandoned' &&
       e.phase === 'review' &&
       record &&
@@ -411,7 +426,10 @@ export function decide(x: Input) {
     !(
       manual?.kind === 'resume' &&
       (reviewed ||
-        (e.status === 'needs_human' && retryReview && checked && runs < c.limits.attempts))
+        (e.status === 'needs_human' &&
+          retryReview &&
+          (checked || restored) &&
+          runs < c.limits.attempts))
     )
   )
     return human('resume_required');

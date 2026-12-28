@@ -185,6 +185,7 @@ export async function callProvider({
   name,
   body,
   mode,
+  step,
   turn,
   stage,
   limits,
@@ -236,6 +237,7 @@ export async function callProvider({
       if (data?.usage) observed.usage = modelUsageFields(data.usage);
     };
     const timeout = AbortSignal.timeout(limits.requestTimeout);
+    const started = performance.now();
     try {
       touch();
       const signal = AbortSignal.any([idle.signal, timeout]);
@@ -283,6 +285,7 @@ export async function callProvider({
         ...(inputBudget && { inputBudget }),
         agent,
         mode,
+        ...(step && { step }),
         requestedModel: body.model,
         responseModel: observed.model,
         usage: observed.usage,
@@ -292,6 +295,7 @@ export async function callProvider({
         requireResult:
           mode === 'structured' || body.tool_choice === 'none' || body.tool_choice?.type === 'none',
         attempt: attempt + 1,
+        elapsedMs: Math.round(performance.now() - started),
       };
       usageTracker?.record(row);
       await afterCall(row);

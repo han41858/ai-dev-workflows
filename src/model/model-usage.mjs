@@ -123,7 +123,49 @@ function summaryRow(label, rows) {
   ].join(' | ');
 }
 
-export function createModelUsageTracker({ log = console.log } = {}) {
+const seconds = (rows) =>
+  rows.some((row) => row.elapsedMs === undefined)
+    ? '미확인'
+    : (rows.reduce((total, row) => total + row.elapsedMs, 0) / 1000).toFixed(1);
+function costCell(rows) {
+  const known = rows.filter((row) => row.cost !== undefined);
+  if (!known.length) return '미확인';
+  const total = known.reduce((sum, row) => sum + row.cost, 0);
+  return (
+    '$' +
+    total.toFixed(6) +
+    (known.length < rows.length ? ` (${known.length}/${rows.length}건만 확인)` : '')
+  );
+}
+function stepRow(label, rows) {
+  const ok = rows.filter((row) => row.complete).length;
+  return (
+    '| ' +
+    [
+      label,
+      rows.length,
+      rows.filter((row) => row.attempt > 1).length,
+      ok,
+      rows.length - ok,
+      seconds(rows),
+      costCell(rows),
+    ].join(' | ') +
+    ' |'
+  );
+}
+
+// Providers may answer with a dated snapshot of the requested name.
+export const undated = (model) => model?.replace(/-\d{4}-\d{2}-\d{2}$/, '');
+
+/**
+ * Callers that assign steps also pass their labels and a price function for known models.
+ * @param {{
+ *   log?: (line: string) => void,
+ *   stepLabels?: Record<string, string>,
+ *   price?: (row: any) => number | undefined,
+ * }} [options]
+ */
+export function createModelUsageTracker({ log = console.log, stepLabels = {}, price } = {}) {
   const rows = [];
   return {
     blocked({ agent, mode, turn, inputBudget }) {
@@ -141,6 +183,8 @@ export function createModelUsageTracker({ log = console.log } = {}) {
       turn,
       requireResult,
       attempt,
+      step,
+      elapsedMs,
     }) {
       const raw = modelUsageFields(usage);
       const normalized = normalizeUsage(agent, raw);
@@ -151,6 +195,7 @@ export function createModelUsageTracker({ log = console.log } = {}) {
         ...(inputBudget && { inputBudget }),
         agent,
         mode,
+        ...(step && { step }),
         requestedModel: safeModel(requestedModel),
         responseModel: responseModel ? safeModel(responseModel) : undefined,
         raw,
@@ -161,7 +206,10 @@ export function createModelUsageTracker({ log = console.log } = {}) {
         turn,
         requireResult,
         attempt,
+        ...(elapsedMs !== undefined && { elapsedMs }),
       };
+      const cost = price?.(row);
+      if (cost !== undefined) row.cost = cost;
       rows.push(row);
       log(
         JSON.stringify({
@@ -185,13 +233,22 @@ export function createModelUsageTracker({ log = console.log } = {}) {
         const model = row.responseModel ?? row.requestedModel;
         const source = row.responseModel ? '응답' : '요청';
         const role =
-          row.mode === 'structured' ? '구조화 요청' : row.mode === 'review' ? '리뷰' : '개발';
+          stepLabels[row.step] ??
+          (row.mode === 'structured' ? '구조화 요청' : row.mode === 'review' ? '리뷰' : '개발');
         const label = `${provider} · ${role} · ${model} (${source})`;
         if (!groups.has(label)) groups.set(label, []);
         groups.get(label).push(row);
       }
       const groupRows = Array.from(groups, ([label, group]) => {
         return '| ' + summaryRow(label, group) + ' |';
+      });
+      const stepped = Object.entries(stepLabels).flatMap(([step, label]) => {
+        const models = new Map();
+        for (const row of rows.filter((row) => row.step === step)) {
+          const name = `${label} · 요청 ${row.requestedModel} · 응답 ${row.responseModel ?? '미확인'}`;
+          models.set(name, [...(models.get(name) ?? []), row]);
+        }
+        return Array.from(models, ([name, group]) => stepRow(name, group));
       });
       return [
         heading.trimEnd(),
@@ -206,6 +263,18 @@ export function createModelUsageTracker({ log = console.log } = {}) {
         '',
         '합계와 관측 적중률은 사용량이 확인된 시도만 대상으로 합니다. 사용량 미확인 시도는 별도 건수로 표시하며 실제 총 사용량·적중률은 다를 수 있습니다. 강제 종료 시 기록이 누락될 수 있습니다.',
         'OpenAI 일반 입력은 산식 검증 전 미확인입니다. 추론 토큰은 출력에 중복 합산하지 않습니다. 부분 합계는 사용량 확인 시도 중 필드 누락, 잠정 합계는 미완료 응답의 사용량 포함을 의미합니다. 잠정 시도 또는 적중률 계산 필드 누락 시 관측 적중률은 미확인입니다.',
+        ...(stepped.length
+          ? [
+              '',
+              '### 단계별 결과',
+              '',
+              '| 단계 · 모델 | 요청 시도 | 재시도 | 응답 완료 | 실패 | 소요 시간(초) | 추정 비용 |',
+              '| --- | ---: | ---: | ---: | ---: | ---: | ---: |',
+              ...stepped,
+              '',
+              '위 표와 같은 요청을 단계별로 다시 묶은 값이므로 더하지 않습니다. 응답 완료는 수신 여부이며 결과 채택을 뜻하지 않습니다. 추정 비용은 공식 단가와 사용량을 모두 확인한 요청만 더한 값이며 실제 청구액이 아닙니다.',
+            ]
+          : []),
         '',
       ].join('\n');
     },

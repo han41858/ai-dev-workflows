@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { project } from './fixtures.mjs';
 import { runV3 } from '../src/pipeline.ts';
 import { CheckpointJournal } from '../src/github/checkpoint.ts';
@@ -87,4 +88,17 @@ export function fixture(t, name = 'automatic', n = 7) {
   const run = (stage = 'issue', extra = {}) => runV3({ ...rt, ...extra }, stage, hooks);
   const read = () => new CheckpointJournal(api, n, rt.key).load();
   return { rt, local, run, read, hooks, events };
+}
+
+// Re-signs the record as an engine with another roster would have left it.
+export function resign(f, id) {
+  const [head, rest] = f.local.comment.body.split('-ai-state:');
+  const [raw, tail] = rest.split(' -->');
+  const blob = JSON.parse(Buffer.from(raw, 'base64').toString());
+  const old = blob.engine.approval.models.id;
+  blob.engine.approval.models.id = id;
+  blob.signature = createHmac('sha256', f.rt.key).update(JSON.stringify(blob.engine)).digest('hex');
+  const next = Buffer.from(JSON.stringify(blob)).toString('base64');
+  f.local.comment.body = head + '-ai-state:' + next + ' -->' + tail;
+  return old;
 }

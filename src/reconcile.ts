@@ -315,7 +315,10 @@ export async function reconcileV3(
         state,
         false,
       );
-      const failed = d.reason === 'ci_failed' && e.status !== 'ci_failed';
+      // These verdicts change nothing on GitHub, so one run has to record them.
+      const failed =
+        (d.reason === 'ci_failed' && e.status !== 'ci_failed') ||
+        (d.reason === 'model_profile_changed' && e.reasonCode !== d.reason);
       if (
         !failed &&
         ![

@@ -1,4 +1,5 @@
 import type { ReasonDetailCode } from './model/hold.ts';
+import type { Actor, AppliedProfile, Step } from './model/profile.ts';
 import { createHash } from 'node:crypto';
 import { isAbsolute, matchesGlob } from 'node:path';
 
@@ -37,6 +38,7 @@ export interface Policy {
         environment: string;
         vercel: { project: string; scope: string; publisher?: PreviewPublisher };
       };
+  modelProfile?: 'legacy' | 'balanced';
   dependencies?: { body?: boolean; githubCompletion?: boolean; previousBases?: string[] };
   edits?: {
     extensions?: string[];
@@ -123,6 +125,11 @@ export function parsePolicy(raw: string): Policy {
       typeof c.sequential === 'boolean',
     'policy',
     '개발자·머지·순차 처리 설정을 확인하세요.',
+  );
+  requireThat(
+    c.modelProfile === undefined || ['legacy', 'balanced'].includes(c.modelProfile),
+    'model_profile',
+    'modelProfile에는 legacy 또는 balanced를 지정하세요.',
   );
   const deps = c.dependencies;
   if (deps !== undefined)
@@ -380,6 +387,8 @@ export interface State {
   reason?: string;
   developer: Agent;
   model?: string;
+  models?: AppliedProfile;
+  actors?: Partial<Record<Step, Actor>>;
   base?: string;
   head?: string;
   validated?: string;
