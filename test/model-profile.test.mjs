@@ -118,6 +118,8 @@ test('차단 지적은 Luna, 그 후보의 로컬 검사 실패는 Terra가 맡�
   assert.equal((await f.run()).action, 'queue_merge');
   assert.deepEqual(f.models(), [terra, sol, luna, terra, sol]);
   const handed = f.sent[3].body;
+  assert.match(JSON.parse(handed).input[0].content, /차단 지적 반영.*previousCandidate.*미적용/);
+  assert.doesNotMatch(JSON.parse(JSON.parse(handed).input[1].content).diffStart, /lunar/);
   for (const text of ['음수 처리 누락', 'lunar', 'test exit 1']) assert.ok(handed.includes(text));
   // Each request is a separate conversation with a single user turn.
   for (const { body } of f.sent) {
@@ -705,4 +707,33 @@ test('quality는 두 리뷰의 서로 다른 지적을 한 번에 전달한다',
   assert.equal(f.sent[3].body.split('음수 처리 누락').length, 2);
   assert.match(f.sent[3].body, /경계값 누락/);
   assert.equal((await f.read()).usage.repairs, 1);
+});
+
+test('리뷰 반영만 후보 기준 수정 절차를 받고 새 후보를 독립 검토한다', async (t) => {
+  const f = balanced(t, [undefined, block, (r) => edit(r, 'earth')]);
+  assert.equal((await f.run()).action, 'queue_merge');
+  const calls = f.sent.map((s) => JSON.parse(s.body).input);
+  for (const i of [0, 1, 3]) assert.doesNotMatch(calls[i][0].content, /차단 지적 반영/);
+  const [instructions, context] = calls[2];
+  assert.match(instructions.content, /차단 지적 반영.*read_diff.*read_file.*before.*needs_human/);
+  const data = JSON.parse(context.content);
+  assert.deepEqual(data.feedback, [blocker]);
+  assert(data.diffStart.length > 0);
+  assert.equal(data.diffTruncated, false);
+  assert.equal(data.previousCandidate, undefined);
+});
+
+test('긴 후보는 리뷰 반영에 diff 미리보기의 잘림을 알린다', async (t) => {
+  const f = balanced(t, [
+    (r) => ({
+      ...r,
+      edits: [{ path: 'src/long.mjs', before: null, after: '// data\n'.repeat(1800) }],
+    }),
+    block,
+    (r) => edit(r, 'more'),
+  ]);
+  assert.equal((await f.run()).action, 'queue_merge');
+  const context = JSON.parse(JSON.parse(f.sent[2].body).input[1].content);
+  assert.equal(context.diffTruncated, true);
+  assert.equal(context.diffStart.length, 12000);
 });
