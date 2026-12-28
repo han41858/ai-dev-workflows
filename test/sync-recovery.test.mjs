@@ -598,3 +598,56 @@ test('쓰기 대상에서 제외할 표시가 손상되면 대상으로 삼지 �
   ])
     assert.equal((await caught(list(over))).info.operation, 'list-repos', JSON.stringify(over));
 });
+
+test('리뷰어를 구분할 수 없으면 다른 사용자의 승인으로 변경 요청을 지우지 않는다', async (t) => {
+  const run = (alice, bob) =>
+    server(t, {
+      state: { tip: sha },
+      faults: {
+        'GET pulls/7/reviews': {
+          before: () =>
+            Response.json([
+              { id: 1, user: alice, state: 'CHANGES_REQUESTED' },
+              { id: 2, user: bob, state: 'APPROVED' },
+            ]),
+        },
+      },
+    });
+  const both = (id) => [
+    { id, login: 'alice' },
+    { id, login: 'bob' },
+  ];
+  for (const users of [
+    ...[-1, 0, 1.5, 2 ** 53, 'bad', '17', '', null, undefined, true, {}, [17]].map(both),
+    ...[null, undefined, '', ' alice', 17].map((login) => [
+      { id: 17, login },
+      { id: 18, login },
+    ]),
+    ['alice', 'alice'],
+    [undefined, undefined],
+    [[], []],
+  ]) {
+    const f = run(...users);
+    const { info } = await caught(merge(f.get, pending, src));
+    assert.deepEqual(
+      [info.code, info.operation, info.reason],
+      ['invalid-response', 'list-reviews', 'fields'],
+      JSON.stringify(users),
+    );
+    assert.equal(f.writes('PUT'), 0);
+  }
+  // Two accounts, one ID reported for both, or a deleted account: the request still stands.
+  const [alice, bob] = both(17);
+  for (const users of [
+    [alice, { ...bob, id: 18 }],
+    [alice, bob],
+    [null, bob],
+    [null, null],
+  ]) {
+    const f = run(...users);
+    await assert.rejects(merge(f.get, pending, src), { message: 'review-requested' });
+    assert.equal(f.writes('PUT'), 0);
+  }
+  const f = run(alice, alice);
+  assert.equal(await merge(f.get, pending, src), true);
+});

@@ -339,10 +339,12 @@ export async function publish(
 }
 
 export function changesRequested(reviews: any[]) {
-  const latest = new Map<string | number, string>();
+  const latest = new Map<string, string>();
   for (const r of reviews) {
-    const reviewer = r?.user?.id ?? r?.user?.login;
-    if (!reviewer) {
+    const { id, login } = r?.user ?? {};
+    // One ID under two names is not the same reviewer.
+    const reviewer = JSON.stringify([id, login]);
+    if (!id && !login) {
       if (r?.state === 'CHANGES_REQUESTED') return true;
       continue;
     }

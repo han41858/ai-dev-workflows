@@ -14,6 +14,8 @@ const time = (v: any) =>
   !Number.isNaN(Date.parse(v)) &&
   new Date(v).toISOString().slice(0, 19) === v.slice(0, 19);
 const reviewStates = ['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED', 'PENDING'];
+// A deleted account is null. Otherwise the approval and the request must name their own author.
+const reviewer = (v: any) => v === null || (object(v) && positive(v.id) && exact(v.login));
 const list = (v: any, valid: (item: any) => boolean = () => true) =>
   Array.isArray(v) && v.every((item) => object(item) && valid(item));
 const pull = (v: any) =>
@@ -50,7 +52,7 @@ const contracts: Record<string, (v: any) => boolean> = {
   'read-repo': (v) => exact(v.name) && exact(v.default_branch),
   'list-pulls': (v) => list(v, pull),
   'read-pull': onePull,
-  'list-reviews': (v) => list(v, (r) => reviewStates.includes(r.state)),
+  'list-reviews': (v) => list(v, (r) => reviewStates.includes(r.state) && reviewer(r.user)),
   'source-pulls': (v) => list(v, mergedPull),
   'read-head': (v) => isSha(v.sha),
   compare: (v) =>
