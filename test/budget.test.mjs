@@ -207,3 +207,11 @@ test('CI 보완은 보완 요청과 이후 리뷰에 쓸 요청이 남아 있을
   assert.equal(local.comment.body, before);
   assert.equal(local.modelCalls, 2);
 });
+
+test('두 예제 모두 병렬 검토를 포함한 개발 및 네 차례 보완 비용을 감당한다', () => {
+  for (const name of ['manual', 'automatic']) {
+    const l = parsePolicy(readConfig(name)).limits;
+    assert(l.requests >= 5 * (l.turns + 2 * l.reviewTurns));
+    assert(l.repairs >= 6 && l.stageRepairs >= 3);
+  }
+});

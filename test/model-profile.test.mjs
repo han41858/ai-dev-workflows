@@ -627,6 +627,25 @@ for (const first of [true, false]) {
     },
   );
 }
+test('quality는 8요청에서 첫 리뷰 탐색보다 수정 모델의 원문 조회 여유를 우선한다', async (t) => {
+  const f = balanced(t, [undefined, block, undefined, (r) => edit(r, 'earth')]);
+  f.rt.config.modelProfile = 'quality';
+  f.rt.config.limits.requests = 8;
+  assert.equal((await f.run()).action, 'queue_merge');
+  for (const s of f.sent.slice(1, 3)) assert.equal(JSON.parse(s.body).tool_choice, 'none');
+  assert.notEqual(JSON.parse(f.sent[3].body).tool_choice, 'none');
+});
+
+test('quality는 병렬 리뷰에서 다음 보완과 양쪽 재리뷰를 위한 최소 세 요청을 남긴다', async (t) => {
+  const f = balanced(t, [undefined, block, undefined, (r) => edit(r, 'earth')]);
+  f.rt.config.modelProfile = 'quality';
+  f.rt.config.limits.requests = 6;
+  assert.equal((await f.run()).action, 'queue_merge');
+  assert.equal(f.sent.length, 6);
+  assert.match(f.local.comment.body, /잔여 0회 · 보완과 병렬 재리뷰 최소 3회/);
+  for (const s of f.sent.slice(1)) assert.equal(JSON.parse(s.body).tool_choice, 'none');
+});
+
 test('quality는 두 리뷰의 예산을 먼저 확보하고 재리뷰 예산이 없으면 보완하지 않는다', async (t) => {
   const f = balanced(t, [undefined, block]);
   f.rt.config.modelProfile = 'quality';
