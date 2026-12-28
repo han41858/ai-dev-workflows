@@ -65,6 +65,11 @@ export class GitHub {
   token: string;
   fetcher: typeof fetch;
   counts?: HttpCounts;
+  // Replaced in tests only.
+  clock = {
+    now: () => performance.now(),
+    sleep: (ms: number, signal: AbortSignal): Promise<unknown> => delay(ms, undefined, { signal }),
+  };
   constructor(repo: string, token: string, fetcher: typeof fetch = fetch, counts?: HttpCounts) {
     this.counts = counts;
     requireThat(!!token && /^[\w.-]+\/[\w.-]+$/.test(repo), 'auth', '저장소와 토큰을 확인하세요.');
@@ -91,8 +96,9 @@ export class GitHub {
       ? 'https://api.github.com/graphql'
       : 'https://api.github.com/repos/' + this.repo + path;
     const timeoutMs = 30000;
-    const started = performance.now();
-    const elapsed = () => performance.now() - started;
+    const { now, sleep } = this.clock;
+    const started = now();
+    const elapsed = () => now() - started;
     const options = {
       method,
       headers: {
@@ -148,9 +154,11 @@ export class GitHub {
       );
 
     let retries = 0,
-      fresh = false;
+      fresh = false,
+      row;
     for (;;) {
-      this.counts?.record(path, method, retries > 0);
+      row = this.counts?.record(path, method, retries > 0);
+      const sent = now();
       try {
         response =
           fresh && this.fetcher === fetch
@@ -182,16 +190,21 @@ export class GitHub {
         if (retries && network && !options.signal.aborted)
           throw new GithubUnavailable('GitHub GET failed', { cause: error });
         throw error;
+      } finally {
+        if (row) row.requestMs += now() - sent;
       }
       if (!read || ![502, 503, 504].includes(response.status) || retries >= 2) break;
       const pause = 500 * 2 ** retries;
       if (options.signal.aborted || elapsed() + pause >= timeoutMs) break;
       void response.body?.cancel().catch(() => {});
+      const paused = now();
       try {
-        await delay(pause, undefined, { signal: options.signal });
+        await sleep(pause, options.signal);
       } catch (error) {
         if (options.signal.aborted) break;
         throw error;
+      } finally {
+        if (row) row.retryWaitMs += now() - paused;
       }
       if (options.signal.aborted || elapsed() >= timeoutMs) break;
       log('retry', ++retries, undefined, response.status);
@@ -223,6 +236,7 @@ export class GitHub {
       );
     if (status === 204 && !read) return null;
     let data: unknown;
+    const received = now();
     try {
       data = await response.json();
     } catch (error) {
@@ -230,6 +244,8 @@ export class GitHub {
         log('failed', retries, errorCode(error), status, recovery(status));
         throw error;
       }
+    } finally {
+      if (row) row.requestMs += now() - received;
     }
     // Every API used here returns an object or an array. Anything else proves nothing.
     if (data === null || typeof data !== 'object') {

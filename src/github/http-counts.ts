@@ -39,7 +39,17 @@ const routes = [
   ),
 }));
 const stages = new Set(['v3-reconcile', 'v3-issue', 'v3-merge', 'v3-followup']);
-type Row = { stage: string; method: string; route: string; count: number; retries: number };
+type Row = {
+  stage: string;
+  method: string;
+  route: string;
+  count: number;
+  retries: number;
+  // Attempts from send to headers, plus reading the final successful body.
+  requestMs: number;
+  // Actual pauses between attempts. Never part of requestMs.
+  retryWaitMs: number;
+};
 export class HttpCounts {
   stage = 'setup';
   private rows = new Map<string, Row>();
@@ -52,16 +62,36 @@ export class HttpCounts {
     const key = path.split('?', 1)[0] || '/';
     const route = routes.find((r) => r.pattern.test(key))?.route ?? 'other';
     const id = [stage, method, route].join(' ');
-    const row = this.rows.get(id) ?? { stage, method, route, count: 0, retries: 0 };
+    const row = this.rows.get(id) ?? {
+      stage,
+      method,
+      route,
+      count: 0,
+      retries: 0,
+      requestMs: 0,
+      retryWaitMs: 0,
+    };
     row.count++;
     if (retry) row.retries++;
     this.rows.set(id, row);
+    // The caller adds durations to the row, so a later stage change cannot move them.
+    return row;
   }
   summary() {
-    const requests = Array.from(this.rows.values(), (row) => ({ ...row }));
+    const requests = Array.from(this.rows.values(), (row) => ({
+      ...row,
+      requestMs: Math.round(row.requestMs),
+      retryWaitMs: Math.round(row.retryWaitMs),
+    }));
+    const sum = (key: 'count' | 'retries' | 'requestMs' | 'retryWaitMs') =>
+      requests.reduce((total, row) => total + row[key], 0);
     return {
       event: 'github_http',
-      total: requests.reduce((sum, row) => sum + row.count, 0),
+      total: sum('count'),
+      initial: sum('count') - sum('retries'),
+      retries: sum('retries'),
+      requestMs: sum('requestMs'),
+      retryWaitMs: sum('retryWaitMs'),
       requests,
     };
   }
