@@ -134,21 +134,47 @@ class IssueSession extends Session {
         decision.reason !== 'state_conflict',
     };
   }
-  override async write(intent: Intent, send: () => Promise<void>, before?: () => Promise<unknown>) {
+  // The next reservation or durable save carries it. A failure still saves the whole state.
+  override async mark(status: State['status'], phase: string) {
+    const { s } = this;
+    s.status = status;
+    s.phase = phase;
+    delete s.failureKind;
+    delete s.reasonCode;
+    delete s.reasonDetailCode;
+    delete s.reason;
+    delete s.model;
+  }
+  override async write(
+    intent: Intent,
+    send: () => Promise<void>,
+    before?: () => Promise<unknown>,
+    settled?: Partial<State>,
+  ) {
     await before?.();
     const { s, rt, book } = this;
     const key = 'write_' + intent.kind;
     const sequence = (s.counts[key] ?? 0) + 1;
-    const result = await book.perform(rt, { ...intent, sequence }, send);
+    const after: State = { ...s, ...settled, counts: { ...s.counts, [key]: sequence } };
+    if (intent.kind === 'push') {
+      after.base = intent.base;
+      after.head = intent.sha;
+      after.validated = proof(intent.base, intent.sha);
+      delete after.reviewed;
+      delete after.preview;
+    }
+    const result = await book.perform(rt, { ...intent, sequence }, send, undefined, {
+      state: intent.kind === 'close' ? undefined : s,
+      settled: settled || intent.kind === 'push' ? after : undefined,
+    });
     requireThat(result.status === 'confirmed', 'duplicate', '이미 처리한 요청입니다.');
     s.counts[key] = sequence;
     if (intent.kind === 'push') {
-      s.base = intent.base;
-      s.head = intent.sha;
-      s.validated = proof(intent.base, intent.sha);
+      s.base = after.base;
+      s.head = after.head;
+      s.validated = after.validated;
       delete s.reviewed;
       delete s.preview;
-      await this.save();
     } else if (intent.kind === 'pr') s.pullNumber = (await load(book))!.evidence.pullNumber;
   }
 }
@@ -230,7 +256,7 @@ async function merge(ctx: IssueSession, live: Live) {
   const { head, base, pull } = live.decision.target;
   // The full check runs again below, after the reservation and just before the transport.
   await ctx.begin(live);
-  await ctx.save('waiting_merge', 'merge');
+  await ctx.mark('waiting_merge', 'merge');
   const approved = await load(book);
   const outcome = await book.perform(
     rt,
@@ -257,6 +283,7 @@ async function merge(ctx: IssueSession, live: Live) {
         pubBefore === ctx.pub.waits
       );
     },
+    { state: s },
   );
   return outcome.status === 'confirmed';
 }

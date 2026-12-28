@@ -222,7 +222,10 @@ export class Development {
 
     this.answers = [];
     requireIndependent(s, this.answers);
-    await this.ctx.save(mode === 'review' ? 'reviewing' : 'developing', phase);
+    const status = mode === 'review' ? 'reviewing' : 'developing';
+    // A repair is charged before its request. The record must not wait for the reservation.
+    if (s.lastRepair?.result === 'pending') await this.ctx.save(status, phase);
+    else await this.ctx.mark(status, phase);
     const file = join(this.work.dir, 'AGENTS.md');
     const rules = existsSync(file) ? readFileSync(file, 'utf8') : '';
     const diff = s.head ? this.work.diff(s.base!, s.head) : '';
@@ -364,7 +367,7 @@ export class Development {
     if (s.pullNumber)
       requireThat((await ctx.pull()).state === 'open', 'pr_closed', 'PR이 닫혔습니다.');
     if (ctx.rt.ciAttempt && s.reviewed === s.validated) await ctx.failedCI();
-    await ctx.save('developing', 'publication');
+    await ctx.mark('developing', 'publication');
     await ctx.write(
       { kind: 'push', sha, previous: s.head ?? null, base },
       async () => {
@@ -510,6 +513,7 @@ export class Development {
       await ctx.save('developing', 'revision');
       await this.develop('revision', blockers);
     }
+    s.queueAt ??= new Date().toISOString();
     if ((await ctx.pull()).draft) {
       await ctx.guard();
       let node: string;
@@ -521,10 +525,10 @@ export class Development {
         async () => {
           node = (await ctx.pull()).node_id;
         },
+        { status: 'waiting_merge', phase: 'ci', reasonCode: 'queued', model: undefined },
       );
       requireThat(!(await ctx.pull()).draft, 'uncertain_ready', 'Draft 해제 여부를 확인하세요.');
     }
-    s.queueAt ??= new Date().toISOString();
     await ctx.save('waiting_merge', 'ci', 'queued');
   }
   async revalidate() {
