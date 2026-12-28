@@ -46,6 +46,7 @@ for (const code of [
       );
       return { on() {} };
     });
+    t.mock.method(performance, 'now', () => 0);
     const counts = new HttpCounts();
     counts.stage = 'v3-merge';
     const api = new GitHub('a/b', 'private-token', fetch, counts);
@@ -53,7 +54,15 @@ for (const code of [
     assert.equal(initial.mock.callCount(), 1);
     assert.equal(fresh.mock.callCount(), 1);
     assert.deepEqual(counts.summary().requests, [
-      { stage: 'v3-merge', method: 'GET', route: '/issues/:id', count: 2, retries: 1 },
+      {
+        stage: 'v3-merge',
+        method: 'GET',
+        route: '/issues/:id',
+        count: 2,
+        retries: 1,
+        requestMs: 0,
+        retryWaitMs: 0,
+      },
     ]);
     const messages = JSON.stringify(logs.mock.calls.map((x) => x.arguments));
     assert.match(messages, /issue/);
