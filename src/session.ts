@@ -45,7 +45,6 @@ export interface Runtime {
 // Model steps, and the interval between a complete check and the first change that follows it.
 export type Phase = Step | 'entry';
 export abstract class Session {
-  protected refreshTarget?: string;
   reviewChanged = false;
   observedCi?: { proof: string; result: Ci };
   rt: Runtime;
@@ -137,7 +136,7 @@ export abstract class Session {
           grant.pr === s.pullNumber &&
           matchesGrantBase(grant, s.base, s.head, s.counts) &&
           (await repo.writer(grant.actor)) &&
-          (await repo.head(this.config.base)) === (this.refreshTarget ?? s.base),
+          (s.head !== grant.head || (await repo.head(this.config.base)) === s.base),
         'scope_changed',
         'CI 추가 승인이 철회되었거나 기준이 변경됐습니다.',
       );

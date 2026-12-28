@@ -1109,3 +1109,30 @@ test('추가 승인 보류 리뷰에는 검증한 위치만 공개하고 승인 
   assert.match(body, /src\/sum\.mjs:2/);
   assert.doesNotMatch(body, /conditional-159|missing\.mjs/);
 });
+test('CI 보완 게시 후 재리뷰 도중 기준이 전진해도 새 후보를 다시 검증한다', async (t) => {
+  const f = balanced(t, [
+    undefined,
+    undefined,
+    (r) => edit(r, 'excel'),
+    (r) => {
+      f.local.ci = 'pass';
+      f.local.advance();
+      return r;
+    },
+  ]);
+  const original = await failed(f);
+  const d = await f.run('issue', {
+    ...resume,
+    ciAttempt: '91/1',
+    note: ciNote(f, original),
+    runId: 124,
+  });
+  assert.equal(d.action, 'queue_merge', d.reason);
+  const c = await f.read();
+  assert.equal(c.execution.ciGrant.base, original.evidence.base);
+  assert.notEqual(c.evidence.base, original.evidence.base);
+  assert.equal(c.usage.manual_ci, 1);
+  assert.equal(c.usage.base_refresh, 1);
+  assert.equal(c.evidence.validated, c.evidence.reviewed);
+  assert.equal(f.sent.length, 5);
+});
