@@ -715,6 +715,7 @@ test('리뷰 반영만 후보 기준 수정 절차를 받고 새 후보를 독�
   const calls = f.sent.map((s) => JSON.parse(s.body).input);
   for (const i of [0, 1, 3]) assert.doesNotMatch(calls[i][0].content, /차단 지적 반영/);
   const [instructions, context] = calls[2];
+  assert.match(instructions.content, /도구를 사용할 수 없는 경우/);
   assert.match(instructions.content, /차단 지적 반영.*read_diff.*read_file.*before.*needs_human/);
   const data = JSON.parse(context.content);
   assert.deepEqual(data.feedback, [blocker]);
