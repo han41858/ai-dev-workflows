@@ -1,4 +1,5 @@
 import { compactLookups, inputMeter, inputReserve } from './input-budget.mjs';
+import { editDiagnosis } from './result-error.ts';
 import { detailCodes, reasonDetail } from './hold.ts';
 import { callProvider, serializeRequest } from './transport.mjs';
 import { modelUsageFields } from './model-usage.mjs';
@@ -366,6 +367,12 @@ export function createModels({
         edits: submitted.length,
         paths: [...new Set(submitted.map(({ path }) => path))],
       });
+      const editDiagnostics = [];
+      const noteRejected = (rule, value) => {
+        if (mode !== 'development') return;
+        const count = Array.isArray(value?.edits) ? value.edits.length : null;
+        editDiagnostics.push(editDiagnosis(rule, count, submitted.length));
+      };
       const invalidResult = ({ message, type }) =>
         Object.assign(
           new Halt('invalid_result', message),
@@ -664,6 +671,7 @@ export function createModels({
             if (result.status !== 'in_progress') return result;
           } catch (error) {
             if (error instanceof Halt || !(error instanceof FormatError)) throw error;
+            noteRejected(error.type, value);
             if (
               corrected ||
               finalTurn ||
@@ -703,6 +711,7 @@ export function createModels({
           // Only in_progress reaches here. A model's explicit needs_human stays distinct.
           // It passed validation, so running out of turns now is not a failed correction.
           unresolved = undefined;
+          editDiagnostics.length = 0;
           if (finalTurn)
             throw Object.assign(
               new Halt(
@@ -728,7 +737,11 @@ export function createModels({
           mode === 'development' ? { progress: progress() } : {},
         );
       } catch (error) {
-        if (error instanceof FormatError) throw invalidResult(error);
+        if (error instanceof FormatError) {
+          noteRejected(error.type);
+          error = invalidResult(error);
+        }
+        if (error instanceof Halt && error.code === 'output_limit') noteRejected(error.code);
         // A limit can stop the correction. Keep the limit code and say what was left uncorrected.
         if (
           unresolved &&
@@ -736,6 +749,12 @@ export function createModels({
           ['budget_exhausted', 'input_limit', 'output_limit'].includes(error.code)
         )
           error.resultError = unresolved;
+        if (
+          editDiagnostics.length &&
+          error instanceof Halt &&
+          (error.resultError || error.code === 'output_limit')
+        )
+          error.editDiagnostics = editDiagnostics;
         throw error;
       }
     },

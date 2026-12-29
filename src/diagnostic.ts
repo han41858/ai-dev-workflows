@@ -1,3 +1,4 @@
+import { editDiagnostics, resultError } from './model/result-error.ts';
 // Never serialize arbitrary error messages, URLs, stacks or request data.
 const networkCodes = new Set([
   'EPIPE',
@@ -37,6 +38,7 @@ export function reportHalt(detail: {
   limit?: unknown;
   size?: unknown;
   resultError?: string;
+  editDiagnostics?: unknown;
 }) {
   const count = (value: unknown) =>
     typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
@@ -54,7 +56,8 @@ export function reportHalt(detail: {
           : undefined,
       limit: count(detail.limit),
       size: count(detail.size),
-      resultError: detail.resultError,
+      resultError: resultError(detail.resultError),
+      editDiagnostics: editDiagnostics(detail.editDiagnostics),
     }),
   );
 }

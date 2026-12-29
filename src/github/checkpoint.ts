@@ -32,7 +32,14 @@ import {
 import { publicModelText } from '../review-report.ts';
 import { holdMessage, reasonDetail } from '../model/hold.ts';
 import { authorPattern, modelId, steps } from '../model/profile.ts';
-import { resultErrorMessage, type ResultError } from '../model/result-error.ts';
+import {
+  editDiagnostics,
+  editMessage,
+  resultError,
+  resultErrorMessage,
+  type ResultError,
+  type EditDiagnostics,
+} from '../model/result-error.ts';
 
 type Interruption = Pick<
   State,
@@ -87,6 +94,7 @@ type Snapshot = {
   interruptions: Interruption[];
   limit?: ReturnType<typeof limitFacts>;
   resultError?: ResultError;
+  editDiagnostics?: EditDiagnostics;
   usage: State['counts'];
 };
 export type Checkpoint = Snapshot & { version: 3 };
@@ -486,7 +494,7 @@ function displayState(c: Checkpoint): State {
     developer: approval.developer,
     models: approval.models,
     counts: usage,
-    reason,
+    reason: [reason, editMessage(c.editDiagnostics)].filter(Boolean).join(' · ') || undefined,
   };
 }
 
@@ -541,8 +549,10 @@ export class CheckpointJournal extends CommentStore {
     }
     const record = next(prior, { ...state, updatedAt: new Date().toISOString() });
     record.limit = limitFacts(state, limits, input);
-    if (record.execution.reasonCode === 'invalid_result' || record.limit)
-      record.resultError = input?.resultError;
+    if (record.execution.reasonCode === 'invalid_result' || record.limit) {
+      record.resultError = resultError(input?.resultError);
+      record.editDiagnostics = editDiagnostics(input?.editDiagnostics);
+    }
     return record;
   }
 

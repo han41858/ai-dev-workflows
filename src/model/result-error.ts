@@ -28,3 +28,54 @@ export function resultError(value: unknown): ResultError | undefined {
     : undefined;
 }
 export const resultErrorMessage = (type: ResultError | undefined) => type && messages[type];
+
+// Development rejects a malformed response atomically. No individual edit is
+// salvaged, and previously validated in_progress edits belong to another turn.
+type EditRule = ResultError | 'output_limit';
+export function editDiagnosis(rule: EditRule, submitted: number | null, carried: number) {
+  const noop = rule === 'no_effective_change';
+  return {
+    rule,
+    submitted,
+    carried,
+    excluded: noop ? 0 : submitted,
+    ineffective: submitted === null ? null : noop ? submitted + carried : 0,
+  };
+}
+export type EditDiagnostics = ReturnType<typeof editDiagnosis>[];
+
+// Reconstruct the bounded projection at output boundaries, never forward error objects.
+export function editDiagnostics(value: unknown): EditDiagnostics | undefined {
+  if (!Array.isArray(value) || !value.length || value.length > 2) return;
+  const rows: EditDiagnostics = [];
+  const count = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) >= 0;
+  for (const item of value) {
+    const rule = item?.rule === 'output_limit' ? 'output_limit' : resultError(item?.rule);
+    if (!rule || !count(item.carried) || !(item.submitted === null || count(item.submitted)))
+      return;
+    rows.push(editDiagnosis(rule, item.submitted, item.carried));
+  }
+  return rows;
+}
+
+export function editMessage(value: EditDiagnostics | undefined) {
+  return editDiagnostics(value)
+    ?.map(
+      ({ rule, submitted, carried, excluded, ineffective }, i) =>
+        (i ? '교정 후' : '편집 진단') +
+        ' ' +
+        rule +
+        ' · ' +
+        (submitted === null
+          ? '제출 수 미확인'
+          : '제출 ' +
+            submitted +
+            '개 · 제외 ' +
+            excluded +
+            '개 · 효과 없음 ' +
+            ineffective +
+            '개') +
+        (carried ? ' · 이전 중간 제출 ' + carried + '개' : ''),
+    )
+    .join(' / ');
+}

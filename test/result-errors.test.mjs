@@ -479,3 +479,99 @@ test('지적 필드와 제목의 길이 경계를 교정 메시지에 알린다'
     { type: 'invalid_title', message: /100자/ },
   );
 });
+
+const badEdit = { path: 'private-edit.ts', before: secret, after: 17 };
+const invalid = done([edit, badEdit]);
+const rejected = { rule: 'field_type', submitted: 2, excluded: 2, ineffective: 0, carried: 0 };
+const empty = { rule: 'empty_edits', submitted: 0, excluded: 0, ineffective: 0, carried: 0 };
+const unknown = { submitted: null, excluded: null, ineffective: null, carried: 0 };
+
+for (const agent of ['codex', 'claude'])
+  test(agent + ' 편집 진단은 응답 전체 거절, 빈 배열, 효과 없음과 미확인을 구분한다', async () => {
+    for (const [replies, expected] of [
+      [
+        [invalid, done([])],
+        [rejected, empty],
+      ],
+      [
+        [done([]), done([])],
+        [empty, empty],
+      ],
+      [
+        [broken, done([])],
+        [{ ...unknown, rule: 'invalid_json' }, empty],
+      ],
+      [
+        [partial([noop]), done([noop]), done([])],
+        [
+          { rule: 'no_effective_change', submitted: 1, excluded: 0, ineffective: 2, carried: 1 },
+          { rule: 'no_effective_change', submitted: 0, excluded: 0, ineffective: 1, carried: 1 },
+        ],
+      ],
+      [[done([]), partial([edit]), invalid], [{ ...rejected, carried: 1 }]],
+    ]) {
+      const run = develop(agent, replies);
+      await assert.rejects(run.go(), (error) => {
+        assert.equal(error.code, 'invalid_result');
+        assert.equal(error.resultError, expected.at(-1).rule);
+        assert.deepEqual(error.editDiagnostics, expected);
+        return true;
+      });
+      assert.equal(run.bodies.length, replies.length);
+    }
+  });
+
+test('교정 이전 제출량과 제외 규칙만 로그·실행 요약·서명 상태에 남긴다', async (t) => {
+  const { EngineTrace } = await import('../src/github/engine-trace.ts');
+  const f = fixture(t);
+  const log = t.mock.method(console, 'error', () => {});
+  const responses = [invalid, done([])];
+  f.local.respond = () => responses.shift();
+  await f.run();
+  const { c, comment } = await halted(f, 'invalid_result');
+  const trace = new EngineTrace(c.execution.runId, c.execution.attempt);
+  trace.observe(c);
+  const line = log.mock.calls.map((v) => v.arguments[0]).find((v) => /automation_halt/.test(v));
+  assert.equal(c.resultError, 'empty_edits');
+  assert.equal(c.usage.requests, 2);
+  assert.equal(c.usage.repairs ?? 0, 0);
+  assert.deepEqual(c.editDiagnostics, [rejected, empty]);
+  assert.deepEqual(JSON.parse(line).editDiagnostics, c.editDiagnostics);
+  for (const text of [comment, trace.summary()])
+    assert.match(text, /field_type.*제출 2.*제외 2.*교정 후.*empty_edits.*제출 0/s);
+  assert.doesNotMatch(
+    line + JSON.stringify(c) + comment + trace.summary(),
+    /private-edit|PRIVATE_PROVIDER_TEXT|src\/sum|a \+ b;/,
+  );
+});
+
+test('교정 응답이 출력 한도에서 잘리면 편집 수를 추정하지 않는다', async (t) => {
+  const f = fixture(t);
+  t.mock.method(console, 'error', () => {});
+  let calls = 0;
+  const request = f.hooks.request;
+  f.local.respond = () => done([]);
+  f.hooks.request = async (...args) => {
+    const r = await request(...args);
+    if (++calls === 1) return r;
+    return Response.json({
+      status: 'incomplete',
+      incomplete_details: { reason: 'max_output_tokens' },
+      output: [{ type: 'message', content: [{ type: 'output_text', text: raw(invalid) }] }],
+    });
+  };
+  await f.run();
+  const { c, comment } = await halted(f, 'output_limit');
+  assert.equal(c.usage.requests, 2);
+  assert.equal(c.resultError, 'empty_edits');
+  assert.deepEqual(c.editDiagnostics, [empty, { ...unknown, rule: 'output_limit' }]);
+  assert.match(comment, /교정 후.*output_limit.*미확인/);
+});
+
+test('편집 진단에는 허용된 규칙과 검증한 수만 남긴다', async () => {
+  const { editDiagnostics } = await import('../src/model/result-error.ts');
+  assert.deepEqual(editDiagnostics([{ ...rejected, path: secret, excluded: secret }]), [rejected]);
+  for (const item of [{ rule: secret }, { carried: -1 }, { submitted: secret }])
+    assert.equal(editDiagnostics([{ ...rejected, ...item }]), undefined);
+  assert.equal(editDiagnostics([empty, empty, empty]), undefined);
+});
