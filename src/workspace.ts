@@ -279,9 +279,9 @@ export function docker(
       ],
       {
         timeout: step.timeoutSeconds * 1000,
-        // Docker can proxy SIGTERM to a stuck probe and keep execFileSync waiting.
-        // Stop the client so the timeout handler can remove the named container.
-        killSignal: probe ? 'SIGKILL' : 'SIGTERM',
+        // A proxied SIGTERM can leave execFileSync waiting for the container.
+        // Kill the client and remove only this invocation's named container below.
+        killSignal: 'SIGKILL',
         stdio: ['ignore', 'pipe', 'pipe'],
         maxBuffer: 4 * 1024 * 1024,
       },
@@ -297,7 +297,6 @@ export function docker(
       stdout?: Buffer;
       code?: string;
     };
-    // Docker may exit with a numeric status after Node sends SIGTERM on timeout.
     const timedOut = fail.code === 'ETIMEDOUT';
     if (timedOut || !fail.status)
       try {
