@@ -8,6 +8,13 @@ export const boundaryGuide =
 // Only with an approved project runtime. The reviewer still cannot choose a runner or a package.
 export const runtimeGuide =
   '이 저장소는 승인된 프로젝트 실행 환경이 있어, 기본 Node가 불러오지 못하는 모듈(이미지에 미리 설치된 패키지, 경로 별칭, 확장자 없는 import 등)도 probe로 선언할 수 있습니다. DOM·가상 시계·네트워크가 필요한 동작은 여전히 unclear입니다.\n';
+// Modules the isolated call can load. A TypeScript declaration file has no implementation,
+// while a JavaScript file may be named anything, including a.d.js.
+export function probeTarget(path: string, jsx = false) {
+  if (/[.][cm]?js$/.test(path)) return true;
+  if (/[.][cm]?ts$/.test(path)) return !/[.]d[.][cm]?ts$/.test(path);
+  return jsx && /[.][jt]sx$/.test(path);
+}
 export type Probe = {
   path: string;
   line: number;
@@ -121,9 +128,7 @@ export function verifyBoundaries(
       if (
         kind !== 'probe' ||
         check ||
-        !(
-          c.boundaryRuntime?.import ? /(?<![.]d)[.]([cm]?[jt]s|[jt]sx)$/ : /(?<![.]d)[.][cm]?[jt]s$/
-        ).test(path) ||
+        !probeTarget(path, !!c.boundaryRuntime?.import) ||
         work.reviewText(base, path) === work.reviewText(head, path)
       )
         deny();

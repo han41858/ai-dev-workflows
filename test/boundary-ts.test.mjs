@@ -130,6 +130,8 @@ test('TypeScript 세 확장자는 격리 검사 대상이고 선언 파일과 TS
   };
   for (const path of ['src/a.ts', 'src/a.mts', 'src/a.cts', 'src/a.js', 'src/a.mjs', 'src/a.cjs'])
     assert.equal(run(path), 1, path);
+  // Only TypeScript has declaration files. A JavaScript module may carry the same infix.
+  for (const path of ['src/a.d.js', 'src/a.d.mjs', 'src/a.d.cjs']) assert.equal(run(path), 1, path);
   for (const path of ['src/a.d.ts', 'src/a.d.mts', 'src/a.d.cts', 'src/a.tsx', 'src/a.jsx'])
     assert.throws(() => run(path), { code: 'boundary_unverified' }, path);
 });
@@ -150,37 +152,51 @@ function flow(t) {
   f.rt.config.boundaryChecks = true;
   return f;
 }
-test(
-  'Docker에서 틀린 TypeScript 구현을 고치면 같은 입력을 새 후보에서 다시 확인한다',
-  docker,
-  async (t) => {
-    const f = flow(t);
-    f.hooks.runner = undefined;
-    let dev = 0,
-      rev = 0;
-    const text = (op) =>
-      'export const subtract = (a: number, b: number): number => a ' + op + ' b;\n';
-    f.local.respond = (isDev, r) => {
-      if (!isDev) return { ...r, boundaries: rev++ ? [] : [calc] };
-      return ++dev === 1
-        ? { ...r, edits: [...r.edits, { path: calc.path, before: null, after: text('+') }] }
-        : { ...r, edits: [{ path: calc.path, before: text('+'), after: text('-') }] };
-    };
-    const d = await f.run();
-    const c = await f.read();
-    assert.equal(d.action, 'queue_merge', d.reason);
-    assert.deepEqual([dev, rev], [2, 2]);
-    // The review found the mismatch, and the repaired candidate passed the same input before publication.
-    assert.equal(c.usage.boundary_checks, 2);
-    assert.equal(c.usage.boundary_failures, 1);
-    assert.equal(c.usage.boundary_unsupported, undefined);
-    assert.equal(c.evidence.reviewed, c.evidence.validated);
-  },
-);
+const esm = (op) => 'export const subtract = (a, b) => a ' + op + ' b;\n';
+const cjs = (op) => 'exports.subtract = (a, b) => a ' + op + ' b;\n';
+const typed = (op) => 'export const subtract = (a: number, b: number): number => a ' + op + ' b;\n';
+const typedCjs = (op) =>
+  'function subtract(a: number, b: number): number { return a ' +
+  op +
+  ' b; }\nexports.subtract = subtract;\n';
+for (const [path, text] of [
+  ['src/calc.ts', typed],
+  ['src/calc.mts', typed],
+  ['src/calc.cts', typedCjs],
+  ['src/calc.js', esm],
+  ['src/calc.mjs', esm],
+  ['src/calc.cjs', cjs],
+  ['src/calc.d.js', esm],
+])
+  test(
+    'Docker에서 틀린 구현을 고치면 같은 입력을 새 후보에서 다시 확인한다 · ' + path,
+    docker,
+    async (t) => {
+      const f = flow(t);
+      f.hooks.runner = undefined;
+      let dev = 0,
+        rev = 0;
+      const item = { ...calc, path };
+      f.local.respond = (isDev, r) => {
+        if (!isDev) return { ...r, boundaries: rev++ ? [] : [item] };
+        return ++dev === 1
+          ? { ...r, edits: [...r.edits, { path, before: null, after: text('+') }] }
+          : { ...r, edits: [{ path, before: text('+'), after: text('-') }] };
+      };
+      const d = await f.run();
+      const c = await f.read();
+      assert.equal(d.action, 'queue_merge', d.reason);
+      assert.deepEqual([dev, rev], [2, 2]);
+      // The review found the mismatch, and the repaired candidate passed the same input before publication.
+      assert.equal(c.usage.boundary_checks, 2);
+      assert.equal(c.usage.boundary_failures, 1);
+      assert.equal(c.usage.boundary_unsupported, undefined);
+      assert.equal(c.evidence.reviewed, c.evidence.validated);
+    },
+  );
 test('실행할 수 없는 TypeScript만 남으면 결함으로 세지 않고 보완 없이 보류한다', async (t) => {
   const f = flow(t);
   let dev = 0;
-  f.local.respond = (isDev, r) => (isDev ? (dev++, r) : { ...r, boundaries: [calc] });
   f.local.respond = (isDev, r) =>
     isDev
       ? (dev++,
