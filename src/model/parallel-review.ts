@@ -94,5 +94,6 @@ function combineReviews(a: Json, b: Json) {
       )
       .join(' / '),
     findings: [...findings.values()],
+    boundaries: both.flatMap((r) => r.boundaries ?? []),
   };
 }

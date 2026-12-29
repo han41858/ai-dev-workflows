@@ -1,0 +1,136 @@
+import { isDeepStrictEqual } from 'node:util';
+import { allowed, Halt, type State, type Policy } from './policy.ts';
+import { observe, type Snapshot, type Runner } from './workspace.ts';
+import type { Json } from './github/client.ts';
+
+export const boundaryGuide =
+  '시간 전환·비동기·상태 전이·데이터 변환 등 변경분의 필수 고위험 경계를 이슈 본문과 대조해 boundaries에 최대 3건 쓰세요. 저위험이면 []입니다. requirement는 본문의 정확한 연속 인용, entry는 공개 함수 이름, args는 JSON 인수 배열 문자열, expected는 반환값의 JSON 문자열입니다. 기존 검사에서 확인한 경우 kind=covered, check는 통과한 검사 이름, path와 line은 단일 행의 test 또는 it에서 직접 호출하는 단언 위치입니다. 실행 여부가 불명확하면 covered를 쓰지 마세요. 미검증이면 kind=probe, check는 빈 문자열, path와 line은 변경된 JS 모듈 위치입니다. 엔진은 외부 의존성 없는 함수(비동기 포함)만 격리 호출합니다. 계약·근거가 불명확하거나 지원 불가·상한 초과면 unclear로 보류하고 미사용 필드는 빈 문자열 또는 0으로 두세요. 명령·코드·비밀을 넣지 마세요.\n';
+export type Probe = {
+  path: string;
+  line: number;
+  entry: string;
+  args: unknown[];
+  expected: unknown;
+};
+function deny(): never {
+  throw new Halt('boundary_unverified', '필수 경계 조건이나 검사 근거가 불명확합니다.');
+}
+function parse(raw: string) {
+  try {
+    return JSON.parse(raw, (_, v) => {
+      if (typeof v === 'number' && !Number.isFinite(v)) deny();
+      return v;
+    });
+  } catch {
+    deny();
+  }
+}
+export function exercise(dir: string, c: Policy, s: State, p: Probe, runner?: Runner) {
+  const n = s.counts;
+  n.boundary_checks = (n.boundary_checks ?? 0) + 1;
+  n.boundary_calls = 0;
+  const start = Date.now();
+  try {
+    const ok = isDeepStrictEqual(observe(dir, c, p.path, p.entry, p.args, runner), p.expected);
+    if (!ok) n.boundary_failures = (n.boundary_failures ?? 0) + 1;
+    return ok;
+  } finally {
+    n.boundary_ms = (n.boundary_ms ?? 0) + Date.now() - start;
+  }
+}
+export function verifyBoundaries(
+  r: Json,
+  s: State,
+  c: Policy,
+  work: Snapshot,
+  body: string,
+  runner?: Runner,
+) {
+  const failed: Probe[] = [];
+  if (r.status === 'needs_human') return failed;
+  const head = s.head!,
+    base = s.base!;
+  const proof = { base, head, checks: 0, failures: 0, covered: 0 };
+  s.boundaryProof = proof;
+  const seen = new Map<string, string>();
+  for (const b of r.boundaries) {
+    const { path, line, entry, requirement, kind, check } = b;
+    if (
+      kind === 'unclear' ||
+      JSON.stringify(b).length > 2048 ||
+      !requirement.trim() ||
+      !body?.includes(requirement) ||
+      !allowed(path, c) ||
+      !/^[$a-zA-Z_][$\w]*$/.test(entry) ||
+      !Number.isSafeInteger(line) ||
+      line < 1
+    )
+      deny();
+    const source = work.reviewText(head, path)?.split('\n')[line - 1];
+    if (!source?.trim()) deny();
+    const args = parse(b.args),
+      expected = parse(b.expected);
+    if (!Array.isArray(args)) deny();
+    if (kind === 'covered') {
+      if (
+        !c.checks.some((x) => x.name === check) ||
+        !/(^|\/)(__tests__|tests?)\/|\.(test|spec)\./.test(path) ||
+        !matchesAssertion(source, entry, args, expected)
+      )
+        deny();
+      proof.covered++;
+      continue;
+    }
+    if (
+      kind !== 'probe' ||
+      check ||
+      !/[.](mjs|js|cjs)$/.test(path) ||
+      work.reviewText(base, path) === work.reviewText(head, path)
+    )
+      deny();
+    const key = JSON.stringify([path, entry, args]);
+    if (seen.has(key)) {
+      if (seen.get(key) !== JSON.stringify(expected)) deny();
+      continue;
+    }
+    seen.set(key, JSON.stringify(expected));
+    const p = { path, line, entry, args, expected };
+    proof.checks++;
+    if (!exercise(work.dir, c, s, p, runner)) {
+      if (r.findings.filter((f: Json) => f.level === 'blocker').length >= 12) deny();
+      proof.failures++;
+      failed.push(p);
+      r.status = 'changes_requested';
+      if (r.verdict === 'approve') r.verdict = 'minor';
+      r.summary = '독립 경계 검사에서 계약 위반을 재현했습니다.';
+      r.findings.push({
+        level: 'blocker',
+        path,
+        line,
+        defect: '공개 함수 경계 결과 불일치',
+        evidence: '격리 실행에서 기대값과 다른 결과 확인',
+        impact: '요구사항의 경계 동작 위반',
+        fix: 'boundaryFailures에 있는 입력과 기대값을 확인해 구현을 수정하세요.',
+      });
+    }
+  }
+  return failed;
+}
+
+function matchesAssertion(source: string, entry: string, args: unknown[], expected: unknown) {
+  const input = args.map((x) => JSON.stringify(x)).join(',');
+  const value = JSON.stringify(expected);
+  const call = entry + '(' + input + ')';
+  if (source.length > 2048) return false;
+  const compact = source.replace(/\s+(?=(?:[^"]*"[^"]*")*[^"]*$)/g, '');
+  // Accept only an entire, direct test declaration. A substring can be a comment,
+  // example, disabled test or an assertion inside a conditional.
+  const match = /^(?:test|it)\((?:'[^'\\]*'|"[^"\\]*"),\(\)=>(.+)\);?$/.exec(compact);
+  if (!match) return false;
+  return [
+    'assert.equal(' + call + ',' + value + ')',
+    'assert.strictEqual(' + call + ',' + value + ')',
+    'assert.deepStrictEqual(' + call + ',' + value + ')',
+    'expect(' + call + ').toEqual(' + value + ')',
+  ].some((x) => match[1] === x || match[1] === '{' + x + ';}' || match[1] === '{' + x + '}');
+}

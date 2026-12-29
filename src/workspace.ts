@@ -222,7 +222,14 @@ export function diagnosticLocations(lines: string, changed: string[]) {
 }
 
 // Only the private staging copy is writable. No host environment variables are forwarded.
-export function docker(dir: string, image: string, step: Stage, changed: string[], format = false) {
+export function docker(
+  dir: string,
+  image: string,
+  step: Stage,
+  changed: string[],
+  format = false,
+  probe = false,
+) {
   const token = process.env.AI_PRIVATE_GHCR_TOKEN;
   const privateGhcr = Boolean(token && image.startsWith('ghcr.io/'));
   if (token && privateGhcr) pullPrivateGhcr(image, token);
@@ -274,7 +281,14 @@ export function docker(dir: string, image: string, step: Stage, changed: string[
         maxBuffer: 4 * 1024 * 1024,
       },
     );
-    return { ok: true, ms: Date.now() - start, diagnosis: '', bytes: output.length };
+    const observed = probe ? parseObservation(output) : undefined;
+    return {
+      ok: true,
+      ms: Date.now() - start,
+      diagnosis: '',
+      bytes: output.length,
+      ...(probe ? { observed } : {}),
+    };
   } catch (error) {
     const fail = error as {
       status?: number | null;
@@ -526,5 +540,76 @@ export class Snapshot {
   }
   dispose() {
     fs.rmSync(this.root, { recursive: true, force: true });
+  }
+}
+
+// Only JSON values cross this interface. Keep the expected result outside the container.
+const harness = `
+import {readFileSync} from 'node:fs';
+import {pathToFileURL} from 'node:url';
+import {randomUUID} from 'node:crypto';
+const {path,entry,args}=JSON.parse(readFileSync('.probe.json','utf8'));
+const write=process.stdout.write.bind(process.stdout);
+const nonce=randomUUID();
+const stringify=JSON.stringify;
+write(nonce+'\\n');
+const fn=(await import(pathToFileURL(path).href))[entry];
+const result=await fn(...args);
+write(nonce+stringify(result,(_,v)=>{
+ if(v===undefined||typeof v==='function'||typeof v==='symbol'||(typeof v==='number'&&!Number.isFinite(v)))throw Error();
+ return v;
+}));
+`;
+function parseObservation(output: Buffer): unknown {
+  const text = output.toString();
+  if (output.length > 16384 || !/^([0-9a-f-]{36})\n\1/.test(text)) throw Error();
+  return JSON.parse(text.slice(73));
+}
+export function observe(
+  dir: string,
+  c: Policy,
+  path: string,
+  entry: string,
+  args: unknown[],
+  runner: Runner = docker,
+) {
+  const temp = fs.mkdtempSync(join(tmpdir(), 'ai-boundary-'));
+  try {
+    for (const p of files(dir).filter((p) => allowed(p, c))) {
+      fs.mkdirSync(dirname(join(temp, p)), { recursive: true });
+      fs.copyFileSync(join(dir, p), join(temp, p));
+    }
+    fs.writeFileSync(join(temp, '.probe.mjs'), harness, { flag: 'wx' });
+    fs.writeFileSync(join(temp, '.probe.json'), JSON.stringify({ path, entry, args }), {
+      flag: 'wx',
+    });
+    const digest = () =>
+      JSON.stringify(
+        files(temp)
+          .sort()
+          .map((p) => [p, fingerprint(join(temp, p))]),
+      );
+    const before = digest();
+    const r = runner(
+      temp,
+      c.image,
+      {
+        name: 'boundary',
+        command: 'node --permission --allow-fs-read=/tmp/project .probe.mjs',
+        timeoutSeconds: Math.min(15, ...c.checks.map((x) => x.timeoutSeconds)),
+      },
+      [],
+      false,
+      true,
+    );
+    if (!r.ok || !('observed' in r) || r.observed === undefined || digest() !== before)
+      throw Error();
+    return r.observed;
+  } catch (e) {
+    if (e instanceof Halt && e.code === 'validation_timeout')
+      throw new Halt('validation_timeout', '경계 검사 시간 초과');
+    throw new Halt('validation_unavailable', '격리 경계 검사를 완료할 수 없습니다.');
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
   }
 }
