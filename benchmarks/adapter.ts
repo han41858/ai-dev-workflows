@@ -31,10 +31,9 @@ export function mock(
     lock: (votes: Record<string, Vote>) => record.lock(votes, score),
     mockVotes: () =>
       Object.fromEntries(
-        record.anonymous().map(({ label }) => [
-          label,
-          adapter.vote(plan.config),
-        ]),
+        record
+          .anonymous()
+          .map(({ label }) => [label, adapter.vote(plan.config)]),
       ),
     reveal: () => record.reveal(record.committed()),
   };

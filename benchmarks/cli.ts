@@ -45,7 +45,11 @@ export async function benchmarkCLI(adapter: MockAdapter, args: string[]) {
   const key = Buffer.from(json(keyPath), "hex");
   const plan = op === "mock" ? prepare(c) : recorded(root, c, key);
   if (op === "lock")
-    assert.equal(prepare(c).hash, plan.hash, "reopen original scoring revision");
+    assert.equal(
+      prepare(c).hash,
+      plan.hash,
+      "reopen original scoring revision",
+    );
   const j = journal(root, plan, key);
   if (op === "mock") {
     await j.run((slot) => adapter.simulate(c, slot));
