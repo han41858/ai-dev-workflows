@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fixture } from './v3-fixture.mjs';
 import { readConfig } from './fixtures.mjs';
-import { observe } from '../src/workspace.ts';
+import { observe, witness } from '../src/workspace.ts';
 import { boundaryGuideFor, exercise, verifyBoundaries } from '../src/boundary.ts';
 import { parsePolicy } from '../src/policy.ts';
 const summary = process.env.GITHUB_STEP_SUMMARY;
@@ -103,6 +103,62 @@ function config(t, runtime = { modules, import: 'alias-loader', files: ['tsconfi
   if (runtime) c.boundaryRuntime = runtime;
   return c;
 }
+test('경계 호출과 기존 단언 확인은 환경마다 가장 짧은 프로젝트 검사 제한을 따른다', (t) => {
+  const dir = project(t);
+  const c = config(t);
+  const check = c.checks[0];
+  const source = {
+    path: 'test/helper.test.ts',
+    specifier: '../src/helper.ts',
+    module: 'src/helper.ts',
+  };
+  fs.mkdirSync(join(dir, 'test'));
+  fs.writeFileSync(join(dir, source.path), 'export {};');
+  for (const [limits, expected] of [
+    [[60], 60],
+    [[90, 37, 75], 37],
+    [[7, 30], 7],
+  ]) {
+    c.checks = limits.map((timeoutSeconds, i) => ({ ...check, name: 'check' + i, timeoutSeconds }));
+    const seen = [];
+    const run = (_dir, _image, stage) => {
+      seen.push([stage.name, stage.timeoutSeconds]);
+      if (!stage.name.endsWith('-project')) return { ok: true, refused: 'module_not_found' };
+      return { ok: true, observed: stage.name === 'boundary-project' ? 4 : { pass: 1, fail: 0 } };
+    };
+    assert.equal(observe(dir, c, source.module, 'double', [2], run), 4);
+    witness(dir, c, source, undefined, run);
+    witness(dir, c, source, { text: 'export {};', sentinel: 'x', actual: 4 }, run);
+    const stages = [
+      'boundary',
+      'boundary-project',
+      'evidence',
+      'evidence-project',
+      'evidence',
+      'evidence-project',
+    ];
+    assert.deepEqual(
+      seen,
+      stages.map((name) => [name, expected]),
+    );
+  }
+});
+
+test('끝나지 않는 경계 호출은 validation_timeout으로 중단하고 컨테이너를 제거한다', docker, (t) => {
+  const dir = project(t);
+  const c = config(t);
+  c.checks = [{ ...c.checks[0], timeoutSeconds: 3 }];
+  const id = crypto.randomUUID();
+  const uuid = t.mock.method(crypto, 'randomUUID', () => id);
+  fs.writeFileSync(join(dir, 'src/wait.mjs'), 'export function wait() { while (true) {} }');
+  assert.throws(() => observe(dir, c, 'src/wait.mjs', 'wait', []), { code: 'validation_timeout' });
+  assert.equal(uuid.mock.callCount(), 1);
+  const containers = execFileSync('docker', ['ps', '-aq', '--filter', 'name=ai-check-' + id], {
+    encoding: 'utf8',
+  });
+  assert.equal(containers.trim(), '');
+});
+
 test(
   'Docker에서 기본 Node가 불러오지 못한 모듈을 승인된 프로젝트 환경으로 확인한다',
   docker,

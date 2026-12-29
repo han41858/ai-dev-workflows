@@ -16,6 +16,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+          fetch-depth: 2
       - name: Node.js 준비
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
@@ -32,8 +33,16 @@ jobs:
           tar -xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP" actionlint
           bash self/lint.sh "$RUNNER_TEMP/actionlint"
       - name: 자기 개발 호출부 계약 확인
-        run: node --test self/installation.test.mjs
+        run: node --test self/*.test.mjs
       - name: 형식과 두 구성의 격리 검사
         env:
           TEST_DOCKER: '1'
         run: npm run check
+      - name: 자기 개발 이미지 변경 시 게시 없이 빌드와 격리 검사
+        if: github.event_name == 'pull_request'
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- self/ package.json package-lock.json .github/workflows/ci.yml .github/workflows/self-image.yml test/ghcr.test.mjs; then
+            echo '검증 이미지 관련 변경 없음'
+          else
+            sh self/build.sh
+          fi

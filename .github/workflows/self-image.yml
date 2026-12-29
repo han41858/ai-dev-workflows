@@ -11,11 +11,13 @@ permissions:
 jobs:
   image:
     if: github.repository == 'han41858/ai-dev-workflows' && github.ref == 'refs/heads/main' && inputs.approved_sha == github.sha
+    environment: self-image-publish
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
       packages: write
+      actions: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -26,6 +28,10 @@ jobs:
           package-manager-cache: false
       - name: 고정 의존성으로 빌드하고 격리 검사
         run: sh self/build.sh
+      - name: 현재 실행의 게시 승인과 main의 필수 CI 재확인
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node self/publish.mjs
       - name: 검증한 이미지 게시 및 digest 기록
         env:
           GHCR_TOKEN: ${{ github.token }}
