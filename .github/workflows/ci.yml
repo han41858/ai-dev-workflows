@@ -17,6 +17,20 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+      - name: 자기 개발 수동 검토 항목 표시
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          report() {
+            local title=$1
+            shift
+            if git diff --quiet HEAD^1 HEAD -- "$@"; then return; fi
+            echo "- $title" >> "$GITHUB_STEP_SUMMARY"
+          }
+          echo '### 기준 브랜치와 비교할 변경' >> "$GITHUB_STEP_SUMMARY"
+          report '설치·전파·게시 도구 및 의존 코드' scripts/ src/ templates/ action.yml package.json package-lock.json
+          report '기존 검사의 변경 또는 삭제' test/ self/ .github/workflows/
+          report '실행 SHA·이미지·정책 및 권한' self/ .github/ src/policy.ts src/github/ src/v3/
       - name: Node.js 준비
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:

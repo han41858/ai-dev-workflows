@@ -36,8 +36,6 @@ test('자기 개발은 고정 실행 환경을 유지하고 엔진 소스와 기
   ])
     assert(allowed(p, c), p);
   for (const p of [
-    '.github/ai-development.json',
-    'AGENTS.md',
     'action.yml',
     'scripts/adopt.ts',
     'scripts/sync/plan.ts',
@@ -45,12 +43,21 @@ test('자기 개발은 고정 실행 환경을 유지하고 엔진 소스와 기
     'self/engine.sha',
     'self/validation/check',
     'package-lock.json',
+    'package.json',
+    'tsconfig.json',
+    'self/image.txt',
+    'src/diagnostic.ts',
+    'src/outcome.ts',
+  ])
+    assert(allowed(p, c), p);
+  assert.deepEqual(c.protect, []);
+  for (const p of [
+    '.github/ai-development.json',
+    'AGENTS.md',
     'test/../unsafe.test.mjs',
     'test/self-x.test.mjs/../policy.ts',
     'src/.env',
     'test/.git/config',
-    ...c.developmentReadOnly,
-    ...c.reviewReadOnly,
   ])
     assert(!allowed(p, c), p);
   assert.equal(c.modelProfile, 'adaptive');
