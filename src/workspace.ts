@@ -1,4 +1,5 @@
 import { diagnoseCheck, diagnosticCodes, diagnosticLocations } from './check-diagnosis.ts';
+import { regularFiles } from './tree.ts';
 import { formatRun, type FormatRun } from './format-proof.ts';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -19,14 +20,7 @@ import {
 
 export type Edit = { path: string; before: string | null; after: string | null };
 export type Changes = Map<string, string | null>;
-const files = (d: string) =>
-  fs
-    .readdirSync(d, { recursive: true, withFileTypes: true })
-    .filter((x) => !x.isDirectory())
-    .map((x) => {
-      requireThat(x.isFile(), 'unsafe_file', '일반 파일만 검사할 수 있습니다.');
-      return join(x.parentPath, x.name).slice(d.length + 1);
-    });
+const files = (d: string) => regularFiles(d, true);
 const read = (d: string, p: string) =>
   new TextDecoder('utf8', { fatal: true, ignoreBOM: true }).decode(fs.readFileSync(join(d, p)));
 // Text for a lookup only. Binary or undecodable content is withheld instead of failing the turn.
@@ -150,11 +144,11 @@ export function explorer(
         ? '조회할 수 없습니다.'
         : segment(review.revisionDiff, line, count);
     if (name === 'read_file') {
-      if (readOnly.includes(path)) {
+      // One rule for text, whether the path is registered or was browsable already.
+      if (paths.includes(path)) {
         const text = plain(dir, path);
         return text === undefined ? '조회할 수 없습니다.' : segment(text, line, count);
       }
-      if (paths.includes(path)) return segment(read(dir, path), line, count);
       if (review && policy.reviewReadOnly?.includes(path)) {
         const text = review.work.reviewText(review.head, path);
         if (text !== undefined) return segment(text, line, count);

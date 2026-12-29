@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { parsePolicy, allowed } from '../src/policy.ts';
 import { Development } from '../src/development.ts';
 import { Snapshot, edit, explorer, validate } from '../src/workspace.ts';
+import { regularFiles } from '../src/tree.ts';
 import { createModels } from '../src/model/models.mjs';
 import { createModelUsageTracker } from '../src/model/model-usage.mjs';
 import { project, readConfig } from './fixtures.mjs';
@@ -133,6 +134,8 @@ test('개발 단계만 등록한 파일을 읽고 리뷰 전용 범위는 서로
     'docs/development.md': 'guide-marker\n',
     'docs/other.md': 'other-marker\n',
     'config/data.bin': 'binary\0marker',
+    // Browsable without registration. The same text rule applies to it.
+    'src/data.bin': 'binary\0marker',
     'src/internal/contract.ts': 'review-marker\n',
     '.env': 'TOKEN=env-marker\n',
   });
@@ -149,6 +152,7 @@ test('개발 단계만 등록한 파일을 읽고 리뷰 전용 범위는 서로
       'docs/other.md',
       'docs/missing.md',
       'config/data.bin',
+      'src/data.bin',
       '.env',
       'docs/../package.json',
       './package.json',
@@ -288,4 +292,26 @@ test('대용량 등록 파일도 기존 조회 구간과 입력 예산 안에서
   assert.ok(budget.size - Buffer.byteLength(bodies[0]) < 9000);
   assert.match(bodies[2], /조회할 수 없습니다/);
   assert.doesNotMatch(JSON.stringify(logs), /package-marker|dependency-|development\.md/);
+});
+
+test('디렉터리 링크는 내려가기 전에 거부하고 링크 대상을 열거하지 않는다', (t) => {
+  const { work } = workspace(t, { 'docs/development.md': 'guide-marker\n' });
+  mkdirSync(join(work.root, 'sibling/deep'), { recursive: true });
+  writeFileSync(join(work.root, 'sibling/deep/secret.test.mjs'), 'outside-marker');
+  symlinkSync(join(work.root, 'sibling'), join(work.dir, 'linked'));
+  // A loop back to the parent made a recursive listing fail with ELOOP on some hosts.
+  symlinkSync(work.root, join(work.dir, 'loop'));
+  assert.throws(() => explorer(work.dir, policy(registered), '', undefined, true), {
+    code: 'unsafe_file',
+  });
+  assert.throws(() => regularFiles(work.dir, true), { code: 'unsafe_file' });
+  // The cumulative suite skips links instead of failing. It must not list what they point to.
+  const outside = (paths) => paths.filter((p) => /linked|loop|secret/.test(p));
+  assert.deepEqual(outside(regularFiles(work.dir, false)), []);
+  // A link below a real directory is found at its own level.
+  mkdirSync(join(work.dir, 'src/nested'), { recursive: true });
+  symlinkSync(join(work.root, 'sibling'), join(work.dir, 'src/nested/linked'));
+  writeFileSync(join(work.dir, 'src/nested/a.mjs'), '');
+  assert.deepEqual(outside(regularFiles(work.dir, false)), []);
+  assert(regularFiles(work.dir, false).includes('src/nested/a.mjs'));
 });
