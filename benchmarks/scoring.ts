@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { Config, Score } from "./core.ts";
+import type { Config, Score, Vote } from "./core.ts";
 
 export const scoring =
   (c: Config): Score =>
