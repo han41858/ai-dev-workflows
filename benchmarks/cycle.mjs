@@ -2,7 +2,11 @@ import { fixture } from "../test/v3-fixture.mjs";
 
 export const profiles = ["fast", "balanced", "quality", "adaptive"];
 
-export async function simulateCycle(testContext, profile, configure = () => {}) {
+export async function simulateCycle(
+  testContext,
+  profile,
+  configure = () => {},
+) {
   if (!profiles.includes(profile)) throw new Error("unknown profile");
   const run = fixture(testContext);
   run.rt.config.modelProfile = profile;
