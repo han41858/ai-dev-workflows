@@ -62,6 +62,7 @@ type Snapshot = {
     | 'lastFinding'
     | 'ciScopeHold'
     | 'ciGrant'
+    | 'boundaryProof'
     | 'priorReview'
     | 'comparison'
     | 'runId'
@@ -109,6 +110,7 @@ const fixedReasons: Record<string, string> = {
   existing_only: '기준 커밋의 일반 파일만 수정할 수 있습니다.',
   baseline_failed: '기준 브랜치에서 검증 명령이 이미 실패했습니다.',
   validation_timeout: '격리 검증 제한 시간을 초과했습니다.',
+  boundary_unverified: '경계 조건의 계약·실행 환경 또는 검사 근거를 확인하세요.',
   validation_unavailable: '격리 검증 환경을 실행할 수 없습니다.',
   format_scope: '포매터가 변경 대상 외 파일을 수정했습니다.',
   repeated_validation: '같은 검증 실패가 반복되어 자동 보완을 중단했습니다.',
@@ -346,6 +348,16 @@ function project(s: State): Snapshot {
     );
   }
   if (s.lastFinding !== undefined) valid(/^[a-f0-9]{64}$/.test(s.lastFinding));
+  if (s.boundaryProof) {
+    const { head, base, checks, failures, covered } = s.boundaryProof;
+    valid(
+      isSha(head) &&
+        isSha(base) &&
+        [checks, failures, covered].every((n) => Number.isSafeInteger(n) && n >= 0) &&
+        failures <= checks &&
+        Object.keys(s.boundaryProof).length === 5,
+    );
+  }
   if (s.priorReview !== undefined) valid(/^[a-zA-Z0-9_-]{40,40000}$/.test(s.priorReview));
   const compared = s.comparison;
   if (compared)
@@ -385,6 +397,7 @@ function project(s: State): Snapshot {
       lastFinding: s.lastFinding,
       ciScopeHold: s.ciScopeHold,
       ciGrant: s.ciGrant,
+      boundaryProof: s.boundaryProof,
       priorReview: s.priorReview,
       comparison: s.comparison,
       model: s.model,

@@ -405,6 +405,7 @@ export interface State {
   lastFinding?: string;
   ciScopeHold?: string;
   ciGrant?: ReturnType<typeof import('./repair-context.ts').grant>;
+  boundaryProof?: { head: string; base: string; checks: number; failures: number; covered: number };
   priorReview?: string;
   comparison?: {
     states: ('partial' | 'open' | 'absent' | 'resolved')[];
@@ -614,6 +615,15 @@ export function repairSummary(counts: State['counts'], limits?: Policy['limits']
     ' · 수동 CI 보완 ' +
     (counts.manual_ci ?? 0) +
     '/1회 (별도)' +
+    (counts.boundary_checks
+      ? ' · 경계 검사 ' +
+        counts.boundary_checks +
+        '회 / 실패 ' +
+        (counts.boundary_failures ?? 0) +
+        '회 / ' +
+        counts.boundary_ms +
+        'ms / 추가 모델 호출 0회'
+      : '') +
     (counts.manual_ci_scope ? ' · 범위 보류 후 명시 승인 1/1회' : '')
   );
 }

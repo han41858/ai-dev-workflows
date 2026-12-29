@@ -62,6 +62,22 @@ export const reviewSchema = object({
   },
 });
 
+const boundarySchema = object({
+  ...reviewSchema.properties,
+  boundaries: {
+    type: 'array',
+    items: object({
+      kind: { type: 'string', enum: ['probe', 'covered', 'unclear'] },
+      path: string,
+      line: integer,
+      requirement: string,
+      entry: string,
+      args: string,
+      expected: string,
+      check: string,
+    }),
+  },
+});
 const count = { anyOf: [integer, { type: 'null' }] };
 const rangeHint =
   ' line은 시작 줄(음수는 끝 기준), count는 필요한 줄 수(1~150, null은 150)입니다. 최대 24,000자이므로 필요한 구간만 요청하세요.';
@@ -197,8 +213,17 @@ function validateResult(value, schema, label) {
   validate(value, schema, label);
 }
 
-export function validateReview(value) {
-  validateResult(value, reviewSchema, 'review');
+export function validateReview(value, boundaryReview = false) {
+  if (boundaryReview) {
+    try {
+      validate(value?.boundaries, boundarySchema.properties.boundaries, 'boundaries');
+    } catch {
+      throw new Halt('boundary_unverified', '경계 검사 선언을 확인하세요.');
+    }
+    if (value.boundaries.length > 3)
+      throw new Halt('boundary_unverified', '경계 검사가 상한을 초과했습니다.');
+  }
+  validateResult(value, boundaryReview ? boundarySchema : reviewSchema, 'review');
   if (value.findings.length > maxReviewFindings)
     throw new Halt(
       'review_blocked',
@@ -357,6 +382,7 @@ export function createModels({
       context,
       inspect,
       revision = false,
+      boundaryReview = false,
     }) {
       const tools = mode === 'review' && revision ? revisionTools : baseTools;
       if (mode === 'review')
@@ -366,7 +392,7 @@ export function createModels({
       const verifyResult =
         mode === 'development'
           ? (value) => validateDevelopment(value, limits.edits)
-          : validateReview;
+          : (value) => validateReview(value, boundaryReview);
       let input = [];
       const withoutHint = new WeakMap();
       const meter = inputMeter(context, ++runSequence);
@@ -423,6 +449,7 @@ export function createModels({
             ? '지금 최종 구조화 결과를 반환하세요. 근거가 부족하면 needs_human을 반환하고 reasonDetailCode를 선택하세요.'
             : `이번 요청을 포함해 남은 API 요청 횟수는 ${room}회입니다. 근거가 충분해지면 최종 구조화 결과를 반환하세요.`;
           const build = (hint = '') => {
+            const outputSchema = boundaryReview && mode === 'review' ? boundarySchema : schema;
             const guidance = turnGuidance + hint;
             const messages = [...input];
             if (isCodex) {
@@ -450,7 +477,7 @@ export function createModels({
                     format: {
                       type: 'json_schema',
                       name: mode,
-                      schema,
+                      schema: outputSchema,
                       strict: true,
                     },
                   },
@@ -480,7 +507,7 @@ export function createModels({
                   ...(finalOutput ? {} : { cache_control: { type: 'ephemeral' } }),
                   messages,
                   max_tokens: limits.outputTokens,
-                  output_config: { format: { type: 'json_schema', schema } },
+                  output_config: { format: { type: 'json_schema', schema: outputSchema } },
                   ...(finalOutput ? { tool_choice: { type: 'none' } } : {}),
                   tools: Object.entries(tools).map(([name, { description, input }]) => ({
                     name,

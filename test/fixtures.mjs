@@ -219,7 +219,14 @@ export function project(t, name, format = 'sha1') {
             ],
           }
         : { status: 'pass', verdict: 'approve', summary: '기존 덧셈 유지 확인', findings: [] };
-      const text = JSON.stringify(local.respond?.(dev, result, opts.body) ?? result);
+      const response = local.respond?.(dev, result, opts.body) ?? result;
+      const text = JSON.stringify(
+        !dev &&
+          (codex ? v.text.format : v.output_config.format).schema.properties.boundaries &&
+          response?.status
+          ? { boundaries: [], ...response }
+          : response,
+      );
       return Response.json(
         codex
           ? {
