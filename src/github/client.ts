@@ -66,6 +66,32 @@ function connectionCode(error: unknown) {
     : undefined;
 }
 export type Json = Record<string, any>;
+// Why a job log gave no text. The caller falls back to the job and step names it already has.
+export type LogFailure =
+  | 'limited'
+  | 'denied'
+  | 'expired'
+  | 'http'
+  | 'redirect'
+  | 'corrupt'
+  | 'partial'
+  | 'timeout'
+  | 'network';
+// GitHub answers a log request with a short-lived link to its own storage. Follow only that.
+function logLocation(value: string | null) {
+  try {
+    const url = new URL(value ?? '');
+    return url.protocol === 'https:' &&
+      !url.username &&
+      !url.password &&
+      !url.port &&
+      /[^.]\.(?:blob\.core\.windows\.net|actions\.githubusercontent\.com)$/.test(url.hostname)
+      ? url.href
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
 const senders = new WeakMap<RateLimitError, string>();
 const timeoutMs = 30000;
 export class GitHub {
@@ -480,6 +506,105 @@ export class GitHub {
       if (matches[0].conclusion !== 'success') return 'failed';
     }
     return 'pass';
+  }
+  // Plain text of one job's log, read once and never retried: it is optional evidence. The
+  // credential goes to the API only, the redirect is followed once and reading stops at `max`
+  // decoded bytes. The text is untrusted and must pass the sanitizer before any use.
+  async jobLog(
+    job: number,
+    limits: { max: number; timeout?: number; reserve?: number },
+  ): Promise<{ text: string; truncated: boolean } | { failed: LogFailure }> {
+    const { max, timeout = timeoutMs, reserve = 0 } = limits;
+    const now = this.wallNow();
+    if (
+      (this.#limits.get(this.token) ?? 0) > now ||
+      (this.restRemaining !== undefined &&
+        this.restRemaining < reserve &&
+        !(this.restReset && this.restReset <= now))
+    )
+      return { failed: 'limited' };
+    const path = '/actions/jobs/' + job + '/logs';
+    const signal = AbortSignal.timeout(timeout);
+    const headers = { 'user-agent': 'ai-dev-workflows' };
+    this.counts?.record(path, 'GET');
+    let response: Response | undefined;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      response = await this.fetcher('https://api.github.com/repos/' + this.repo + path, {
+        headers: {
+          ...headers,
+          authorization: 'Bearer ' + this.token,
+          accept: 'application/vnd.github+json',
+        },
+        redirect: 'manual',
+        signal,
+      });
+      this.counts?.observe('core', response.headers, this.role);
+      const remaining = response.headers?.get?.('x-ratelimit-remaining');
+      const reset = response.headers?.get?.('x-ratelimit-reset');
+      if (remaining && /^\d{1,12}$/.test(remaining)) {
+        this.restRemaining = Number(remaining);
+        this.restReset = reset && /^\d{1,12}$/.test(reset) ? Number(reset) * 1000 : undefined;
+      }
+      const rate = await rateLimit(response, this.wallNow());
+      if (rate) {
+        senders.set(rate, this.token);
+        this.hold(rate);
+        return { failed: 'limited' };
+      }
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        const to = logLocation(response.headers.get('location'));
+        void response.body?.cancel().catch(() => {});
+        response = undefined;
+        if (!to) return { failed: 'redirect' };
+        response = await this.fetcher(to, { headers, redirect: 'manual', signal });
+      }
+      const { status } = response;
+      if (status !== 200)
+        return {
+          failed:
+            status === 401 || status === 403
+              ? 'denied'
+              : status === 404 || status === 410
+                ? 'expired'
+                : status >= 300 && status < 400
+                  ? 'redirect'
+                  : 'http',
+        };
+      const declared = response.headers.get('content-encoding')
+        ? null
+        : response.headers.get('content-length');
+      reader = response.body?.getReader();
+      if (!reader) return { failed: 'partial' };
+      const decoder = new TextDecoder('utf-8', { fatal: true });
+      let text = '',
+        size = 0,
+        truncated = false;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const part = value.subarray(0, max - size);
+        // A log is text. An archive or any other binary reply is not read further.
+        if (part.includes(0)) return { failed: 'corrupt' };
+        try {
+          text += decoder.decode(part, { stream: true });
+        } catch {
+          return { failed: 'corrupt' };
+        }
+        size += part.length;
+        if (size >= max) {
+          truncated = true;
+          break;
+        }
+      }
+      if (!truncated && declared && /^\d{1,15}$/.test(declared) && size < Number(declared))
+        return { failed: 'partial' };
+      return { text, truncated };
+    } catch {
+      return { failed: signal.aborted ? 'timeout' : 'network' };
+    } finally {
+      void (reader ?? response?.body)?.cancel().catch(() => {});
+    }
   }
   async closingPulls(node: string) {
     const numbers = new Set<number>();

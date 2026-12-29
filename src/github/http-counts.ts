@@ -27,6 +27,7 @@ const routes = [
   '/actions/runs/:id',
   '/actions/runs/:id/artifacts',
   '/actions/runs/:id/attempts/:attempt/jobs',
+  '/actions/jobs/:id/logs',
   '/actions/workflows/:workflow/runs',
   '/actions/workflows/:workflow/dispatches',
   '/actions/artifacts/:id',
