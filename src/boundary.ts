@@ -12,6 +12,12 @@ export type Probe = {
   args: unknown[];
   expected: unknown;
 };
+// Line wrapping and repeated spaces do not change which sentence was quoted.
+function quoted(body: string | undefined, requirement: string) {
+  const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
+  const wanted = flat(requirement);
+  return !!wanted && !!body && flat(body).includes(wanted);
+}
 function deny(): never {
   throw new Halt('boundary_unverified', '필수 경계 조건이나 검사 근거가 불명확합니다.');
 }
@@ -45,77 +51,120 @@ export function verifyBoundaries(
   work: Snapshot,
   body: string,
   runner?: Runner,
-  passed: Probe[] = [],
+  required: Probe[] = [],
+  replayed: readonly Probe[] = [],
 ) {
   const failed: Probe[] = [];
   if (r.status === 'needs_human') return failed;
   const head = s.head!,
     base = s.base!;
-  const proof = { base, head, checks: 0, failures: 0, covered: 0 };
+  // Counts for one candidate accumulate, so an observed failure outlives a halt and a later review.
+  const earlier = s.boundaryProof;
+  const same = !!earlier && earlier.base === base && earlier.head === head;
+  const carried = same ? earlier.failures : 0;
+  const proof = same
+    ? { ...earlier }
+    : { base, head, checks: replayed.length, failures: 0, covered: 0 };
   s.boundaryProof = proof;
-  const seen = new Map<string, string>();
+  // Resolve inconsistent reviewer expectations before any code runs.
+  const checked = new Map(replayed.map((p) => [JSON.stringify([p.path, p.entry, p.args]), p]));
+  const probes = new Map<string, Probe>();
+  const conflicts = new Set<string>();
+  // Run every usable probe first. A reproduced violation must reach the repair even when
+  // another declaration is unusable or a later probe cannot run.
+  let unusable = false;
+  let unavailable: unknown;
   for (const b of r.boundaries) {
-    const { path, line, entry, requirement, kind, check } = b;
-    if (
-      kind === 'unclear' ||
-      JSON.stringify(b).length > 2048 ||
-      !requirement.trim() ||
-      !body?.includes(requirement) ||
-      !allowed(path, c) ||
-      !/^[$a-zA-Z_][$\w]*$/.test(entry) ||
-      !Number.isSafeInteger(line) ||
-      line < 1
-    )
-      deny();
-    const source = work.reviewText(head, path)?.split('\n')[line - 1];
-    if (!source?.trim()) deny();
-    const args = parse(b.args),
-      expected = parse(b.expected);
-    if (!Array.isArray(args)) deny();
-    if (kind === 'covered') {
+    try {
+      const { path, line, entry, requirement, kind, check } = b;
       if (
-        !c.checks.some((x) => x.name === check) ||
-        !/(^|\/)(__tests__|tests?)\/|\.(test|spec)\./.test(path) ||
-        !matchesAssertion(source, entry, args, expected)
+        kind === 'unclear' ||
+        JSON.stringify(b).length > 2048 ||
+        !quoted(body, requirement) ||
+        !allowed(path, c) ||
+        !/^[$a-zA-Z_][$\w]*$/.test(entry) ||
+        !Number.isSafeInteger(line) ||
+        line < 1
       )
         deny();
-      proof.covered++;
+      const source = work.reviewText(head, path)?.split('\n')[line - 1];
+      if (!source?.trim()) deny();
+      const args = parse(b.args),
+        expected = parse(b.expected);
+      if (!Array.isArray(args)) deny();
+      if (kind === 'covered') {
+        if (
+          !c.checks.some((x) => x.name === check) ||
+          !/(^|\/)(__tests__|tests?)\/|\.(test|spec)\./.test(path) ||
+          !matchesAssertion(source, entry, args, expected)
+        )
+          deny();
+        proof.covered++;
+        continue;
+      }
+      if (
+        kind !== 'probe' ||
+        check ||
+        !/[.](mjs|js|cjs)$/.test(path) ||
+        work.reviewText(base, path) === work.reviewText(head, path)
+      )
+        deny();
+      const key = JSON.stringify([path, entry, args]);
+      const prior = checked.get(key) ?? probes.get(key);
+      if (prior && !isDeepStrictEqual(prior.expected, expected)) conflicts.add(key);
+      else if (!prior) probes.set(key, { path, line, entry, args, expected });
+    } catch (error) {
+      if (!(error instanceof Halt) || error.code !== 'boundary_unverified') throw error;
+      unusable = true;
       continue;
     }
-    if (
-      kind !== 'probe' ||
-      check ||
-      !/[.](mjs|js|cjs)$/.test(path) ||
-      work.reviewText(base, path) === work.reviewText(head, path)
-    )
-      deny();
-    const key = JSON.stringify([path, entry, args]);
-    if (seen.has(key)) {
-      if (seen.get(key) !== JSON.stringify(expected)) deny();
-      continue;
-    }
-    seen.set(key, JSON.stringify(expected));
-    const p = { path, line, entry, args, expected };
+  }
+  if (conflicts.size) unusable = true;
+  for (const [key, p] of probes) {
+    if (conflicts.has(key)) continue;
     proof.checks++;
-    if (exercise(work.dir, c, s, p, runner)) passed.push(p);
-    else {
-      if (r.findings.filter((f: Json) => f.level === 'blocker').length >= 12) deny();
-      proof.failures++;
-      failed.push(p);
-      r.status = 'changes_requested';
-      if (r.verdict === 'approve') r.verdict = 'minor';
-      r.summary = '독립 경계 검사에서 계약 위반을 재현했습니다.';
+    let ok;
+    try {
+      ok = exercise(work.dir, c, s, p, runner);
+    } catch (error) {
+      proof.checks--;
+      if (
+        !(error instanceof Halt) ||
+        !['validation_timeout', 'validation_unavailable'].includes(error.code)
+      )
+        throw error;
+      unavailable ??= error;
+      continue;
+    }
+    // Only completed observations establish a replay obligation, including mismatches.
+    required.push(p);
+    if (ok) continue;
+    proof.failures++;
+    failed.push(p);
+    r.status = 'changes_requested';
+    if (r.verdict === 'approve') r.verdict = 'minor';
+    r.summary = '독립 경계 검사에서 계약 위반을 재현했습니다.';
+    // The reviewer's own blockers already request the repair when the list is full.
+    if (r.findings.filter((f: Json) => f.level === 'blocker').length < 12)
       r.findings.push({
         level: 'blocker',
-        path,
-        line,
+        path: p.path,
+        line: p.line,
         defect: '공개 함수 경계 결과 불일치',
         evidence: '격리 실행에서 기대값과 다른 결과 확인',
         impact: '요구사항의 경계 동작 위반',
         fix: 'boundaryFailures에 있는 입력과 기대값을 확인해 구현을 수정하세요.',
       });
-    }
   }
+  if (failed.length) return failed;
+  if (unavailable) throw unavailable;
+  if (unusable) deny();
+  // The same candidate already broke a contract. Another review alone cannot clear that.
+  if (carried && r.status === 'pass')
+    throw new Halt(
+      'boundary_unverified',
+      '이 후보에서 재현된 경계 위반이 해결되지 않았습니다. 후보를 수정하세요.',
+    );
   return failed;
 }
 

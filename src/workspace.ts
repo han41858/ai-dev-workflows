@@ -560,12 +560,17 @@ const result=await fn(...args);
 write(nonce+stringify(result,(_,v)=>{
  if(v===undefined||typeof v==='function'||typeof v==='symbol'||(typeof v==='number'&&!Number.isFinite(v)))throw Error();
  return v;
-}));
+})+nonce);
 `;
 function parseObservation(output: Buffer): unknown {
   const text = output.toString();
-  if (output.length > 16384 || !/^([0-9a-f-]{36})\n\1/.test(text)) throw Error();
-  return JSON.parse(text.slice(73));
+  const nonce = /^([0-9a-f-]{36})\n/.exec(text)?.[1];
+  // Logs may precede the result. Nothing may follow it: the result ends the output with the marker.
+  if (output.length > 16384 || !nonce || !text.endsWith(nonce)) throw Error();
+  const framed = text.slice(0, -36);
+  const at = framed.lastIndexOf(nonce);
+  if (at < 37) throw Error();
+  return JSON.parse(framed.slice(at + 36));
 }
 export function observe(
   dir: string,
