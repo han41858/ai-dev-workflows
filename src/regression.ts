@@ -140,9 +140,24 @@ export function replay(
       }
     });
   }
+  // Run every stored condition. A reproduced regression must reach the repair even when
+  // another condition cannot run on this candidate.
+  let broken = false;
+  let unavailable: unknown;
   for (const p of h.probes) {
-    if (!exercise(candidate, c, s, p, runner)) failed();
+    try {
+      if (!exercise(candidate, c, s, p, runner)) broken = true;
+    } catch (error) {
+      if (
+        !(error instanceof Halt) ||
+        !['validation_timeout', 'validation_unavailable'].includes(error.code)
+      )
+        throw error;
+      unavailable ??= error;
+    }
   }
+  if (broken) failed();
+  if (unavailable) throw unavailable;
   return h.probes;
 }
 

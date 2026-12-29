@@ -32,6 +32,7 @@ import {
 } from '../policy.ts';
 import { publicModelText } from '../review-report.ts';
 import { holdMessage, reasonDetail } from '../model/hold.ts';
+import { boundaryDetail, boundaryReason } from '../boundary-reasons.ts';
 import { authorPattern, modelId, steps } from '../model/profile.ts';
 import {
   editDiagnostics,
@@ -58,6 +59,7 @@ type Snapshot = {
     | 'phase'
     | 'reasonCode'
     | 'reasonDetailCode'
+    | 'boundaryHold'
     | 'failureKind'
     | 'lastRepair'
     | 'lastFinding'
@@ -335,6 +337,11 @@ function project(s: State): Snapshot {
     reasonCode === 'developer_blocked' || reasonCode === 'review_blocked'
       ? reasonDetail(s.reasonDetailCode)
       : undefined;
+  // Kept only with the reasons a boundary check ends in, and only as a known code.
+  const boundaryHold =
+    reasonCode === 'boundary_unverified' || reasonCode === 'validation_unavailable'
+      ? boundaryDetail({ detail: s.boundaryHold })
+      : undefined;
   if (s.failureKind !== undefined) valid(failureKinds.has(s.failureKind));
   const lastRepair = validRepair(s.lastRepair);
   if (s.ciScopeHold !== undefined)
@@ -418,6 +425,7 @@ function project(s: State): Snapshot {
       phase,
       reasonCode,
       reasonDetailCode,
+      boundaryHold,
       failureKind: interrupted(status) ? s.failureKind : undefined,
       lastRepair,
       lastFinding: s.lastFinding,
@@ -516,6 +524,7 @@ function next(previous: Checkpoint | undefined, s: State): Checkpoint {
 function displayState(c: Checkpoint): State {
   const { request, approval, execution, evidence, usage } = c;
   const { reasonCode, reasonDetailCode } = execution;
+  const boundary = boundaryReason(execution.boundaryHold);
   const reason =
     execution.reservation && reasonCode === 'operation_uncertain'
       ? '동작 결과를 확인하지 못했습니다. 예약과 사용량을 보존합니다. 예약 ID `' +
@@ -528,6 +537,7 @@ function displayState(c: Checkpoint): State {
           : [limitMessage(reasonCode, execution.phase, c.limit), resultErrorMessage(c.resultError)]
               .filter(Boolean)
               .join(' · 교정하지 못한 응답 · ') ||
+            boundary ||
             (reasonCode ? fixedReasons[reasonCode] : undefined);
   const { preview, ...candidate } = evidence;
   return {
@@ -832,6 +842,7 @@ export class CheckpointJournal extends CommentStore {
     e.status = 'needs_human';
     e.reasonCode = 'operation_uncertain';
     delete e.reasonDetailCode;
+    delete e.boundaryHold;
     e.updatedAt = new Date().toISOString();
     await this.#persist(c, rt.config.limits);
   }

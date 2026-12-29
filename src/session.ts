@@ -77,6 +77,7 @@ export abstract class Session {
       delete this.s.failureKind;
       this.s.reasonCode = reasonCode;
       delete this.s.reasonDetailCode;
+      delete this.s.boundaryHold;
       if (reason) this.s.reason = reason;
       else delete this.s.reason;
     }

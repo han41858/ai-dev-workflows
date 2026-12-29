@@ -1,3 +1,4 @@
+import { boundaryReason } from './boundary-reasons.ts';
 import { formatRun, type FormatRun } from './format-proof.ts';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -811,9 +812,8 @@ function isolated(
     throw Object.assign(
       new Halt(
         'validation_unavailable',
-        detail
-          ? '격리 경계 검사 대상을 이 환경에서 실행할 수 없습니다(' + detail + ').'
-          : '격리 경계 검사를 완료할 수 없습니다.',
+        boundaryReason(detail) ??
+          '격리 경계 검사를 완료할 수 없습니다. 검사 환경을 확인한 뒤 다시 실행하세요.',
       ),
       detail ? { detail, environment } : {},
     );
