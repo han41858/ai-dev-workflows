@@ -186,10 +186,10 @@ export class Development {
       else await ctx.save();
       requireIndependent(s, this.answers);
       if (
-        s.models?.profile === 'quality' &&
+        (s.models?.profile === 'quality' || s.models?.profile === 'adaptive') &&
         rows.some(
           (row) =>
-            row.mode === 'review' &&
+            (row.mode === 'review' || s.models?.profile === 'adaptive') &&
             row.complete &&
             undated(row.responseModel) !== row.requestedModel,
         )
