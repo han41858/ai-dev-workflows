@@ -6,7 +6,7 @@ import { fixture } from './v3-fixture.mjs';
 
 const image = packageName + '@sha256:' + 'b'.repeat(64);
 const c = parsePolicy(JSON.stringify(configuration(image)));
-test('자기 개발은 고정 GHCR 이미지와 한정된 구현·테스트만 허용한다', () => {
+test('자기 개발은 고정 실행 환경을 유지하고 엔진 소스와 기존 테스트 편집을 허용한다', () => {
   for (const ref of [
     packageName + ':latest',
     image.replace('han41858', 'untrusted'),
@@ -14,6 +14,19 @@ test('자기 개발은 고정 GHCR 이미지와 한정된 구현·테스트만 �
   ])
     assert.throws(() => configuration(ref));
   for (const p of [
+    'src/policy.ts',
+    'src/repair-context.ts',
+    'src/model/profile.ts',
+    'src/github/checkpoint.ts',
+    'src/github/client.ts',
+    'src/workspace.ts',
+    'src/v3/execute.ts',
+    'test/self-policy.test.mjs',
+    'test/safety.test.mjs',
+    'test/adoption.test.mjs',
+    'test/boundary-runtime.test.mjs',
+    'docs/operations.md',
+    'README.md',
     'docs/model-runtime.md',
     'src/check-diagnosis.ts',
     'src/github/http-counts.ts',
@@ -26,30 +39,20 @@ test('자기 개발은 고정 GHCR 이미지와 한정된 구현·테스트만 �
     '.github/ai-development.json',
     'AGENTS.md',
     'action.yml',
-    'src/policy.ts',
-    'src/repair-context.ts',
-    'src/model/profile.ts',
-    'src/github/checkpoint.ts',
-    'src/github/client.ts',
-    'src/workspace.ts',
-    'src/v3/execute.ts',
     'scripts/adopt.ts',
     'scripts/sync/plan.ts',
     'templates/ai-development.yml',
     'self/engine.sha',
     'self/validation/check',
     'package-lock.json',
-    'test/self-policy.test.mjs',
-    'test/safety.test.mjs',
-    'test/adoption.test.mjs',
-    'test/self-../unsafe.test.mjs',
+    'test/../unsafe.test.mjs',
     'test/self-x.test.mjs/../policy.ts',
+    'src/.env',
+    'test/.git/config',
     ...c.developmentReadOnly,
     ...c.reviewReadOnly,
   ])
     assert(!allowed(p, c), p);
-  assert(!c.allow.includes('src/repair-context.ts'));
-  assert(c.protect.includes('src/repair-context.ts'));
   assert.equal(c.modelProfile, 'adaptive');
   assert(c.sequential && !c.preview && !c.boundaryChecks);
   assert.deepEqual(
