@@ -1,6 +1,14 @@
 // Prepare a reviewable installation outside the checkout. Never execute the candidate's installer.
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, rmSync } from 'node:fs';
+import {
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+  copyFileSync,
+  rmSync,
+  rmdirSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
@@ -49,5 +57,11 @@ try {
   console.log('설치 검토용 경로', target);
 } catch (error) {
   rmSync(target, { recursive: true, force: true });
+  // Do not recursively delete a worktree if Git failed to unregister it.
+  try {
+    rmdirSync(out);
+  } catch {
+    console.warn('임시 작업 트리 정리 확인 필요', out);
+  }
   throw error;
 }

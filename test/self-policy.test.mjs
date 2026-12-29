@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { allowed, parsePolicy } from '../src/policy.ts';
+import { allowed, parsePolicy, Halt } from '../src/policy.ts';
 import { configuration, packageName } from '../self/config.mjs';
 import { fixture } from './v3-fixture.mjs';
 
@@ -14,6 +14,7 @@ test('자기 개발은 고정 GHCR 이미지와 한정된 구현·테스트만 �
   ])
     assert.throws(() => configuration(ref));
   for (const p of [
+    'docs/model-runtime.md',
     'src/check-diagnosis.ts',
     'src/github/http-counts.ts',
     'src/model/input-budget.mjs',
@@ -26,6 +27,7 @@ test('자기 개발은 고정 GHCR 이미지와 한정된 구현·테스트만 �
     'AGENTS.md',
     'action.yml',
     'src/policy.ts',
+    'src/repair-context.ts',
     'src/model/profile.ts',
     'src/github/checkpoint.ts',
     'src/github/client.ts',
@@ -46,6 +48,8 @@ test('자기 개발은 고정 GHCR 이미지와 한정된 구현·테스트만 �
     ...c.reviewReadOnly,
   ])
     assert(!allowed(p, c), p);
+  assert(!c.allow.includes('src/repair-context.ts'));
+  assert(c.protect.includes('src/repair-context.ts'));
   assert.equal(c.modelProfile, 'adaptive');
   assert(c.sequential && !c.preview && !c.boundaryChecks);
   assert.deepEqual(
@@ -85,3 +89,38 @@ test('자기 개발 시범 모의 실행은 독립 리뷰 후 재개해도 수�
   assert.equal((await f.read()).execution.status, 'completed');
   assert.deepEqual([f.local.modelCalls, f.local.mergeCount, f.local.closeCount], [2, 0, 1]);
 });
+
+for (const removed of [false, true]) {
+  test(
+    '수동 머지 라벨 ' +
+      (removed ? '제거' : '누락') +
+      ' 시 GitHub가 거부한 머지를 완료로 기록하지 않는다',
+    async (t) => {
+      const f = fixture(t);
+      f.rt.config.modelProfile = c.modelProfile;
+      if (removed) {
+        const label = { name: 'ai:manual-merge' };
+        f.local.issue.labels.push(label);
+        f.events.push({ ...f.events[0], id: 2, label });
+        assert.equal((await f.run()).reason, 'manual_merge');
+        f.local.issue.labels.pop();
+        f.events.push({ ...f.events[1], id: 3, event: 'unlabeled' });
+      }
+      assert.equal((await f.run()).action, 'queue_merge');
+      const call = f.rt.pub.call;
+      let denied = 0;
+      f.rt.pub.call = async (path, method, ...args) => {
+        if (path === '/pulls/8/merge' && method === 'PUT') {
+          denied++;
+          throw new Halt('github_405', 'GitHub PUT HTTP 405');
+        }
+        return call(path, method, ...args);
+      };
+      await assert.rejects(f.run('merge'), { code: 'uncertain' });
+      assert.equal(denied, 1);
+      assert.equal(f.local.pr.merged, false);
+      assert.notEqual((await f.read()).execution.status, 'completed');
+      assert.equal(f.local.closeCount, 0);
+    },
+  );
+}
