@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 
 // Sanitizing is separate from collection. A caller hands over the text it collected (a local
 // check today, a CI log segment later) and the repository paths it may name. Nothing else of the
-// text leaves this module: no messages, stack frames, values of strings or unknown paths.
+// text leaves this module: no messages, test titles, rule names, stack frames, values of strings
+// or unknown paths. Free-form text is only ever hashed.
 export type CheckFailureKind = 'code_defect' | 'environment' | 'checker_error' | 'unknown';
 export type CheckTool =
   | 'tsc'
@@ -20,9 +21,9 @@ export type CheckFinding = {
   line?: number;
   column?: number;
   code?: string;
-  // Shown only when the test sits in an allowed file. `testId` always identifies it.
-  test?: string;
+  // A title or a lint rule can carry any sentence. Only its hash leaves this module.
   testId?: string;
+  ruleId?: string;
   expected?: string;
   actual?: string;
 };
@@ -33,8 +34,8 @@ export type CheckDiagnosis = {
   findings: CheckFinding[];
   omitted: number;
   truncated: boolean;
-  // Present only for a code defect with specific evidence. Durations, absolute path prefixes,
-  // columns, compared values, exit status and output order do not change it.
+  // Present only for a code defect that a location or a test tells apart. Durations, absolute
+  // path prefixes, columns, compared values, exit status and output order do not change it.
   id?: string;
   text: string;
 };
@@ -45,7 +46,6 @@ export const checkDiagnosisLimits = {
   line: 1000,
   paths: 4000,
   findings: 8,
-  title: 80,
   text: 700,
 };
 
@@ -87,11 +87,22 @@ const position = (value?: string) => {
   return Number.isSafeInteger(n) && n > 0 && n < 1e6 ? n : undefined;
 };
 const code = (value?: string) => (value && exactToken.test(value) ? value : undefined);
-// A lint rule is the only identifier taken from outside a fixed list. Its shape is its limit.
+// A lint rule comes from outside a fixed list and hyphens can spell a sentence. It is hashed.
 const rule = (value?: string) =>
   value && value.length <= 64 && /^(?:@[a-z\d-]+\/)?[a-z\d-]+(?:\/[a-z\d-]+)?$/.test(value)
-    ? value
+    ? digest(value)
     : undefined;
+// A file that may not be named still tells two failures apart. Its hash stays inside the
+// identifier. A relative path is stable; of an absolute one only the last segments are.
+const origins = new WeakMap<CheckFinding, string>();
+function origin(raw: string, line?: number) {
+  let value = raw
+    .replaceAll('\\', '/')
+    .replace(/^file:\/\//, '')
+    .replace(/^(?:\.\/)+/, '');
+  if (/^(?:\/|[A-Za-z]:\/)/.test(value)) value = value.split('/').slice(-3).join('/');
+  return digest(value + ':' + (line ?? 0));
+}
 const label = (value: string, max: number) =>
   value
     .replace(/[^\p{L}\p{N} _.,:()'-]/gu, ' ')
@@ -129,8 +140,18 @@ const checker = [
   /^Could not find '|: bad option: |could not find `Cargo\.toml`|^error: no such command|internal compiler error/,
   /^npm (?:ERR!|error) [Mm]issing script/,
 ];
+// Lines that carry a test title. A title naming an error is not a sign of that error.
+const titled =
+  /^(?:(?:not )?ok \d+\b|# Subtest: |[✔✖✗×✓✘√▶❯] |FAIL\s|\d+\) .*› |\[[^\]]{1,40}\] › |test \S.* \.\.\. |---- .+ ----$|thread ')/;
 const skippedFailures = new Set(['subtestsFailed', 'cancelledByParent']);
-type Pending = CheckFinding & { failureType?: string; open?: boolean; located?: boolean };
+type Pending = CheckFinding & {
+  test?: string;
+  raw?: string;
+  rawLine?: number;
+  failureType?: string;
+  open?: boolean;
+  located?: boolean;
+};
 
 function parse(output: string, paths: string[]) {
   const allowed = paths.filter((p) => p.length <= 200 && /^[\p{L}\p{N} _.@+()[\]/-]+$/u.test(p));
@@ -154,20 +175,21 @@ function parse(output: string, paths: string[]) {
     if (f.path && f.line) item.line = f.line;
     if (item.line && f.column) item.column = f.column;
     if (f.code) item.code = f.code;
-    if (f.test) {
-      const title = untimed(f.test);
-      if (title) item.testId = digest(title);
-      const shown = f.path ? label(title, checkDiagnosisLimits.title) : '';
-      if (shown) item.test = shown;
-    }
+    if (f.ruleId) item.ruleId = f.ruleId;
+    const title = f.test && untimed(f.test);
+    if (title) item.testId = digest(title);
+    const where = !f.path && f.raw ? origin(f.raw, f.rawLine) : undefined;
     if (f.expected !== undefined && f.actual !== undefined) {
       item.expected = scalar(f.expected);
       item.actual = scalar(f.actual);
     }
-    if (!item.path && !item.code && !item.testId) return;
-    const key = [item.tool, item.path, item.line, item.code, item.testId].join('|');
+    if (!item.path && !item.code && !item.ruleId && !item.testId) return;
+    const key = [item.tool, item.path, item.line, item.code, item.ruleId, item.testId, where].join(
+      '|',
+    );
     if (seen.has(key)) return;
     seen.add(key);
+    if (where) origins.set(item, where);
     findings.push(item);
   };
   let pending: Pending | undefined;
@@ -177,14 +199,15 @@ function parse(output: string, paths: string[]) {
   };
   const at = (f: Pending, m: RegExpMatchArray, i: number) => {
     f.path = allow(m[i]);
-    f.line = position(m[i + 1]);
+    f.raw = m[i];
+    f.line = f.rawLine = position(m[i + 1]);
     f.column = position(m[i + 2]);
     f.located = true;
     return f;
   };
   let env = false,
     broken = false,
-    lintFile: string | null | undefined,
+    lintFile: string | undefined,
     esbuild = false,
     received: 'expected' | 'actual' | undefined;
   for (const raw of output.split(/\r?\n|\r/).slice(0, checkDiagnosisLimits.lines)) {
@@ -194,8 +217,10 @@ function parse(output: string, paths: string[]) {
       lintFile = undefined;
       continue;
     }
-    if (environment.some((r) => r.test(t))) env = true;
-    if (checker.some((r) => r.test(t))) broken = true;
+    if (!titled.test(t)) {
+      if (environment.some((r) => r.test(t))) env = true;
+      if (checker.some((r) => r.test(t))) broken = true;
+    }
     let m: RegExpMatchArray | null;
 
     // TypeScript: `path(8,3): error TS2322: …` and the pretty `path:8:3 - error TS2322: …`.
@@ -204,6 +229,8 @@ function parse(output: string, paths: string[]) {
       push({
         tool: 'tsc',
         path: allow(m[1]),
+        raw: m[1],
+        rawLine: position(m[2] ?? m[4]),
         line: position(m[2] ?? m[4]),
         column: position(m[3] ?? m[5]),
         code: code(m[6]),
@@ -285,7 +312,7 @@ function parse(output: string, paths: string[]) {
     if ((m = t.match(/^FAIL\s+(\S+)(?: > (.+?)| \[ .+ \])?$/))) {
       flush();
       const path = allow(m[1]);
-      pending = { tool: 'vitest', path, test: m[2] ?? (path ? undefined : m[1]) };
+      pending = { tool: 'vitest', path, raw: m[1], test: m[2] };
       received = undefined;
       continue;
     }
@@ -323,7 +350,7 @@ function parse(output: string, paths: string[]) {
 
     // ESLint stylish: a path on its own line, then `  3:7  error  message  rule-id`.
     if (line === t && !t.includes(' ') && /[\\/.]/.test(t) && !/[:()]/.test(t.slice(2))) {
-      lintFile = allow(t) ?? null;
+      lintFile = t;
       continue;
     }
     if (
@@ -333,16 +360,18 @@ function parse(output: string, paths: string[]) {
       flush();
       push({
         tool: 'eslint',
-        path: lintFile ?? undefined,
+        path: allow(lintFile),
+        raw: lintFile,
+        rawLine: position(m[1]),
         line: position(m[1]),
         column: position(m[2]),
-        code: rule(m[3]),
+        ruleId: rule(m[3]),
       });
       continue;
     }
     if ((m = t.match(/^(\S.*?):(\d+):(\d+): .* \[Error\/([^\]\s]+)\]$/))) {
       flush();
-      push({ ...at({ tool: 'eslint' }, m, 1), code: rule(m[4]) });
+      push({ ...at({ tool: 'eslint' }, m, 1), ruleId: rule(m[4]) });
       continue;
     }
 
@@ -368,13 +397,24 @@ function parse(output: string, paths: string[]) {
   return { findings, env, broken };
 }
 
-// Evidence that names a defect: a code, a test, or a line a supported tool reported.
+// Evidence that names a defect: a code, a rule, a test, or a line a supported tool reported.
 const specific = (f: CheckFinding) =>
-  !!f.code || !!f.testId || (f.tool !== 'generic' && !!f.path && !!f.line);
+  !!f.code || !!f.ruleId || !!f.testId || (f.tool !== 'generic' && !!f.path && !!f.line);
+// A bare code is the same in every file. Only a location or a test tells two failures apart.
+const distinct = (f: CheckFinding) => !!f.path || !!f.testId || origins.has(f);
+const identity = (f: CheckFinding) => [
+  f.tool,
+  f.path ?? '',
+  f.line ?? 0,
+  f.code ?? '',
+  f.ruleId ?? '',
+  f.testId ?? '',
+  origins.get(f) ?? '',
+];
 const order = (f: CheckFinding) =>
-  [f.tool, f.path ?? '', String(f.line ?? 0).padStart(7, '0'), f.code ?? '', f.testId ?? ''].join(
-    '\0',
-  );
+  identity(f)
+    .map((v) => (typeof v === 'number' ? String(v).padStart(7, '0') : v))
+    .join('\0');
 const hints: Partial<Record<CheckFailureKind, string>> = {
   environment:
     '검사 환경 문제로 보이는 신호가 있습니다. 후보 변경으로 해결할 수 없으면 needs_human으로 보류하세요.',
@@ -393,7 +433,8 @@ function render(d: Omit<CheckDiagnosis, 'text'>) {
       f.tool === 'generic' ? '' : f.tool,
       where,
       f.code,
-      f.test ? '"' + f.test + '"' : !f.path && f.testId ? 'test#' + f.testId.slice(0, 8) : '',
+      f.ruleId ? 'rule#' + f.ruleId.slice(0, 8) : '',
+      f.testId ? 'test#' + f.testId.slice(0, 8) : '',
       f.expected !== undefined ? 'expected ' + f.expected + ' actual ' + f.actual : '',
     ]
       .filter(Boolean)
@@ -458,14 +499,8 @@ export function diagnoseCheck(input: CheckOutput): CheckDiagnosis {
   const sorted = [...all].sort((a, b) => (order(a) < order(b) ? -1 : order(a) > order(b) ? 1 : 0));
   const findings = sorted.slice(0, checkDiagnosisLimits.findings);
   const id =
-    kind === 'code_defect'
-      ? digest(
-          JSON.stringify([
-            stage,
-            findings.map((f) => [f.tool, f.path ?? '', f.line ?? 0, f.code ?? '', f.testId ?? '']),
-            sorted.length,
-          ]),
-        )
+    kind === 'code_defect' && findings.some(distinct)
+      ? digest(JSON.stringify([stage, findings.map(identity), sorted.length]))
       : undefined;
   const base = { stage, exit, kind, findings, omitted: sorted.length - findings.length, truncated };
   return { ...base, id, text: render(base) };
