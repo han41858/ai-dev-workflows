@@ -53,7 +53,7 @@ export function inputMeter(context, runSequence) {
       t.jsonBytes += jsonBytes(content);
       toolBytes += bytes(result);
       if (!valid) return;
-      const read = name === 'read_file' || name === 'read_diff';
+      const read = name === 'read_file' || name === 'read_diff' || name === 'read_revision_diff';
       const key = JSON.stringify(
         read ? [name, args.path, args.line, args.count ?? 150] : [name, args.query, args.offset],
       );

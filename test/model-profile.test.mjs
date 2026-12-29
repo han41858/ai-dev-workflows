@@ -754,6 +754,73 @@ test('리뷰 반영만 후보 기준 수정 절차를 받고 새 후보를 독�
   assert.equal(data.previousCandidate, undefined);
 });
 
+for (const profile of ['balanced', 'quality']) {
+  test(profile + ' 재리뷰에서 직전 후보 대비 긴 수정분의 마지막 줄을 읽는다', async (t) => {
+    const parallel = profile === 'quality';
+    const revision = (r) => ({
+      ...r,
+      edits: [
+        {
+          path: 'src/long.mjs',
+          before: null,
+          after: '// extra line\n'.repeat(350) + 'export const tail167 = true;\n',
+        },
+      ],
+    });
+    const f = balanced(t, [undefined, block, ...(parallel ? [block] : []), revision]);
+    f.rt.config.modelProfile = profile;
+    const send = f.hooks.request;
+    const reads = [],
+      inputs = [];
+    f.hooks.request = async (url, options) => {
+      const body = JSON.parse(options.body);
+      const context = JSON.parse(body.input[1].content);
+      const result = body.input.find((item) => item.type === 'function_call_output');
+      if (!result) inputs.push(body);
+      if (context.previousBlockers && !result)
+        return Response.json({
+          model: body.model,
+          status: 'completed',
+          output: [
+            {
+              type: 'function_call',
+              call_id: 'delta',
+              name: 'read_revision_diff',
+              arguments: JSON.stringify({ line: -2, count: 1 }),
+            },
+          ],
+        });
+      if (result) reads.push(result.output);
+      return send(url, options);
+    };
+    const d = await f.run();
+    assert.equal(d.action, 'queue_merge', d.reason);
+    assert.equal(reads.length, parallel ? 2 : 1);
+    for (const output of reads) assert.match(output, /^\d+ \+export const tail167 = true;/);
+    for (const body of inputs) {
+      const x = JSON.parse(body.input[1].content);
+      const tool = body.tools.find((v) => v.name === 'read_revision_diff');
+      assert.equal(!!tool, !!x.previousBlockers);
+      if (!tool) continue;
+      assert.equal(x.previousBlockers.truncated, true);
+      assert.equal(x.previousBlockers.deltaStart.length, 3200);
+      assert.match(x.previousBlockers.deltaStart, /long\.mjs/);
+      assert.doesNotMatch(x.previousBlockers.deltaStart, /tail167|sum\.mjs/);
+      assert.match(x.diffStart, /sum\.mjs/);
+      assert.match(body.input[0].content, /read_revision_diff.*지적 범위.*기존 동작/);
+      assert.equal(Object.keys(x).includes('revisionDiff'), false);
+    }
+    assert.doesNotMatch(JSON.stringify(await f.read()), /tail167|extra line/);
+    f.local.advance();
+    const refreshed = await f.run('issue', { runId: 125 });
+    assert.equal(refreshed.action, 'queue_merge', refreshed.reason);
+    assert.equal(
+      inputs.at(-1).tools.some((v) => v.name === 'read_revision_diff'),
+      false,
+    );
+  });
+}
+
 test('긴 후보는 리뷰 반영에 diff 미리보기의 잘림을 알린다', async (t) => {
   const f = balanced(t, [
     (r) => ({
@@ -952,7 +1019,11 @@ test('병렬 중복 지적을 한 번 반영하고 보류 후 재개해도 같�
   assert.equal(x.usage.repairs, 1);
   assert.equal(x.execution.reasonCode, 'repeated_review');
   for (const call of f.sent.slice(4)) {
-    const p = JSON.parse(JSON.parse(call.body).input[1].content).previousBlockers;
+    const body = JSON.parse(call.body);
+    assert(body.tools.some((tool) => tool.name === 'read_revision_diff'));
+    const p = JSON.parse(body.input[1].content).previousBlockers;
+    assert.match(p.deltaStart, /tryagain\.mjs/);
+    assert.doesNotMatch(p.deltaStart, /sum\.mjs/);
     assert.equal(p.items.length, 1);
     assert.equal(p.to, x.evidence.head);
     assert.notEqual(p.from, p.to);

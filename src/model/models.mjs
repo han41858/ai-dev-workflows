@@ -64,7 +64,7 @@ export const reviewSchema = object({
 const count = { anyOf: [integer, { type: 'null' }] };
 const rangeHint =
   ' line은 시작 줄(음수는 끝 기준), count는 필요한 줄 수(1~150, null은 150)입니다. 최대 24,000자이므로 필요한 구간만 요청하세요.';
-const tools = {
+const baseTools = {
   list_files: {
     description:
       '추적 중인 파일 경로에서 대소문자를 구분하지 않고 부분 문자열을 검색합니다. 첫 페이지는 offset에 0을 넣으세요.',
@@ -85,6 +85,14 @@ const tools = {
     description:
       '최초 기준 커밋부터 현재 HEAD까지의 전체 PR diff를 줄 단위로 나누어 읽습니다.' + rangeHint,
     input: object({ line: integer, count }),
+  },
+};
+
+const revisionTools = {
+  ...baseTools,
+  read_revision_diff: {
+    description: '직전 리뷰 후보부터 현재 HEAD까지의 수정분만 줄 단위로 읽습니다.' + rangeHint,
+    input: baseTools.read_diff.input,
   },
 };
 
@@ -339,7 +347,17 @@ export function createModels({
 
   return {
     verify,
-    async run({ agent, model: assigned, step, mode, instructions, context, inspect }) {
+    async run({
+      agent,
+      model: assigned,
+      step,
+      mode,
+      instructions,
+      context,
+      inspect,
+      revision = false,
+    }) {
+      const tools = mode === 'review' && revision ? revisionTools : baseTools;
       if (mode === 'review')
         instructions +=
           '\n리뷰 지적의 각 문자열 필드는 350자, 요약은 900자(UTF-16 코드 단위) 이내로 작성하세요.';
@@ -576,7 +594,7 @@ export function createModels({
                 ...calls.map(({ name, arguments: args, call_id }) => ({
                   type: 'function_call_output',
                   call_id,
-                  output: invokeTool(meter, inspect, name, parseJSON(args), false),
+                  output: invokeTool(tools, meter, inspect, name, parseJSON(args), false),
                 })),
               );
               continue;
@@ -615,7 +633,7 @@ export function createModels({
                 content: calls.map(({ name, input: args, id }) => ({
                   type: 'tool_result',
                   tool_use_id: id,
-                  content: invokeTool(meter, inspect, name, args, true),
+                  content: invokeTool(tools, meter, inspect, name, args, true),
                 })),
               });
               continue;
@@ -750,7 +768,7 @@ function parseJSON(text) {
   }
 }
 
-function invokeTool(meter, inspect, name, input, claude) {
+function invokeTool(tools, meter, inspect, name, input, claude) {
   if (!Object.hasOwn(tools, name)) return '알 수 없는 도구입니다.';
   let result,
     valid = false;
