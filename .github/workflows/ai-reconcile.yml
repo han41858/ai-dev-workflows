@@ -1,0 +1,49 @@
+name: AI 후속 작업 대조
+run-name: AI 후속 실행과 실제 이슈 대조
+on:
+  issues:
+    types: [closed, reopened, edited, unlabeled]
+  push:
+    branches: ['main']
+  repository_dispatch:
+    types: [ai-preview-ready-v1, ai-dependencies-changed-v1]
+  workflow_dispatch:
+  workflow_run:
+    workflows: ['CI', 'AI 자동 개발']
+    types: [completed]
+permissions: {}
+jobs:
+  reconcile:
+    concurrency:
+      group: ai-reconcile
+      cancel-in-progress: false
+    name: 누락된 실행 찾기
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      github.ref_protected &&
+      (github.event_name != 'issues' || github.event.action != 'unlabeled' || github.event.label.name == 'ai:stop') &&
+      (github.event_name != 'push' || github.event.deleted == false) &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.head_repository.full_name == github.repository &&
+        ((github.event.workflow_run.event == 'pull_request' &&
+          startsWith(github.event.workflow_run.head_branch, 'ai/issue-')) ||
+         (github.event.workflow_run.head_branch == github.event.repository.default_branch &&
+          (github.event.workflow_run.conclusion == 'success' ||
+           github.event.workflow_run.conclusion == 'failure')))))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: ai-development
+    permissions:
+      actions: write
+      issues: write
+      pull-requests: read
+      contents: read
+      deployments: read
+    steps:
+      - name: 대기 또는 중단된 이슈 재확인
+        uses: han41858/ai-dev-workflows@79bb4cbe181d4b2d5d71bf5d01290cb5daa7579f8de9b5c1367aaf4d25df68f7
+        with:
+          stage: v3-reconcile
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AI_STATE_KEY: ${{ secrets.AI_STATE_KEY }}
