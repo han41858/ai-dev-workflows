@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { charge, chargeRepair, parsePolicy } from '../src/policy.ts';
 import { display } from '../src/github/journal.ts';
 import { run } from './v2-pipeline.ts';
+import { fixture } from './v3-fixture.mjs';
 import { project, readConfig } from './fixtures.mjs';
 
 const limits = {
@@ -236,7 +237,7 @@ test('D03 보완 차감 내역은 모델 요청 및 수동 CI와 별개다', () 
   for (const msg of [display(s, l), halted(() => chargeRepair(s, l)).message]) {
     assert.match(
       msg,
-      /전체 보완 6\/6회.*리뷰 반영 4회.*로컬 검사 보완 2회.*anchor 1회.*test 1회.*수동 CI 보완 0\/1회/,
+      /전체 보완 6\/6회.*리뷰 반영 4회.*로컬 검사 보완 1회.*test 1회.*anchor 1회.*기존 전체 차감 1회.*수동 CI 보완 0\/1회/,
     );
   }
   assert.match(display({ counts: { repairs: 3 } }, l), /리뷰 반영 미확인/);
@@ -256,6 +257,78 @@ test('실행 요약은 같은 체크포인트를 다시 읽어도 차감 횟수�
   assert.equal(trace.summary(), first);
   assert.match(
     first,
-    /전체 보완 3\/3회.*리뷰 반영 1회.*로컬 검사 보완 2회.*anchor 1회.*unit 1회.*수동 CI 보완 1\/1회/,
+    /전체 보완 2\/3회.*리뷰 반영 1회.*로컬 검사 보완 1회.*unit 1회.*anchor 1회.*전체 제외 1회.*수동 CI 보완 1\/1회/,
   );
+});
+
+test('D03에서 편집 위치 보완 후에도 여섯 번째 전체 보완을 시작한다', () => {
+  const l = { ...limits, requests: 160, repairs: 6, stageRepairs: 3 };
+  const s = { counts: { requests: 50 }, models: { profile: 'balanced' } };
+  for (const stage of [undefined, 'check_public', undefined, 'check_public', 'anchor', undefined])
+    chargeRepair(s, l, stage);
+  assert.match(
+    display(s, l),
+    /전체 보완 5\/6회.*단계별 보완 최대 2\/3회.*리뷰 반영 3회.*로컬 검사 보완 2회.*anchor 1회.*전체 제외 1회/,
+  );
+  const resumed = JSON.parse(JSON.stringify(s));
+  chargeRepair(resumed, l);
+  assert.match(display(resumed, l), /전체 보완 6\/6회.*리뷰 반영 4회/);
+  assert.equal(halted(() => chargeRepair(resumed, l)).budget, 'repairs');
+});
+
+test('구형 편집 위치 차감을 보존하고 새 보완은 단계 한도만 사용한다', () => {
+  const s = { counts: { anchor: 1, repairs: 3, check_test: 1, review_repairs: 1 } };
+  chargeRepair(s, limits, 'anchor');
+  const saved = structuredClone(s);
+  const error = halted(() => chargeRepair(s, limits, 'anchor'));
+  assert.deepEqual(s, saved);
+  assert.deepEqual([error.budget, error.limit, error.size], ['stage_repairs', 2, 2]);
+  assert.match(error.message, /편집 위치 보완 2\/2회/);
+  assert.doesNotMatch(error.message.split(' 사용 내역')[0], /전체 보완/);
+  for (const text of [display(s, limits), error.message])
+    assert.match(
+      text,
+      /전체 보완 3\/3회.*단계별 보완 최대 2\/2회.*리뷰 반영 1회.*로컬 검사 보완 1회.*anchor 2회.*기존 전체 차감 1회.*전체 제외 1회/,
+    );
+  const inconsistent = { counts: { anchor: 1, repairs: 0 } };
+  chargeRepair(inconsistent, limits, 'anchor');
+  chargeRepair(inconsistent, limits);
+  assert.match(
+    display(inconsistent, limits),
+    /리뷰 반영 미확인.*로컬 검사 보완 미확인.*anchor 2회.*미확인/,
+  );
+});
+
+test('편집 위치 보완도 재리뷰 요청이 부족하면 차감하지 않는다', () => {
+  for (const [profile, requests] of [
+    ['balanced', 9],
+    ['quality', 8],
+  ]) {
+    const s = { counts: { requests }, models: { profile } };
+    const error = halted(() => chargeRepair(s, limits, 'anchor'));
+    assert.equal(error.budget, 'requests');
+    assert.deepEqual(s.counts, { requests });
+  }
+});
+
+test('편집 위치 한도 중단과 재개 시 서명 기록의 전체 보완은 그대로다', async (t) => {
+  const f = fixture(t);
+  f.rt.config.limits.stageRepairs = 1;
+  f.rt.config.limits.attempts = 2;
+  f.local.respond = (dev, result) => {
+    if (dev) result.edits[0].before = 'missing anchor';
+    return result;
+  };
+  t.mock.method(console, 'error', () => {});
+  await f.run();
+  for (const requests of [2, 3]) {
+    if (requests === 3) await f.run('issue', { resume: true, actor: 'maintainer', runId: 124 });
+    const c = await f.read();
+    assert.equal(c.execution.reasonCode, 'budget_exhausted');
+    assert.equal(c.usage.requests, requests);
+    assert.equal(c.usage.anchor, 1);
+    assert.equal(c.usage.repairs ?? 0, 0);
+    assert.match(f.local.comment.body, /anchor 1회.*전체 제외 1회/);
+    assert.equal(f.local.prCount, 0);
+  }
 });
