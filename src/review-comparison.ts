@@ -117,6 +117,7 @@ export function resolvedBeforeNew(
     return cache.get(k)!;
   }
   const changed = new Set<string>();
+  const previousLines = new Set<string>();
   for (const [i, f] of old.items.entries()) {
     const tag = '[R' + (i + 1) + ':resolved]';
     if (
@@ -134,6 +135,7 @@ export function resolvedBeforeNew(
     const before = lines(old.head, f.path)?.[f.line - 1],
       after = lines(head, f.path);
     if (!before || !after?.[f.line - 1] || after.includes(before)) return false;
+    previousLines.add(before);
     changed.add(f.path + ':' + f.line);
   }
   return blockers.every((f) => {
@@ -146,6 +148,7 @@ export function resolvedBeforeNew(
     const code = lines(head, f.path)?.[f.line - 1];
     return (
       !!code &&
+      !previousLines.has(code) &&
       (!old.items.some((v) => v.path === f.path) || lines(old.head, f.path)?.[f.line - 1] === code)
     );
   });

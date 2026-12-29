@@ -374,6 +374,13 @@ test('인증된 이전 지적 행 변경과 구체적 해결 설명이 모두 �
   const check = (notes, patch = {}, lookup = read) =>
     resolvedBeforeNew(old, 'new', [{ ...fresh, ...patch }], notes, lookup);
   assert.equal(check([summary]), true);
+  // Moving the old line into another file and rewording the defect is ambiguous.
+  assert.equal(
+    check([summary], { path: 'other', line: 1, defect: '다른 표현' }, (ref, p) =>
+      p === 'other' ? 'broken' : read(ref),
+    ),
+    false,
+  );
   for (const notes of [[''], [summary, '설명 없음'], ['[R1:partial] 일부 해결'], ['[R1:resolved]']])
     assert.equal(check(notes), false);
   assert.equal(check([summary], { line: 1, defect: '표현 변경' }), false);
