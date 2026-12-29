@@ -647,6 +647,7 @@ export function repairSummary(counts: State['counts'], limits?: Policy['limits']
         '회 / 실패 ' +
         (counts.boundary_failures ?? 0) +
         '회 / ' +
+        (counts.boundary_unsupported ? '실행 불가 ' + counts.boundary_unsupported + '회 / ' : '') +
         counts.boundary_ms +
         'ms / 추가 모델 호출 0회'
       : '') +
