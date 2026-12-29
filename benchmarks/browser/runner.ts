@@ -20,15 +20,9 @@ function setup() {
   if (tools) return tools;
   const root = mkdtempSync(join(tmpdir(), 'dev53-ui-'));
   process.on('exit', () => rmSync(root, { force: true, recursive: true }));
+  const bin = './node_modules/@sparticuz/chromium/bin/';
   const inflate = (name: string) =>
-    brotliDecompressSync(
-      readFileSync(
-        new URL(
-          './node_modules/@sparticuz/chromium/bin/' + name + '.br',
-          import.meta.url,
-        ),
-      ),
-    );
+    brotliDecompressSync(readFileSync(new URL(bin + name + '.br', import.meta.url)));
   writeFileSync(join(root, 'chromium'), inflate('chromium'));
   execFileSync('tar', ['-xf', '-', '-C', root], { input: inflate('al2023.tar') });
   execFileSync('tar', ['-xf', '-', '-C', root], { input: inflate('fonts.tar') });
