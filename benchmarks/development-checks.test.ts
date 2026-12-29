@@ -1,5 +1,11 @@
 import { strict as assert } from "node:assert";
-import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  mkdirSync,
+  rmSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -13,9 +19,16 @@ test("공개 검사 통과와 숨은 회귀 실패를 구분한다", (t) => {
   const file = "src/case.ts";
   writeFileSync(join(base, file), "export const value = 0;\n");
   const policy = parsePolicy(
-    readFileSync(new URL("../examples/automatic/ai-development.json", import.meta.url), "utf8"),
+    readFileSync(
+      new URL("../examples/automatic/ai-development.json", import.meta.url),
+      "utf8",
+    ),
   );
-  const stage = (name: string) => ({ name, command: "true", timeoutSeconds: 1 });
+  const stage = (name: string) => ({
+    name,
+    command: "true",
+    timeoutSeconds: 1,
+  });
   const result = checkCandidate(
     base,
     [{ path: file, before: "value = 0", after: "value = 1" }],

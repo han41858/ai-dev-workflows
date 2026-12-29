@@ -11,14 +11,22 @@ export type ReviewRubric = {
   key: Readonly<
     Record<
       string,
-      { expected: Decision; defects: ReadonlyArray<{ id: string; critical: boolean }> }
+      {
+        expected: Decision;
+        defects: ReadonlyArray<{ id: string; critical: boolean }>;
+      }
     >
   >;
   labels: string;
 };
 
 type Mark = { defect: string | null; evidence: boolean; fix: boolean };
-type Extra = { id: string; critical: boolean; blocking: boolean; reason: string };
+type Extra = {
+  id: string;
+  critical: boolean;
+  blocking: boolean;
+  reason: string;
+};
 type Ballot = {
   cards: Record<string, { summary: boolean; findings: Mark[] } | null>;
   extra?: Extra[];
@@ -30,7 +38,10 @@ function check(ok: unknown): asserts ok {
 
 function exact(obj: unknown, fields: string[]) {
   check(obj && typeof obj === "object" && !Array.isArray(obj));
-  check(Object.keys(obj).length === fields.length && fields.every((k) => Object.hasOwn(obj, k)));
+  check(
+    Object.keys(obj).length === fields.length &&
+      fields.every((k) => Object.hasOwn(obj, k)),
+  );
 }
 
 export function grade(
@@ -44,19 +55,30 @@ export function grade(
   const b = ballot as Ballot;
   exact(b, b?.extra === undefined ? ["cards"] : ["cards", "extra"]);
   exact(b.cards, [...labels]);
-  check(cards.map((c) => c.label).join("") === labels && cards.length === labels.length);
+  check(
+    cards.map((c) => c.label).join("") === labels &&
+      cards.length === labels.length,
+  );
   const known = new Set(expected.defects.map((d) => d.id));
   const extra = b.extra === undefined ? [] : b.extra;
   check(Array.isArray(extra));
   for (const x of extra) {
     exact(x, ["id", "critical", "blocking", "reason"]);
-    check(typeof x.id === "string" && /^X[1-9]\d{0,2}$/.test(x.id) && !known.has(x.id));
+    check(
+      typeof x.id === "string" &&
+        /^X[1-9]\d{0,2}$/.test(x.id) &&
+        !known.has(x.id),
+    );
     check(
       typeof x.critical === "boolean" &&
         typeof x.blocking === "boolean" &&
         (!x.critical || x.blocking),
     );
-    check(typeof x.reason === "string" && x.reason.trim().length >= 8 && x.reason.length <= 500);
+    check(
+      typeof x.reason === "string" &&
+        x.reason.trim().length >= 8 &&
+        x.reason.length <= 500,
+    );
     known.add(x.id);
   }
   const defects = [...expected.defects, ...extra.filter((x) => x.blocking)];
@@ -102,7 +124,9 @@ export function grade(
     let goodFixes = 0;
     for (const mark of vote.findings) {
       exact(mark, ["defect", "evidence", "fix"]);
-      check(typeof mark.evidence === "boolean" && typeof mark.fix === "boolean");
+      check(
+        typeof mark.evidence === "boolean" && typeof mark.fix === "boolean",
+      );
       check(!mark.fix || mark.evidence);
       if (!mark.evidence) unsupported++;
       if (mark.defect === null) {
@@ -123,14 +147,18 @@ export function grade(
       found,
       supported: [...supported],
       correct,
-      criticalApproval: decision === "approve" && defects.some((d) => d.critical),
-      falseBlock: decision === "request_changes" && target !== "request_changes",
+      criticalApproval:
+        decision === "approve" && defects.some((d) => d.critical),
+      falseBlock:
+        decision === "request_changes" && target !== "request_changes",
       unnecessaryHold: decision === "hold" && target !== "hold",
       unsupported,
       evidence:
         (Number(vote.summary) + supported.size + unlinked - unsupported) /
         (1 + supported.size + unlinked),
-      fix: units ? (fixed.size + goodFixes) / units : Number(correct && vote.summary),
+      fix: units
+        ? (fixed.size + goodFixes) / units
+        : Number(correct && vote.summary),
     };
   });
   check(extra.every((x) => used.has(x.id)));

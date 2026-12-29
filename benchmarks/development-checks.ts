@@ -40,7 +40,11 @@ export function checkCandidate(
       acceptance,
       regression,
       passed: acceptance === true && regression === true,
-      reason: !acceptance ? "acceptance" : !regression ? "regression" : "success",
+      reason: !acceptance
+        ? "acceptance"
+        : !regression
+          ? "regression"
+          : "success",
     };
   } catch (error) {
     if (!(error instanceof Halt)) throw error;
