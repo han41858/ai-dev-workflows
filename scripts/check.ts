@@ -11,6 +11,8 @@ for (const path of config.reviewReadOnly ?? []) {
   // Escape legacy Actions command markers in untrusted PR paths.
   console.log('리뷰 전용 보호 파일 · ' + JSON.stringify(path).replaceAll('##[', '##%5B'));
 }
+for (const path of config.developmentReadOnly ?? [])
+  console.log('개발 조회 전용 파일 · ' + JSON.stringify(path).replaceAll('##[', '##%5B'));
 if (config.boundaryRuntime)
   console.log(
     '경계 검사 프로젝트 환경 · ' +

@@ -1,10 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
 import { allowed, Halt, type State, type Policy } from './policy.ts';
 import { randomUUID } from 'node:crypto';
-import { posix } from 'node:path';
 import {
   observe,
   witness,
+  type Witnessed,
   type Snapshot,
   type Runner,
   type ProbeEnvironment,
@@ -93,43 +93,42 @@ export function exercise(dir: string, c: Policy, s: State, p: Probe, runner?: Ru
     n.boundary_ms = (n.boundary_ms ?? 0) + Date.now() - start;
   }
 }
-// An existing assertion counts only when the engine sees it decide the test: the test passes as
-// written and fails once the expected value in a copy is replaced. A comment, a skipped test,
-// a branch not taken, a swallowed failure and an assertion nobody awaits all leave the copy passing.
+// An existing assertion counts only when the engine sees it decide the test. The file must pass
+// as written while importing the changed module itself. With the expected value replaced in
+// place, a test must then fail in an assertion that expected the replacement and saw the declared
+// value. A comment, a skipped test, a branch not taken, a swallowed failure, an assertion nobody
+// awaits, another test failing for its own reason and a namesake module all fall short of that.
 export function witnessed(
   dir: string,
   c: Policy,
   s: State,
-  path: string,
+  test: Witnessed,
   text: string,
   expected: [number, number],
+  value: unknown,
   runner?: Runner,
 ) {
   const n = s.counts;
   const start = Date.now();
-  const run = (changed?: { path: string; text: string }) => {
+  const run = (replaced?: { text: string; sentinel: string; actual: unknown }) => {
     n.boundary_evidence = (n.boundary_evidence ?? 0) + 1;
     const trace: { environment?: ProbeEnvironment } = {};
     try {
-      return witness(dir, c, path, changed, runner, trace);
+      return witness(dir, c, test, replaced, runner, trace);
     } finally {
       if (trace.environment === 'project') n.boundary_project = (n.boundary_project ?? 0) + 1;
     }
   };
   try {
     const original = run();
-    if (original.fail || !original.pass) return false;
-    const name = posix.basename(path);
-    const copy = posix.join(posix.dirname(path), '.probe.' + name);
+    if (original.fail || !original.pass || !original.loaded) return false;
+    const sentinel = 'boundary-' + randomUUID();
     const changed = run({
-      path: copy,
-      text:
-        text.slice(0, expected[0]) +
-        ' ' +
-        JSON.stringify('boundary-' + randomUUID()) +
-        text.slice(expected[1]),
+      text: text.slice(0, expected[0]) + ' ' + JSON.stringify(sentinel) + text.slice(expected[1]),
+      sentinel,
+      actual: value,
     });
-    return changed.fail > 0;
+    return changed.hit > 0 && changed.loaded;
   } catch (error) {
     // Without a completed run there is no evidence. The caller then calls the function itself.
     if (
@@ -201,19 +200,34 @@ export function verifyBoundaries(
           deny();
         // The name must come from a module this candidate changed, not from a namesake.
         const source = imported(text, entry);
-        const module =
-          source &&
-          candidates(path, source.specifier, jsx).find(
-            (p) => allowed(p, c) && work.reviewText(head, p) !== undefined,
-          );
+        // Several files can answer one specifier, for instance a source beside its build output.
+        // Which one a runner loads depends on that runner, so the declaration must name one.
+        const found = source
+          ? candidates(path, source.specifier, jsx).filter(
+              (p) => work.reviewText(head, p) !== undefined,
+            )
+          : [];
+        const module = found.length === 1 && allowed(found[0], c) ? found[0] : undefined;
         if (!source || !module || work.reviewText(base, module) === work.reviewText(head, module))
           deny();
-        const found = assertion(text, line, entry, args, expected);
+        const stated = assertion(text, line, entry, args, expected);
         // The same declaration on the same candidate is not run twice.
         const id = JSON.stringify([path, line, entry, args, expected]);
-        if (found && !evidence.has(id))
-          evidence.set(id, witnessed(work.dir, c, s, path, text, found.expected, runner));
-        if (found && evidence.get(id)) {
+        if (stated && !evidence.has(id))
+          evidence.set(
+            id,
+            witnessed(
+              work.dir,
+              c,
+              s,
+              { path, specifier: source.specifier, module },
+              text,
+              stated.expected,
+              expected,
+              runner,
+            ),
+          );
+        if (stated && evidence.get(id)) {
           proof.covered++;
           s.counts.boundary_covered = (s.counts.boundary_covered ?? 0) + 1;
           continue;

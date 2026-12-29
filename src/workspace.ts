@@ -28,6 +28,13 @@ const files = (d: string) =>
     });
 const read = (d: string, p: string) =>
   new TextDecoder('utf8', { fatal: true, ignoreBOM: true }).decode(fs.readFileSync(join(d, p)));
+// Text for a lookup only. Binary or undecodable content is withheld instead of failing the turn.
+function plain(d: string, p: string) {
+  try {
+    const text = read(d, p);
+    if (!text.includes('\0')) return text;
+  } catch {}
+}
 export function edit(d: string, edits: Edit[], c: Policy): Changes {
   const result: Changes = new Map(),
     errors: string[] = [];
@@ -110,12 +117,22 @@ export function explorer(
   policy: Policy,
   diff: string,
   review?: { work: Snapshot; head: string; revisionDiff?: string },
+  development = false,
 ) {
   // A filename allowlist for writes must not hide dependencies from the reviewer.
-  const readPolicy = { ...policy, edits: { ...policy.edits, patterns: undefined } };
-  const paths = files(dir)
-    .filter((p) => allowed(p, readPolicy) || p === 'AGENTS.md')
-    .sort();
+  // The development-only registration must not shrink what a reviewer already browses.
+  const readPolicy = {
+    ...policy,
+    developmentReadOnly: undefined,
+    edits: { ...policy.edits, patterns: undefined },
+  };
+  const all = files(dir);
+  const browse = all.filter((p) => allowed(p, readPolicy) || p === 'AGENTS.md');
+  // files() admits regular files only, so a registered path is never a link or reached through one.
+  const readOnly = development
+    ? all.filter((p) => policy.developmentReadOnly?.includes(p) && !browse.includes(p))
+    : [];
+  const paths = [...browse, ...readOnly].sort();
   return (
     name: string,
     {
@@ -132,6 +149,10 @@ export function explorer(
         ? '조회할 수 없습니다.'
         : segment(review.revisionDiff, line, count);
     if (name === 'read_file') {
+      if (readOnly.includes(path)) {
+        const text = plain(dir, path);
+        return text === undefined ? '조회할 수 없습니다.' : segment(text, line, count);
+      }
       if (paths.includes(path)) return segment(read(dir, path), line, count);
       if (review && policy.reviewReadOnly?.includes(path)) {
         const text = review.work.reviewText(review.head, path);
@@ -142,7 +163,11 @@ export function explorer(
     const hits: string[] = [];
     for (const p of paths) {
       if (name === 'list_files') {
-        if (p.toLowerCase().includes(query.toLowerCase())) hits.push(p);
+        if (
+          p.toLowerCase().includes(query.toLowerCase()) &&
+          (!readOnly.includes(p) || plain(dir, p) !== undefined)
+        )
+          hits.push(p);
       } else {
         try {
           const source = read(dir, p);
@@ -544,11 +569,20 @@ export class Snapshot {
 // Only JSON values cross this interface. Keep the expected result outside the container.
 // A module that cannot be loaded or called here is reported by a fixed code, never by its message:
 // the image, the syntax or a dependency may be unsupported without the candidate being wrong.
+// In the default environment no package is installed, so a call that looked for one says nothing
+// about the project: the function may have caught the failure and taken a path the project never
+// takes. Such a call is refused whatever it returned. The approved environment is authoritative.
 const harness = `
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
-const {path,entry,args}=JSON.parse(readFileSync('.probe.json','utf8'));
+import * as nodeModule from 'node:module';
+const {path,entry,args,strict}=JSON.parse(readFileSync('.probe.json','utf8'));
+let missing=false;
+const local=/^(?:[.]{0,2}[/]|file:|node:|data:|#)/;
+if(typeof nodeModule.registerHooks==='function')nodeModule.registerHooks({resolve(spec,context,next){
+ try{return next(spec,context)}catch(e){if(!local.test(spec))missing=true;throw e}
+}});
 const write=process.stdout.write.bind(process.stdout);
 const nonce=randomUUID();
 const stringify=JSON.stringify;
@@ -572,8 +606,10 @@ try{
  refuse(code??(e instanceof SyntaxError?'invalid_syntax':'load_failed'));
 }
 if(typeof fn!=='function')refuse('entry_missing');
-let result;
-try{result=await fn(...args)}catch{refuse('entry_threw')}
+let result,threw=false;
+try{result=await fn(...args)}catch{threw=true}
+if(strict&&missing)refuse('module_not_found');
+if(threw)refuse('entry_threw');
 write(nonce+stringify(result,(_,v)=>{
  if(v===undefined||typeof v==='function'||typeof v==='symbol'||(typeof v==='number'&&!Number.isFinite(v)))throw Error();
  return v;
@@ -585,11 +621,16 @@ const witnessHarness = `
 import {readFileSync} from 'node:fs';
 import {run} from 'node:test';
 import {randomUUID} from 'node:crypto';
-const {path}=JSON.parse(readFileSync('.probe.json','utf8'));
+import {pathToFileURL} from 'node:url';
+import {isDeepStrictEqual} from 'node:util';
+import * as nodeModule from 'node:module';
+const {path,specifier,module,sentinel,actual}=JSON.parse(readFileSync('.probe.json','utf8'));
 const write=process.stdout.write.bind(process.stdout);
 const exit=process.exit.bind(process);
 const nonce=randomUUID();
 const stringify=JSON.stringify;
+const parse=JSON.parse;
+const same=isDeepStrictEqual;
 const has=Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const codes={
  ERR_UNKNOWN_FILE_EXTENSION:'runtime_unsupported',
@@ -600,18 +641,30 @@ const codes={
  ERR_UNSUPPORTED_DIR_IMPORT:'module_not_found',
  ERR_PACKAGE_PATH_NOT_EXPORTED:'module_not_found',
 };
+const from=pathToFileURL(path).href,wanted=pathToFileURL(module).href;
+let loaded=false,other=false;
+if(typeof nodeModule.registerHooks==='function')nodeModule.registerHooks({resolve(spec,context,next){
+ const found=next(spec,context);
+ if(context.parentURL===from&&spec===specifier){if(found.url===wanted)loaded=true;else other=true}
+ return found;
+}});
 write(nonce+'\\n');
-let pass=0,fail=0,refused;
+let pass=0,fail=0,hit=0,refused;
 const stream=run({files:[path],isolation:'none',concurrency:1});
 stream.on('test:pass',(e)=>{if(e.details?.type!=='suite'&&e.skip===undefined&&e.todo===undefined)pass++});
 stream.on('test:fail',(e)=>{
- const code=e.details?.error?.code;
+ const error=e.details?.error,code=error?.code;
  if(e.todo===undefined)fail++;
  if(typeof code==='string'&&has(codes,code))refused??=codes[code];
+ if(sentinel===undefined||e.todo!==undefined)return;
+ try{
+  const cause=error?.cause,seen=cause?.matcherResult??cause;
+  if(seen?.expected===sentinel&&same(parse(stringify(seen.actual)),actual))hit++;
+ }catch{}
 });
 stream.on('data',()=>{});
 stream.on('end',()=>{
- write(refused?nonce+'!'+refused+nonce:nonce+stringify({pass,fail})+nonce);
+ write(refused?nonce+'!'+refused+nonce:nonce+stringify({pass,fail,hit,loaded:loaded&&!other})+nonce);
  exit(0);
 });
 `;
@@ -662,7 +715,7 @@ type ProbeJob = {
   harness: string;
   input: Record<string, unknown>;
   // Engine-written files beside the copied sources, such as a changed copy of a test.
-  added?: Record<string, string>;
+  replaced?: Record<string, string>;
 };
 function probeStage(c: Policy, environment: ProbeEnvironment, stage: ProbeJob['stage']) {
   const runtime = c.boundaryRuntime;
@@ -711,17 +764,27 @@ function observeIn(
     // The approved runner must resolve modules from approved files alone. A configuration the
     // candidate can edit would let it choose which implementation the check loads.
     if (project && editable.some(discoveredConfig)) throw { refused: 'config_unprotected' };
+    // Without a file the policy names, the runner would fall back to defaults of its own.
+    const present = files(dir);
+    if (extra.some((p) => !present.includes(p))) throw { refused: 'config_missing' };
     const copied = project ? editable.filter((p) => moduleSource.test(p)) : editable;
-    for (const p of [...copied, ...files(dir).filter((p) => extra.includes(p))]) {
+    for (const p of [...copied, ...extra]) {
       fs.mkdirSync(dirname(join(temp, p)), { recursive: true });
       fs.copyFileSync(join(dir, p), join(temp, p));
     }
     // The dependency directory comes from the image, never from the candidate.
     if (fs.lstatSync(join(temp, 'node_modules'), { throwIfNoEntry: false })) throw Error();
     fs.writeFileSync(join(temp, '.probe.mjs'), job.harness, { flag: 'wx' });
-    fs.writeFileSync(join(temp, '.probe.json'), JSON.stringify(job.input), { flag: 'wx' });
-    for (const [p, text] of Object.entries(job.added ?? {}))
-      fs.writeFileSync(join(temp, p), text, { flag: 'wx' });
+    fs.writeFileSync(
+      join(temp, '.probe.json'),
+      JSON.stringify({ ...job.input, strict: !project }),
+      { flag: 'wx' },
+    );
+    // A replacement keeps its path, so the file finds its fixtures and snapshots as before.
+    for (const [p, text] of Object.entries(job.replaced ?? {})) {
+      if (!fs.lstatSync(join(temp, p), { throwIfNoEntry: false })?.isFile()) throw Error();
+      fs.writeFileSync(join(temp, p), text);
+    }
     const digest = () =>
       JSON.stringify(
         files(temp)
@@ -758,32 +821,39 @@ export function observe(
     trace,
   );
 }
-// Runs one existing test file with the built-in runner and returns how many tests passed and
-// failed. changed is a copy of that file written by the engine, run in place of the original.
+// Runs one existing test file with the built-in runner. Besides the counts it reports whether
+// the file resolved the named import to the given module, and with a replacement whether a test
+// failed in an assertion that expected the replaced value and saw the declared one.
+export type Witnessed = { path: string; specifier: string; module: string };
 export function witness(
   dir: string,
   c: Policy,
-  path: string,
-  changed: { path: string; text: string } | undefined,
+  test: Witnessed,
+  replaced: { text: string; sentinel: string; actual: unknown } | undefined,
   runner: Runner = docker,
   trace: { environment?: ProbeEnvironment } = {},
-): { pass: number; fail: number } {
+): { pass: number; fail: number; hit: number; loaded: boolean } {
   const counts = isolated(
     dir,
     c,
     {
       stage: 'evidence',
       harness: witnessHarness,
-      input: { path: changed?.path ?? path },
-      added: changed && { [changed.path]: changed.text },
+      input: replaced ? { ...test, sentinel: replaced.sentinel, actual: replaced.actual } : test,
+      replaced: replaced && { [test.path]: replaced.text },
     },
     runner,
     trace,
-  ) as { pass?: unknown; fail?: unknown };
+  ) as { pass?: unknown; fail?: unknown; hit?: unknown; loaded?: unknown };
   const valid = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) >= 0;
   if (!counts || !valid(counts.pass) || !valid(counts.fail))
     throw new Halt('validation_unavailable', '격리 경계 검사를 완료할 수 없습니다.');
-  return { pass: counts.pass, fail: counts.fail };
+  return {
+    pass: counts.pass,
+    fail: counts.fail,
+    hit: valid(counts.hit) ? counts.hit : 0,
+    loaded: counts.loaded === true,
+  };
 }
 function isolated(
   dir: string,
@@ -806,8 +876,11 @@ function isolated(
   } catch (e) {
     if (e instanceof Halt && e.code === 'validation_timeout')
       throw new Halt('validation_timeout', '경계 검사 시간 초과');
-    const detail = (e as { refused?: ProbeRefusal | 'environment_failed' | 'config_unprotected' })
-      .refused;
+    const detail = (
+      e as {
+        refused?: ProbeRefusal | 'environment_failed' | 'config_unprotected' | 'config_missing';
+      }
+    ).refused;
     throw Object.assign(
       new Halt(
         'validation_unavailable',
