@@ -118,6 +118,15 @@ Actions 로그에서 `model_usage_attempt`와 `model_input_blocked`를 검색합
 | `load_failed`         | 그 밖의 모듈 로딩 오류                         |
 | `entry_missing`       | 지정한 이름이 함수로 내보내지지 않음           |
 | `entry_threw`         | 호출 중 예외 발생                              |
+| `environment_failed`  | 승인된 프로젝트 실행 환경이 시작되지 않음      |
+
+**프로젝트 실행 환경** [boundaryRuntime](configuration.md#경계-검사의-프로젝트-실행-환경)을 설정하면 기본 Node가 모듈을 불러오지 못한 경우(`runtime_unsupported`, `unsupported_syntax`, `invalid_syntax`, `module_not_found`, `load_failed`)에만 같은 입력을 승인된 환경에서 한 번 더 실행합니다. 기본 Node로 충분한 입력, 호출 중 예외(`entry_threw`)와 내보내기 누락(`entry_missing`)은 다시 실행하지 않습니다.
+
+- 같은 이미지에서 허용된 편집 경로의 파일과 `files`에 지정한 보호 파일만 복사하고, 이미지의 의존성 디렉터리를 연결한 뒤 지정한 패키지를 미리 불러옵니다. 후보에 `node_modules`가 있어도 복사하지 않습니다.
+- 실행기가 지원하는 범위만 넓어집니다. 예를 들어 `tsx`는 `enum`, 경로 별칭, 확장자 없는 import, TSX 변환을 처리하지만 DOM이나 가상 시계를 제공하지 않습니다. TSX·JSX 파일은 `import`를 지정한 경우에만 검사 대상입니다.
+- 컨테이너 격리는 일반 검사와 같습니다. 네트워크가 없고 자격 증명을 전달하지 않으며 후보 원본은 읽기 전용입니다. 다만 실행기가 자식 프로세스와 임시 파일을 쓰므로 기본 Node에 적용하는 Node 권한 모델은 사용하지 않습니다.
+- 실행기나 의존성 경로가 이미지에 없으면 `environment_failed`입니다. 두 환경 모두 실행하지 못하면 마지막 환경의 코드를 남깁니다.
+- 누계 `boundary_project`와 진행 표시의 `프로젝트 환경` 횟수가 이 환경을 사용한 검사 수입니다. 저장된 경계 조건을 새 후보에서 다시 확인할 때도 같은 선택 규칙을 따릅니다.
 
 이 경우들은 `validation_unavailable`로 처리하며 결함 재현으로 세지 않고 개발 보완도 요청하지 않습니다. 누계 `boundary_unsupported`와 진행 표시의 `실행 불가` 횟수로 구분합니다. 저장된 경계 조건을 새 후보에서 다시 확인할 때도 같은 실행 경로와 구분을 사용합니다.
 

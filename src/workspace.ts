@@ -609,20 +609,50 @@ export function parseObservation(
   }
   return { observed: JSON.parse(value) };
 }
-export function observe(
+// Without a runtime of its own the default Node may be unable to load a module that the
+// project's approved environment can. A thrown exception or a missing export is not such a case.
+const retried: readonly ProbeRefusal[] = [
+  'runtime_unsupported',
+  'unsupported_syntax',
+  'invalid_syntax',
+  'module_not_found',
+  'load_failed',
+];
+export type ProbeEnvironment = 'node' | 'project';
+// The engine writes both commands. Nothing from the model or the candidate selects a runner.
+function probeStage(c: Policy, environment: ProbeEnvironment) {
+  const runtime = c.boundaryRuntime;
+  return {
+    name: environment === 'node' ? 'boundary' : 'boundary-project',
+    command:
+      environment === 'node' || !runtime
+        ? 'node --permission --allow-fs-read=/tmp/project .probe.mjs'
+        : 'ln -s ' +
+          runtime.modules +
+          ' node_modules && exec node' +
+          (runtime.import ? ' --import ' + runtime.import : '') +
+          ' .probe.mjs',
+    timeoutSeconds: Math.min(15, ...c.checks.map((x) => x.timeoutSeconds)),
+  };
+}
+function observeIn(
+  environment: ProbeEnvironment,
   dir: string,
   c: Policy,
   path: string,
   entry: string,
   args: unknown[],
-  runner: Runner = docker,
+  runner: Runner,
 ) {
   const temp = fs.mkdtempSync(join(tmpdir(), 'ai-boundary-'));
   try {
-    for (const p of files(dir).filter((p) => allowed(p, c))) {
+    const extra = environment === 'project' ? (c.boundaryRuntime?.files ?? []) : [];
+    for (const p of files(dir).filter((p) => allowed(p, c) || extra.includes(p))) {
       fs.mkdirSync(dirname(join(temp, p)), { recursive: true });
       fs.copyFileSync(join(dir, p), join(temp, p));
     }
+    // The dependency directory comes from the image, never from the candidate.
+    if (fs.lstatSync(join(temp, 'node_modules'), { throwIfNoEntry: false })) throw Error();
     fs.writeFileSync(join(temp, '.probe.mjs'), harness, { flag: 'wx' });
     fs.writeFileSync(join(temp, '.probe.json'), JSON.stringify({ path, entry, args }), {
       flag: 'wx',
@@ -634,27 +664,42 @@ export function observe(
           .map((p) => [p, fingerprint(join(temp, p))]),
       );
     const before = digest();
-    const r = runner(
-      temp,
-      c.image,
-      {
-        name: 'boundary',
-        command: 'node --permission --allow-fs-read=/tmp/project .probe.mjs',
-        timeoutSeconds: Math.min(15, ...c.checks.map((x) => x.timeoutSeconds)),
-      },
-      [],
-      false,
-      true,
-    );
-    if (!r.ok || digest() !== before) throw Error();
+    const r = runner(temp, c.image, probeStage(c, environment), [], false, true);
+    if (digest() !== before) throw Error();
+    // The approved runner itself did not start, for instance because the image lacks it.
+    if (!r.ok) throw environment === 'project' ? { refused: 'environment_failed' } : Error();
     if ('refused' in r && probeRefusals.includes(r.refused as ProbeRefusal))
-      throw Object.assign(Error(), { refused: r.refused });
+      throw { refused: r.refused };
     if (!('observed' in r) || r.observed === undefined) throw Error();
     return r.observed;
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+}
+export function observe(
+  dir: string,
+  c: Policy,
+  path: string,
+  entry: string,
+  args: unknown[],
+  runner: Runner = docker,
+  trace: { environment?: ProbeEnvironment } = {},
+) {
+  let environment: ProbeEnvironment = 'node';
+  try {
+    trace.environment = environment;
+    try {
+      return observeIn(environment, dir, c, path, entry, args, runner);
+    } catch (e) {
+      const refused = (e as { refused?: ProbeRefusal }).refused;
+      if (!c.boundaryRuntime || !refused || !retried.includes(refused)) throw e;
+    }
+    trace.environment = environment = 'project';
+    return observeIn(environment, dir, c, path, entry, args, runner);
   } catch (e) {
     if (e instanceof Halt && e.code === 'validation_timeout')
       throw new Halt('validation_timeout', '경계 검사 시간 초과');
-    const detail = (e as { refused?: ProbeRefusal }).refused;
+    const detail = (e as { refused?: ProbeRefusal | 'environment_failed' }).refused;
     throw Object.assign(
       new Halt(
         'validation_unavailable',
@@ -662,9 +707,7 @@ export function observe(
           ? '격리 경계 검사 대상을 이 환경에서 실행할 수 없습니다(' + detail + ').'
           : '격리 경계 검사를 완료할 수 없습니다.',
       ),
-      detail ? { detail } : {},
+      detail ? { detail, environment } : {},
     );
-  } finally {
-    fs.rmSync(temp, { recursive: true, force: true });
   }
 }
