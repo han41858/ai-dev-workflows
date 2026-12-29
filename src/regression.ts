@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { exercise, type Probe } from './boundary.ts';
 import { approved, open, seal } from './repair-context.ts';
 import { allowed, hash, Halt, proof, requireThat, type Policy, type State } from './policy.ts';
+import { regularFiles } from './tree.ts';
 import { docker, type Runner, type Snapshot } from './workspace.ts';
 
 type History = {
@@ -19,10 +20,7 @@ function history(s: State, key: string): History {
   return h;
 }
 function suite(dir: string, c: Policy) {
-  const paths = fs
-    .readdirSync(dir, { recursive: true, withFileTypes: true })
-    .filter((x) => x.isFile())
-    .map((x) => join(x.parentPath, x.name).slice(dir.length + 1))
+  const paths = regularFiles(dir, false)
     .filter(
       (p) =>
         allowed(p, c) &&
