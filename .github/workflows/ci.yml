@@ -17,6 +17,20 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+      - name: 자기 개발 수동 검토 항목 표시
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          report() {
+            local title=$1
+            shift
+            if git diff --quiet HEAD^1 HEAD -- "$@"; then return; fi
+            echo "- $title" >> "$GITHUB_STEP_SUMMARY"
+          }
+          echo '### 기준 브랜치와 비교할 변경' >> "$GITHUB_STEP_SUMMARY"
+          report '설치·전파·게시 도구 및 의존 코드' scripts/ src/ templates/ action.yml package.json package-lock.json
+          report '기존 검사의 변경 또는 삭제' test/ self/ .github/workflows/
+          report '실행 SHA·이미지·정책 및 권한' self/ .github/ src/policy.ts src/github/ src/v3/
       - name: Node.js 준비
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
@@ -49,14 +63,16 @@ jobs:
               git rev-parse HEAD > self/engine.sha
               node self/stage.mjs "ghcr.io/han41858/ai-dev-workflows-validation@sha256:$(printf '%064d' 1)"
             )
-            exit 0
           fi
           pin=$(cat self/engine.sha)
           [[ "$pin" =~ ^[0-9a-f]{64}$ ]]
           if ! git cat-file -e "$pin^{commit}" 2>/dev/null; then
             git fetch --no-tags --depth=1 https://github.com/han41858/ai-dev-workflows.git "$pin"
           fi
-          image=$(node -p "require('./.github/ai-development.json').image")
+          image=$(cat self/image.txt)
+          if [[ -f .github/ai-development.json ]]; then
+            test "$image" = "$(node -p "require('./.github/ai-development.json').image")"
+          fi
           node self/stage.mjs "$image"
       - name: 자기 개발 설치 시 main의 PR 및 필수 CI 규칙 확인
         if: hashFiles('.github/ai-development.json') != ''
@@ -69,6 +85,13 @@ jobs:
         env:
           TEST_DOCKER: '1'
         run: npm run check
+      - name: 과제 207 수정 전후 대조
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 5
+        run: |
+          if ! git diff --quiet HEAD^1 HEAD -- self/replay207.sh self/policy.json; then
+            bash self/replay207.sh
+          fi
       - name: 자기 개발 이미지 변경 시 게시 없이 빌드와 격리 검사
         if: github.event_name == 'pull_request'
         run: |
