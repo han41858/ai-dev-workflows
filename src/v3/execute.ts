@@ -540,6 +540,7 @@ async function advance(rt: Execution, stage: Stage, hooks: Hooks, book: Checkpoi
           limit: error.limit,
           size: error.size,
           resultError: resultError(error.resultError),
+          editDiagnostics: error.editDiagnostics,
         });
       else reportError(error, 'v3-' + stage, s.phase);
       await book.save(
@@ -552,6 +553,7 @@ async function advance(rt: Execution, stage: Stage, hooks: Hooks, book: Checkpoi
               limit: error.limit,
               progress: verifiedProgress.get(error),
               resultError: resultError(error.resultError),
+              editDiagnostics: error.editDiagnostics,
             }
           : undefined,
       );

@@ -7,6 +7,7 @@ export class Halt extends Error {
   budget;
   // Fixed type of the response error left uncorrected. See model/result-error.ts.
   resultError;
+  editDiagnostics;
 
   constructor(code, message) {
     super(message);

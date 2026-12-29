@@ -1,4 +1,5 @@
 import { repairSummary, type Policy, interrupted, isSha, positive } from '../policy.ts';
+import { editMessage } from '../model/result-error.ts';
 import type { Checkpoint } from './checkpoint.ts';
 
 type Run = { runId: number; attempt: number; sha?: string };
@@ -53,8 +54,10 @@ export class EngineTrace {
   // Same projection as a save, so a run that saves nothing still reports its own transition.
   summary() {
     const usage = this.record?.usage;
+    const edits = editMessage(this.record?.editDiagnostics);
     return (
       engineLines(this.project(this.record, false)) +
+      (edits ? '  \n' + edits : '') +
       (usage && this.limits
         ? '  \n요청 ' +
           (usage.requests ?? 0) +
