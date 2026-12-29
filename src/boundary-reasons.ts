@@ -12,6 +12,10 @@ const holds = {
     '승인된 프로젝트 실행 환경이 시작되지 않았습니다(environment_failed). 검사 이미지의 실행기와 의존성 경로를 확인한 뒤 다시 실행하세요.',
   config_unprotected:
     '모델이 편집할 수 있는 실행기 설정이 있어 프로젝트 실행 환경을 쓰지 않았습니다(config_unprotected). 해당 설정을 보호 경로로 옮긴 뒤 다시 실행하세요.',
+  config_missing:
+    '정책의 files에 지정한 보호 파일이 후보에 없어 프로젝트 실행 환경을 쓰지 않았습니다(config_missing). 파일을 복구하거나 정책을 고친 뒤 다시 실행하세요.',
+  condition_unresolved:
+    '앞선 리뷰에서 확인하지 못한 경계 조건이 남아 있습니다. 이슈 본문에 기대 동작을 명시하고, 리뷰어가 검증할 수 있는 조건으로 다시 선언해야 합니다.',
 } as const;
 export type BoundaryHold = keyof typeof holds;
 export const boundaryHolds: Record<BoundaryHold, string> = holds;

@@ -137,6 +137,7 @@ const declared = (change = {}) => ({
   ...change,
 });
 // Answers as the isolated runs would: the copy fails only when the assertion is live.
+const subject = { path: 'test/calc.test.ts', specifier: '../src/calc.ts', module: 'src/calc.ts' };
 function scripted(t, files, { effective = true, observed = -1, callable = false } = {}) {
   const c = fixture(t).rt.config;
   const d = fs.mkdtempSync(join(tmpdir(), 'evidence-'));
@@ -151,14 +152,23 @@ function scripted(t, files, { effective = true, observed = -1, callable = false 
     calls.push(stage.name + ':' + input.path + (input.entry ? '#' + input.entry : ''));
     if (stage.name === 'boundary')
       return callable ? { ok: true, observed } : { ok: true, refused: 'entry_threw' };
-    const copy = input.path.includes('.probe.');
+    const copy = input.sentinel !== undefined;
+    calls[calls.length - 1] += copy ? '*' : '';
     if (copy) {
+      assert.equal(input.actual, -1);
       const text = fs.readFileSync(join(dir, input.path), 'utf8');
       // Only the expected value differs from the original.
       assert.match(text, /assert\.equal\(sub\(1, 2\),\s+"boundary-[0-9a-f-]{36}"\)/);
       assert(!text.includes('-1)'));
     }
-    return { ok: true, observed: copy && effective ? { pass: 0, fail: 1 } : { pass: 1, fail: 0 } };
+    const loaded = input.specifier === '../src/calc.ts' && input.module === 'src/calc.ts';
+    return {
+      ok: true,
+      observed:
+        copy && effective
+          ? { pass: 0, fail: 1, hit: 1, loaded }
+          : { pass: 1, fail: 0, hit: 0, loaded },
+    };
   };
   const old = { ...files, 'src/calc.ts': 'export const sub = undefined;\n' };
   const work = { dir: d, reviewText: (ref, path) => (ref === base ? old : files)[path] };
@@ -196,7 +206,7 @@ test('직접 호출이 되면 그 결과로 판정하고 호출할 수 없을 �
   assert.deepEqual(x.calls, [
     'boundary:src/calc.ts#sub',
     'evidence:test/calc.test.ts',
-    'evidence:test/.probe.calc.test.ts',
+    'evidence:test/calc.test.ts*',
   ]);
   assert.deepEqual(
     [
@@ -322,27 +332,28 @@ test('기본 Node가 테스트를 불러오지 못하면 승인된 프로젝트 
   const runner = (dir, _image, stage) => {
     stages.push(stage.name);
     if (stage.name === 'evidence') return { ok: true, refused: 'module_not_found' };
-    const copy = JSON.parse(fs.readFileSync(join(dir, '.probe.json'), 'utf8')).path.includes(
-      '.probe.',
-    );
-    return { ok: true, observed: copy ? { pass: 0, fail: 1 } : { pass: 1, fail: 0 } };
+    const copy =
+      JSON.parse(fs.readFileSync(join(dir, '.probe.json'), 'utf8')).sentinel !== undefined;
+    return {
+      ok: true,
+      observed: copy
+        ? { pass: 0, fail: 1, hit: 1, loaded: true }
+        : { pass: 1, fail: 0, hit: 0, loaded: true },
+    };
   };
   const hit = assertion(live, 5, 'sub', [1, 2], -1);
   // Without an approved environment the refusal is simply no evidence.
   let s = { counts: {} };
-  assert.equal(witnessed(d, c, s, 'test/calc.test.ts', live, hit.expected, runner), false);
+  assert.equal(witnessed(d, c, s, subject, live, hit.expected, -1, runner), false);
   assert.deepEqual(stages.splice(0), ['evidence']);
   c.boundaryRuntime = { modules: '/opt/deps/node_modules', import: 'tsx' };
   s = { counts: {} };
-  assert.equal(witnessed(d, c, s, 'test/calc.test.ts', live, hit.expected, runner), true);
+  assert.equal(witnessed(d, c, s, subject, live, hit.expected, -1, runner), true);
   assert.deepEqual(stages, ['evidence', 'evidence-project', 'evidence', 'evidence-project']);
   assert.deepEqual([s.counts.boundary_evidence, s.counts.boundary_project], [2, 2]);
   // Counts that are not numbers are not evidence.
   const odd = () => ({ ok: true, observed: { pass: '1', fail: 0 } });
-  assert.equal(
-    witnessed(d, c, { counts: {} }, 'test/calc.test.ts', live, hit.expected, odd),
-    false,
-  );
+  assert.equal(witnessed(d, c, { counts: {} }, subject, live, hit.expected, -1, odd), false);
 });
 const bodies = {
   live: "test('a', () => {\n  assert.equal(sub(1, 2), -1);\n});\n",
@@ -392,7 +403,10 @@ test('Docker에서 실행되어 판정에 반영되는 단언만 근거로 인�
     const hit = assertion(text, line, 'sub', args, -1);
     assert(hit, key);
     const s = { counts: {} };
-    return [witnessed(d, c, s, path, text, hit.expected), s.counts.boundary_evidence];
+    return [
+      witnessed(d, c, s, { ...subject, path }, text, hit.expected, -1),
+      s.counts.boundary_evidence,
+    ];
   };
   // Accepted: the test passes as written and fails once the expected value is replaced.
   assert.deepEqual(outcome('live'), [true, 2]);
@@ -408,13 +422,16 @@ test('Docker에서 기다리지 않은 단언과 다른 실행기의 테스트�
   let { c, d, text, path } = real(t, bodies.floating);
   let hit = assertion(text, 7, 'sub', [1, 2], -1);
   assert(hit);
-  assert.equal(witnessed(d, c, { counts: {} }, path, text, hit.expected), false);
+  assert.equal(
+    witnessed(d, c, { counts: {} }, { ...subject, path }, text, hit.expected, -1),
+    false,
+  );
   // Globals of another runner do not exist, and its package is not installed.
   ({ c, d, text, path } = real(t, bodies.jest));
   hit = assertion(text, 6, 'sub', [1, 2], -1);
   assert(hit);
   let s = { counts: {} };
-  assert.equal(witnessed(d, c, s, path, text, hit.expected), false);
+  assert.equal(witnessed(d, c, s, { ...subject, path }, text, hit.expected, -1), false);
   assert.equal(s.counts.boundary_evidence, 1);
   ({ c, d, text, path } = real(
     t,
@@ -424,7 +441,7 @@ test('Docker에서 기다리지 않은 단언과 다른 실행기의 테스트�
   hit = assertion(text, 5, 'sub', [1, 2], -1);
   assert(hit);
   s = { counts: {} };
-  assert.equal(witnessed(d, c, s, path, text, hit.expected), false);
+  assert.equal(witnessed(d, c, s, { ...subject, path }, text, hit.expected, -1), false);
   assert.equal(s.counts.boundary_evidence, 1);
 });
 function flow(t) {
@@ -529,3 +546,86 @@ test(
     assert(c.usage.boundary_checks >= 2);
   },
 );
+
+test('Docker에서 다른 테스트의 실패나 다른 모듈의 단언은 근거로 인정하지 않는다', docker, (t) => {
+  const wrong = 'export const sub = (a: number, b: number): number => a + b;\n';
+  const run = (body, files = {}, source = calc) => {
+    const { c, d, path } = real(t, body);
+    fs.writeFileSync(join(d, 'src/calc.ts'), source);
+    for (const [p, text] of Object.entries(files)) fs.writeFileSync(join(d, p), text);
+    const text = fs.readFileSync(join(d, path), 'utf8');
+    const hit = assertion(text, 5, 'sub', [1, 2], -1);
+    assert(hit);
+    const s = { counts: {} };
+    return [
+      witnessed(d, c, s, { ...subject, path }, text, hit.expected, -1),
+      s.counts.boundary_evidence,
+    ];
+  };
+  // The file keeps its name, so a test that reads data beside it passes in both runs. The
+  // skipped assertion is never reached and the wrong subtraction is not approved.
+  const beside =
+    "test.skip('a', () => {\n  assert.equal(sub(1, 2), -1);\n});\n" +
+    "import { readFileSync } from 'node:fs';\n" +
+    "test('data', () => assert.equal(readFileSync(import.meta.filename + '.txt', 'utf8'), 'x'));\n";
+  assert.deepEqual(run(beside, { 'test/calc.test.ts.txt': 'x' }, wrong), [false, 2]);
+  // Another test that fails only in the changed file is not the declared assertion failing.
+  const selfAware =
+    "test.skip('a', () => {\n  assert.equal(sub(1, 2), -1);\n});\n" +
+    "import { readFileSync } from 'node:fs';\n" +
+    "test('own text', () => assert.equal(readFileSync(import.meta.filename, 'utf8').includes('boundary' + '-'), false));\n";
+  assert.deepEqual(run(selfAware, {}, wrong), [false, 2]);
+  // An assertion on another call fails in the same test: it expected something else.
+  const neighbour =
+    "test('a', () => {\n  if (process.env.NEVER) assert.equal(sub(1, 2), -1);\n" +
+    "  assert.equal(readFileSync(import.meta.filename, 'utf8').includes('boundary' + '-'), false);\n});\n" +
+    "import { readFileSync } from 'node:fs';\n";
+  assert.deepEqual(run(neighbour), [false, 2]);
+  // The control: the same file with the assertion live is accepted.
+  const liveBeside =
+    "test('a', () => {\n  assert.equal(sub(1, 2), -1);\n});\n" +
+    "import { readFileSync } from 'node:fs';\n" +
+    "test('data', () => assert.equal(readFileSync(import.meta.filename + '.txt', 'utf8'), 'x'));\n";
+  assert.deepEqual(run(liveBeside, { 'test/calc.test.ts.txt': 'x' }), [true, 2]);
+
+  // An extensionless require loads the build output beside the changed source.
+  const c = fixture(t).rt.config;
+  const d = fs.mkdtempSync(join(tmpdir(), 'evidence-twin-'));
+  t.after(() => fs.rmSync(d, { recursive: true, force: true }));
+  fs.mkdirSync(join(d, 'src'));
+  fs.mkdirSync(join(d, 'test'));
+  fs.writeFileSync(join(d, 'src/calc.js'), 'exports.sub = (a, b) => a - b;\n');
+  fs.writeFileSync(join(d, 'src/package.json'), '{"type":"commonjs"}');
+  fs.writeFileSync(join(d, 'src/calc.ts'), wrong);
+  const twin =
+    "const test = require('node:test');\nconst assert = require('node:assert/strict');\n" +
+    "const { sub } = require('../src/calc');\n\ntest('a', () => {\n  assert.equal(sub(1, 2), -1);\n});\n";
+  fs.writeFileSync(join(d, 'test/calc.test.cjs'), twin);
+  const hit = assertion(twin, 6, 'sub', [1, 2], -1);
+  assert(hit);
+  const s = { counts: {} };
+  const at = { path: 'test/calc.test.cjs', specifier: '../src/calc' };
+  // The test passes, but against a file the candidate did not change.
+  assert.equal(witnessed(d, c, s, { ...at, module: 'src/calc.ts' }, twin, hit.expected, -1), false);
+  assert.equal(s.counts.boundary_evidence, 1);
+  // Named as the module it really loads, the same assertion is evidence for that module.
+  assert.equal(witnessed(d, c, s, { ...at, module: 'src/calc.js' }, twin, hit.expected, -1), true);
+});
+
+test('한 import에 답할 수 있는 파일이 여럿이면 임의로 고르지 않고 보류한다', (t) => {
+  const twin = "const { sub } = require('../src/calc');\n" + live.split('\n').slice(3).join('\n');
+  const files = {
+    'src/calc.ts': calc,
+    'src/calc.js': 'exports.sub = (a, b) => a - b;\n',
+    'test/calc.test.ts':
+      "import test from 'node:test';\nimport assert from 'node:assert/strict';\n" + twin,
+  };
+  const x = scripted(t, files);
+  assert.throws(() => x.run([declared()]), { code: 'boundary_unverified' });
+  // Neither the test nor a direct call ran against a guessed file.
+  assert.deepEqual(x.calls, []);
+  // With one answer the same declaration proceeds.
+  const { 'src/calc.js': _, ...single } = files;
+  const y = scripted(t, single, { callable: true });
+  assert.doesNotThrow(() => y.run([declared()]));
+});

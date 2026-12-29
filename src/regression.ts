@@ -4,6 +4,7 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { exercise, type Probe } from './boundary.ts';
 import { approved, open, seal } from './repair-context.ts';
+import { boundaryHolds } from './boundary-reasons.ts';
 import { allowed, hash, Halt, proof, requireThat, type Policy, type State } from './policy.ts';
 import { docker, type Runner, type Snapshot } from './workspace.ts';
 
@@ -11,6 +12,8 @@ type History = {
   scope: string;
   suites: { head: string; digest: string }[];
   probes: Probe[];
+  // A review of an earlier candidate declared a condition that named no usable check.
+  open?: true;
 };
 function history(s: State, key: string): History {
   if (!s.regressions) return { scope: s.scope, suites: [], probes: [] };
@@ -37,7 +40,14 @@ function suite(dir: string, c: Policy) {
   );
   return { paths, digest };
 }
-export function remember(s: State, key: string, c: Policy, work: Snapshot, required: Probe[]) {
+export function remember(
+  s: State,
+  key: string,
+  c: Policy,
+  work: Snapshot,
+  required: Probe[],
+  review: { open?: boolean; settled?: boolean; passed?: boolean } = {},
+) {
   requireThat(
     s.head && s.base && s.validated === proof(s.base, s.head),
     'candidate_changed',
@@ -62,7 +72,14 @@ export function remember(s: State, key: string, c: Policy, work: Snapshot, requi
       );
     else h.probes.push(probe);
   }
-  if (!h.suites.length && !h.probes.length) return;
+  if (review.open) h.open = true;
+  else if (review.settled) delete h.open;
+  // Repairing another defect does not answer it, and neither does a review that says nothing.
+  if (h.open && review.passed)
+    throw Object.assign(new Halt('boundary_unverified', boundaryHolds.condition_unresolved), {
+      detail: 'condition_unresolved',
+    });
+  if (!h.suites.length && !h.probes.length && !h.open) return;
   const data = seal(key, s, 'regression', h);
   requireThat(
     data.length <= 10000,

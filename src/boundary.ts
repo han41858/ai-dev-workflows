@@ -1,10 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
 import { allowed, Halt, type State, type Policy } from './policy.ts';
 import { randomUUID } from 'node:crypto';
-import { posix } from 'node:path';
 import {
   observe,
   witness,
+  type Witnessed,
   type Snapshot,
   type Runner,
   type ProbeEnvironment,
@@ -113,43 +113,42 @@ export function exercise(dir: string, c: Policy, s: State, p: Probe, runner?: Ru
     }
   }
 }
-// An existing assertion counts only when the engine sees it decide the test: the test passes as
-// written and fails once the expected value in a copy is replaced. A comment, a skipped test,
-// a branch not taken, a swallowed failure and an assertion nobody awaits all leave the copy passing.
+// An existing assertion counts only when the engine sees it decide the test. The file must pass
+// as written while importing the changed module itself. With the expected value replaced in
+// place, a test must then fail in an assertion that expected the replacement and saw the declared
+// value. A comment, a skipped test, a branch not taken, a swallowed failure, an assertion nobody
+// awaits, another test failing for its own reason and a namesake module all fall short of that.
 export function witnessed(
   dir: string,
   c: Policy,
   s: State,
-  path: string,
+  test: Witnessed,
   text: string,
   expected: [number, number],
+  value: unknown,
   runner?: Runner,
 ) {
   const n = s.counts;
   const start = Date.now();
-  const run = (changed?: { path: string; text: string }) => {
+  const run = (replaced?: { text: string; sentinel: string; actual: unknown }) => {
     add(n, 'boundary_evidence');
     const trace: { environment?: ProbeEnvironment } = {};
     try {
-      return witness(dir, c, path, changed, runner, trace);
+      return witness(dir, c, test, replaced, runner, trace);
     } finally {
       if (trace.environment === 'project') add(n, 'boundary_project');
     }
   };
   try {
     const original = run();
-    if (original.fail || !original.pass) return false;
-    const name = posix.basename(path);
-    const copy = posix.join(posix.dirname(path), '.probe.' + name);
+    if (original.fail || !original.pass || !original.loaded) return false;
+    const sentinel = 'boundary-' + randomUUID();
     const changed = run({
-      path: copy,
-      text:
-        text.slice(0, expected[0]) +
-        ' ' +
-        JSON.stringify('boundary-' + randomUUID()) +
-        text.slice(expected[1]),
+      text: text.slice(0, expected[0]) + ' ' + JSON.stringify(sentinel) + text.slice(expected[1]),
+      sentinel,
+      actual: value,
     });
-    return changed.fail > 0;
+    return changed.hit > 0 && changed.loaded;
   } catch (error) {
     // Without a completed run there is no evidence. The caller then calls the function itself.
     if (
@@ -166,7 +165,7 @@ export function witnessed(
 }
 type Declared = Probe & {
   // An assertion of an existing test that may stand in when the function cannot be called here.
-  test?: { path: string; text: string; expected: [number, number] };
+  test?: { at: Witnessed; text: string; expected: [number, number] };
 };
 export function verifyBoundaries(
   r: Json,
@@ -177,6 +176,9 @@ export function verifyBoundaries(
   runner?: Runner,
   required: Probe[] = [],
   replayed: readonly Probe[] = [],
+  // What this review leaves for later candidates of the same approval: `open` when a declaration
+  // could not be turned into a check, `settled` when every declaration it made was usable.
+  outcome: { open?: boolean; settled?: boolean } = {},
 ) {
   const failed: Probe[] = [];
   if (r.status === 'needs_human') return failed;
@@ -226,21 +228,32 @@ export function verifyBoundaries(
           deny();
         // The name must come from a module this candidate changed, not from a namesake.
         const source = imported(text, entry);
-        const module =
-          source &&
-          candidates(path, source.specifier, jsx).find(
-            (p) => allowed(p, c) && work.reviewText(head, p) !== undefined,
-          );
+        // Several files can answer one specifier, for instance a source beside its build output.
+        // Which one a runner loads depends on that runner, so the declaration must name one.
+        const found = source
+          ? candidates(path, source.specifier, jsx).filter(
+              (p) => work.reviewText(head, p) !== undefined,
+            )
+          : [];
+        const module = found.length === 1 && allowed(found[0], c) ? found[0] : undefined;
         if (!source || !module || work.reviewText(base, module) === work.reviewText(head, module))
           deny();
         // One direct call is cheaper than running the test twice, so the call comes first.
         // The assertion is consulted only when the function cannot be called in isolation.
-        const found = assertion(text, line, entry, args, expected);
+        const stated = assertion(text, line, entry, args, expected);
         target = {
           path: module,
           line: 1,
           entry: source.name,
-          ...(found ? { test: { path, text, expected: found.expected } } : {}),
+          ...(stated
+            ? {
+                test: {
+                  at: { path, specifier: source.specifier, module },
+                  text,
+                  expected: stated.expected,
+                },
+              }
+            : {}),
         };
       } else if (kind !== 'probe' || check) deny();
       if (
@@ -269,6 +282,7 @@ export function verifyBoundaries(
       unusable ??= error;
     }
   }
+  const unrun: Probe[] = [];
   for (const [key, declaration] of probes) {
     const { test, ...p } = declaration;
     if (conflicts.has(key)) continue;
@@ -287,13 +301,14 @@ export function verifyBoundaries(
       if (
         test &&
         unsupported(error) &&
-        witnessed(work.dir, c, s, test.path, test.text, test.expected, runner)
+        witnessed(work.dir, c, s, test.at, test.text, test.expected, p.expected, runner)
       ) {
         proof.covered++;
         add(s.counts, 'boundary_covered');
         continue;
       }
       unavailable ??= error;
+      unrun.push(p);
       continue;
     }
     // Only completed observations establish a replay obligation, including mismatches.
@@ -316,11 +331,19 @@ export function verifyBoundaries(
         fix: 'boundaryFailures에 있는 입력과 기대값을 확인해 구현을 수정하세요.',
       });
   }
-  // A reproduced violation goes to the repair first, whatever else stayed unverified.
-  if (failed.length) return failed;
+  // A reproduced violation goes to the repair first. What stayed unverified is not dropped with
+  // it: a condition that could not run is replayed on the repaired candidate like a verified one,
+  // and a declaration that named no usable check keeps the approval closed until a later review
+  // declares its conditions in a usable form.
+  if (failed.length) {
+    required.push(...unrun);
+    if (unusable) outcome.open = true;
+    return failed;
+  }
   if (unavailable) throw unavailable;
   if (unusable) throw unusable;
   // The same candidate already broke a contract. Another review alone cannot clear that.
   if (carried && r.status === 'pass') deny('violation_unresolved');
+  outcome.settled = probes.size > 0 || proof.covered > 0;
   return failed;
 }

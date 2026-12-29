@@ -116,11 +116,13 @@ test('기존 검사 근거가 충분하면 추가 실행과 모델 요청을 생
   f.hooks.runner = (dir, image, stage) => {
     if (stage.name === 'boundary') return { ok: true, refused: 'entry_threw' };
     if (stage.name !== 'evidence') return { ok: true };
-    const { path } = JSON.parse(fs.readFileSync(join(dir, '.probe.json'), 'utf8'));
-    runs.push(path);
+    const { path, sentinel } = JSON.parse(fs.readFileSync(join(dir, '.probe.json'), 'utf8'));
+    runs.push(path + (sentinel ? '*' : ''));
     return {
       ok: true,
-      observed: path.includes('.probe.') ? { pass: 0, fail: 1 } : { pass: 1, fail: 0 },
+      observed: sentinel
+        ? { pass: 0, fail: 1, hit: 1, loaded: true }
+        : { pass: 1, fail: 0, hit: 0, loaded: true },
     };
   };
   await f.run();
@@ -130,7 +132,7 @@ test('기존 검사 근거가 충분하면 추가 실행과 모델 요청을 생
   assert.equal(c.usage.boundary_checks, 1);
   assert.equal(c.usage.boundary_unsupported, 1);
   assert.equal(c.usage.boundary_failures, undefined);
-  assert.deepEqual(runs, ['test/sum.test.mjs', 'test/.probe.sum.test.mjs']);
+  assert.deepEqual(runs, ['test/sum.test.mjs', 'test/sum.test.mjs*']);
   assert.equal(c.usage.boundary_evidence, 2);
   assert.equal(c.usage.boundary_covered, 1);
   assert.equal(c.execution.boundaryProof.covered, 1);
@@ -284,64 +286,72 @@ test(
 );
 
 for (const later of ['unclear', 'unavailable', 'unavailable-first', 'redeclared'])
-  test('재현한 경계 위반은 뒤따르는 ' + later + ' 항목과 관계없이 수정으로 전달한다', async (t) => {
-    const f = prepare(t, []);
-    const second = { ...probe, args: '[5,2]', expected: '3' };
-    let reviews = 0,
-      developments = 0;
-    const feedback = [];
-    f.local.respond = (dev, r, body) => {
-      if (!dev)
-        return reviews++
-          ? { ...r, boundaries: later === 'redeclared' ? [second] : [] }
-          : {
-              ...r,
-              boundaries:
-                later === 'unavailable-first'
-                  ? [second, probe]
-                  : [probe, later === 'unclear' ? { ...probe, kind: 'unclear' } : second],
-            };
-      if (++developments === 1)
-        return {
-          ...r,
-          edits: [
-            {
-              path: probe.path,
-              before: 'a + b;',
-              after: 'a + b;\nexport const subtract = (a,b) => a + b; // bad',
-            },
-          ],
-        };
-      feedback.push(body.includes('boundaryFailures'));
-      return { ...r, edits: [{ path: probe.path, before: 'a + b; // bad', after: 'a - b;' }] };
-    };
-    let calls = 0;
-    f.hooks.runner = (dir, image, stage) => {
-      if (stage.name !== 'boundary') return { ok: true };
-      calls++;
-      const firstInput =
-        JSON.parse(fs.readFileSync(join(dir, '.probe.json'), 'utf8')).args[0] === 1;
-      if (!firstInput) throw new Halt('validation_unavailable', 'hidden');
-      if (fs.readFileSync(join(dir, probe.path), 'utf8').includes('// bad')) {
-        return { ok: true, observed: 3 };
-      }
-      return { ok: true, observed: -1 };
-    };
-    const d = await f.run();
-    const c = await f.read();
-    assert.deepEqual(feedback, [true]);
-    assert.equal(calls, later === 'unclear' ? 2 : later === 'redeclared' ? 4 : 3);
-    assert.equal(developments, 2);
-    assert.equal(reviews, 2);
-    assert.equal(c.usage.boundary_failures, 1);
-    if (later === 'redeclared') {
-      assert.equal(c.execution.reasonCode, 'validation_unavailable');
+  test(
+    '재현한 경계 위반은 수정으로 전달하되 함께 나온 ' + later + ' 항목은 확인 전까지 승인을 막는다',
+    async (t) => {
+      const f = prepare(t, []);
+      const second = { ...probe, args: '[5,2]', expected: '3' };
+      let reviews = 0,
+        developments = 0;
+      const feedback = [];
+      f.local.respond = (dev, r, body) => {
+        if (!dev)
+          return reviews++
+            ? { ...r, boundaries: later === 'redeclared' ? [second] : [] }
+            : {
+                ...r,
+                boundaries:
+                  later === 'unavailable-first'
+                    ? [second, probe]
+                    : [probe, later === 'unclear' ? { ...probe, kind: 'unclear' } : second],
+              };
+        if (++developments === 1)
+          return {
+            ...r,
+            edits: [
+              {
+                path: probe.path,
+                before: 'a + b;',
+                after: 'a + b;\nexport const subtract = (a,b) => a + b; // bad',
+              },
+            ],
+          };
+        feedback.push(body.includes('boundaryFailures'));
+        return { ...r, edits: [{ path: probe.path, before: 'a + b; // bad', after: 'a - b;' }] };
+      };
+      let calls = 0;
+      f.hooks.runner = (dir, image, stage) => {
+        if (stage.name !== 'boundary') return { ok: true };
+        calls++;
+        const firstInput =
+          JSON.parse(fs.readFileSync(join(dir, '.probe.json'), 'utf8')).args[0] === 1;
+        if (!firstInput) throw new Halt('validation_unavailable', 'hidden');
+        if (fs.readFileSync(join(dir, probe.path), 'utf8').includes('// bad')) {
+          return { ok: true, observed: 3 };
+        }
+        return { ok: true, observed: -1 };
+      };
+      const d = await f.run();
+      const c = await f.read();
+      assert.deepEqual(feedback, [true]);
+      // The repair is requested once. A condition that could not run is tried again on the repaired
+      // candidate, before any further review; an unclear one waits for a usable declaration.
+      assert.equal(calls, later === 'unclear' ? 2 : 4);
+      assert.equal(developments, 2);
+      assert.equal(reviews, later === 'unclear' ? 2 : 1);
+      assert.equal(c.usage.boundary_failures, 1);
+      assert.notEqual(d.action, 'queue_merge');
+      assert.equal(
+        c.execution.reasonCode,
+        later === 'unclear' ? 'boundary_unverified' : 'validation_unavailable',
+      );
+      assert.equal(
+        c.execution.boundaryHold,
+        later === 'unclear' ? 'condition_unresolved' : undefined,
+      );
       assert(!c.evidence.reviewed);
-    } else {
-      assert.equal(d.action, 'queue_merge', d.reason);
-      assert.equal(c.evidence.reviewed, c.evidence.validated);
-    }
-  });
+    },
+  );
 test('같은 후보에서 재현한 경계 위반은 다음 리뷰의 승인만으로 해제되지 않는다', async (t) => {
   const { verifyBoundaries } = await import('../src/boundary.ts');
   const f = prepare(t, []);
@@ -409,9 +419,12 @@ for (const fixed of [false, true])
       assert.equal(c.usage.boundary_failures, fixed ? 1 : 3);
       assert.equal(rev, fixed ? 2 : 1);
       if (fixed) {
+        // The violation is repaired and replayed. The unclear condition beside it still stands.
         assert.equal(c.execution.boundaryProof.checks, 1);
-        assert.equal(result.action, 'queue_merge');
-        assert.equal(c.evidence.reviewed, c.evidence.validated);
+        assert.notEqual(result.action, 'queue_merge');
+        assert.equal(c.execution.reasonCode, 'boundary_unverified');
+        assert.equal(c.execution.boundaryHold, 'condition_unresolved');
+        assert(!c.evidence.reviewed);
       } else {
         assert.equal(c.execution.reasonCode, 'regression_unclear');
         assert(!c.evidence.reviewed);

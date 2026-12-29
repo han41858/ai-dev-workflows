@@ -263,19 +263,22 @@ for (const [name, runtime, refused, stages] of [
       assert.equal(f.dev, 1);
     },
   );
-test('복합: 결함과 미지원·장애가 함께 나오면 결함은 보완하고 나머지는 결함으로 세지 않는다', async (t) => {
-  const second = { ...probe, args: '[5,2]', expected: '3' };
-  const third = { ...probe, args: '[9,2]', expected: '7' };
+// The first input is answered wrongly and repaired. The second one varies by case, and the review
+// after the repair declares what `again` gives.
+async function mixed(t, second, again, replay) {
+  const other = { ...probe, args: '[5,2]', expected: '3' };
   const f = prepare(t, []);
-  const feedback = [];
+  f.feedback = [];
+  f.order = [];
   f.local.respond = (isDev, r, body) => {
-    if (!isDev) return { ...r, boundaries: f.reviews++ ? [] : [second, probe, third] };
+    if (!isDev)
+      return { ...r, boundaries: f.reviews++ ? again : [{ ...other, ...second.declared }, probe] };
     if (++f.dev === 1)
       return {
         ...r,
         edits: [{ ...r.edits[0], after: r.edits[0].after.replace('a - b', 'a + b') }],
       };
-    feedback.push(body.includes('boundaryFailures'));
+    f.feedback.push(body.includes('boundaryFailures'));
     return {
       ...r,
       edits: [
@@ -290,23 +293,75 @@ test('복합: 결함과 미지원·장애가 함께 나오면 결함은 보완�
   f.hooks.runner = (dir, image, stage) => {
     if (stage.name !== 'boundary') return { ok: true };
     const [first] = input(dir).args;
-    if (first === 5) return { ok: true, refused: 'entry_threw' };
-    if (first === 9) return { ok: false };
-    return {
-      ok: true,
-      observed: fs.readFileSync(join(dir, probe.path), 'utf8').includes('a - b') ? -1 : 3,
-    };
+    const fixed = fs.readFileSync(join(dir, probe.path), 'utf8').includes('a - b');
+    f.order.push(first + (fixed ? '+' : ''));
+    if (first === 5) return (fixed ? replay : undefined)?.() ?? second.run();
+    return { ok: true, observed: fixed ? -1 : 3 };
   };
   const d = await f.run();
-  const c = await f.read();
-  // The reproduced violation reached the repair although other conditions could not run.
-  assert.deepEqual(feedback, [true]);
-  assert.equal(c.usage.boundary_failures, 1);
-  assert.equal(c.usage.boundary_unsupported, 1);
-  assert.equal(c.usage.boundary_environment, 1);
-  assert.equal(c.usage.repairs, 1);
-  assert.equal(c.execution.escalation, undefined);
+  return { f, d, c: await f.read() };
+}
+const kinds = {
+  unsupported: { run: () => ({ ok: true, refused: 'entry_threw' }) },
+  environment: { run: () => ({ ok: false }) },
+  unclear: { run: () => ({ ok: true, observed: 3 }), declared: { kind: 'unclear' } },
+  observed: { run: () => ({ ok: true, observed: 3 }) },
+};
+for (const [name, code, hold, count] of [
+  ['unsupported', 'validation_unavailable', 'entry_threw', 'boundary_unsupported'],
+  ['environment', 'validation_unavailable', undefined, 'boundary_environment'],
+  ['unclear', 'boundary_unverified', 'condition_unresolved', 'boundary_unclear'],
+])
+  test('복합: 결함을 보완한 뒤에도 확인하지 못한 조건은 승인을 막는다 · ' + name, async (t) => {
+    // The review after the repair says nothing about the second condition.
+    const { f, d, c } = await mixed(t, kinds[name], []);
+    assert.deepEqual(f.feedback, [true]);
+    assert.equal(c.usage.boundary_failures, 1);
+    assert(c.usage[count] >= 1);
+    assert.equal(c.usage.repairs, 1);
+    assert.notEqual(d.action, 'queue_merge');
+    assert.equal(c.execution.status, 'needs_human');
+    assert.equal(c.execution.reasonCode, code);
+    assert.equal(c.execution.boundaryHold, hold);
+    assert(!c.evidence.reviewed);
+    // A condition that could run is tried again on the repaired candidate, after the repaired one.
+    if (name !== 'unclear') assert.deepEqual(f.order, ['5', '1', '1+', '5+']);
+    else assert.deepEqual(f.order, ['1', '1+']);
+    // Resuming from the checkpoint neither approves nor asks a model again.
+    const before = JSON.stringify([c.usage, c.execution.reasonCode]);
+    const next = await f.run();
+    const resumed = await f.read();
+    assert.notEqual(next.action, 'queue_merge');
+    assert.equal(JSON.stringify([resumed.usage, resumed.execution.reasonCode]), before);
+    assert.equal(f.dev, 2);
+  });
+test('복합: 확인하지 못한 조건을 다시 선언해도 여전히 실행할 수 없으면 승인하지 않는다', async (t) => {
+  const other = { ...probe, args: '[5,2]', expected: '3' };
+  const { d, c } = await mixed(t, kinds.unsupported, [other]);
+  assert.notEqual(d.action, 'queue_merge');
+  assert.equal(c.execution.status, 'needs_human');
+});
+test('복합: 보완한 후보에서 실행되면 두 조건을 모두 확인한 뒤 승인한다', async (t) => {
+  // The environment recovers: the condition that could not run is replayed and holds.
+  const ok = () => ({ ok: true, observed: 3 });
+  for (const kind of ['unsupported', 'environment']) {
+    const { f, d, c } = await mixed(t, kinds[kind], [], ok);
+    assert.equal(d.action, 'queue_merge', kind + ' ' + d.reason);
+    assert.deepEqual(f.order, ['5', '1', '1+', '5+'], kind);
+    assert.equal(c.usage.boundary_failures, 1);
+  }
+  // Both observed from the start: replayed on the repaired candidate as before.
+  const { f, d } = await mixed(t, kinds.observed, []);
   assert.equal(d.action, 'queue_merge', d.reason);
+  assert.deepEqual(f.order, ['5', '1', '5+', '1+']);
+});
+test('복합: 불명확했던 조건은 이후 리뷰가 검증할 수 있게 다시 선언하면 풀린다', async (t) => {
+  const other = { ...probe, args: '[5,2]', expected: '3' };
+  const { f, d, c } = await mixed(t, kinds.unclear, [other]);
+  assert.equal(d.action, 'queue_merge', d.reason);
+  assert.deepEqual(f.order, ['1', '1+', '5+']);
+  assert.equal(c.usage.boundary_unclear, 1);
+  assert.equal(c.execution.boundaryHold, undefined);
 });
 test('복합: 누적 검사에서도 실행할 수 없는 조건이 재현된 회귀를 가리지 않는다', async (t) => {
   const second = { ...probe, args: '[5,2]', expected: '3' };

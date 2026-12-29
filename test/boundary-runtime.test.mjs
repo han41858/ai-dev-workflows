@@ -432,3 +432,95 @@ test('TSX는 승인된 실행기가 있을 때만 격리 검사 대상이다', (
   assert.throws(() => run(config(t, null), 'src/view.tsx'), { code: 'boundary_unverified' });
   assert.throws(() => run(config(t), 'src/view.d.ts'), { code: 'boundary_unverified' });
 });
+
+test(
+  'Docker에서 함수 안에서 찾은 패키지가 없었던 호출은 기본 환경의 결과로 확정하지 않는다',
+  docker,
+  (t) => {
+    const d = project(t),
+      c = config(t);
+    const plain = config(t, null);
+    c.image = approvedImage(c.image);
+    fs.writeFileSync(
+      join(d, 'src/inner.ts'),
+      `export async function good(n: number): Promise<string> {
+  const { pad } = await import('left-lib');
+  return pad(n, 4);
+}
+export async function guarded(n: number): Promise<string> {
+  try {
+    const { pad } = await import('left-lib');
+    return pad(n, 4);
+  } catch {
+    return String(n);
+  }
+}
+// Wrong only where the package exists. Without it the built-in path gives the expected text.
+export async function wrong(n: number): Promise<string> {
+  try {
+    const { pad } = await import('left-lib');
+    return pad(n, 5);
+  } catch {
+    return String(n).padStart(4, '0');
+  }
+}
+export async function optional(n: number): Promise<string> {
+  try {
+    await import('not-installed-anywhere');
+    return 'present';
+  } catch {
+    return 'absent' + n;
+  }
+}
+export function broken(): never {
+  throw new Error('plain failure');
+}
+`,
+    );
+    const trace = {};
+    const seen = (entry) => [
+      observe(d, c, 'src/inner.ts', entry, [42], undefined, trace),
+      trace.environment,
+    ];
+    assert.deepEqual(seen('good'), ['0042', 'project']);
+    assert.deepEqual(seen('guarded'), ['0042', 'project']);
+    // The default Node would have returned 0042 and hidden the defect.
+    assert.deepEqual(seen('wrong'), ['00042', 'project']);
+    // The approved environment is authoritative: a package absent there too is the project's own.
+    assert.deepEqual(seen('optional'), ['absent42', 'project']);
+    // Without an approved environment such a result is no evidence either way.
+    for (const entry of ['good', 'guarded', 'wrong', 'optional'])
+      assert.throws(() => observe(d, plain, 'src/inner.ts', entry, [42]), {
+        code: 'validation_unavailable',
+        detail: 'module_not_found',
+        environment: 'node',
+      });
+    // An ordinary exception is still not retried elsewhere.
+    assert.throws(() => observe(d, c, 'src/inner.ts', 'broken', []), {
+      code: 'validation_unavailable',
+      detail: 'entry_threw',
+      environment: 'node',
+    });
+  },
+);
+
+test('지정한 보호 파일이 없으면 실행기의 기본 설정으로 대체하지 않고 보류한다', (t) => {
+  const d = project(t),
+    c = config(t);
+  const calls = [];
+  const runner = (dir, _image, stage) => {
+    calls.push(stage.name);
+    return stage.name === 'boundary'
+      ? { ok: true, refused: 'module_not_found' }
+      : { ok: true, observed: '0042' };
+  };
+  assert.equal(observe(d, c, 'src/aliased.ts', 'label', [21], runner), '0042');
+  fs.rmSync(join(d, 'tsconfig.json'));
+  calls.length = 0;
+  assert.throws(() => observe(d, c, 'src/aliased.ts', 'label', [21], runner), {
+    code: 'validation_unavailable',
+    detail: 'config_missing',
+    environment: 'project',
+  });
+  assert.deepEqual(calls, ['boundary']);
+});
