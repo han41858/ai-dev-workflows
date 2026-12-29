@@ -4,7 +4,7 @@ import { observe, type Snapshot, type Runner } from './workspace.ts';
 import type { Json } from './github/client.ts';
 
 export const boundaryGuide =
-  '시간 전환·비동기·상태 전이·데이터 변환 등 변경분의 필수 고위험 경계를 이슈 본문과 대조해 boundaries에 최대 3건 쓰세요. 저위험이면 []입니다. requirement는 본문의 정확한 연속 인용, entry는 공개 함수 이름, args는 JSON 인수 배열 문자열, expected는 반환값의 JSON 문자열입니다. 기존 검사에서 확인한 경우 kind=covered, check는 통과한 검사 이름, path와 line은 함수명과 단언을 포함한 테스트 위치입니다. 미검증이면 kind=probe, check는 빈 문자열, path와 line은 변경된 JS 모듈 위치입니다. 엔진은 외부 의존성 없는 함수(비동기 포함)만 격리 호출합니다. 계약·근거가 불명확하거나 지원 불가·상한 초과면 unclear로 보류하고 미사용 필드는 빈 문자열 또는 0으로 두세요. 명령·코드·비밀을 넣지 마세요.\n';
+  '시간 전환·비동기·상태 전이·데이터 변환 등 변경분의 필수 고위험 경계를 이슈 본문과 대조해 boundaries에 최대 3건 쓰세요. 저위험이면 []입니다. requirement는 본문의 정확한 연속 인용, entry는 공개 함수 이름, args는 JSON 인수 배열 문자열, expected는 반환값의 JSON 문자열입니다. 기존 검사에서 확인한 경우 kind=covered, check는 통과한 검사 이름, path와 line은 단일 행의 test 또는 it에서 직접 호출하는 단언 위치입니다. 실행 여부가 불명확하면 covered를 쓰지 마세요. 미검증이면 kind=probe, check는 빈 문자열, path와 line은 변경된 JS 모듈 위치입니다. 엔진은 외부 의존성 없는 함수(비동기 포함)만 격리 호출합니다. 계약·근거가 불명확하거나 지원 불가·상한 초과면 unclear로 보류하고 미사용 필드는 빈 문자열 또는 0으로 두세요. 명령·코드·비밀을 넣지 마세요.\n';
 export type Probe = {
   path: string;
   line: number;
@@ -125,13 +125,14 @@ function matchesAssertion(source: string, entry: string, args: unknown[], expect
   const call = entry + '(' + input + ')';
   if (source.length > 2048) return false;
   const compact = source.replace(/\s+(?=(?:[^"]*"[^"]*")*[^"]*$)/g, '');
-  return (
-    !/^\s*(?:\/|\*)/.test(source) &&
-    [
-      'assert.equal(' + call + ',' + value + ')',
-      'assert.strictEqual(' + call + ',' + value + ')',
-      'assert.deepStrictEqual(' + call + ',' + value + ')',
-      'expect(' + call + ').toEqual(' + value + ')',
-    ].some((x) => compact.includes(x))
-  );
+  // Accept only an entire, direct test declaration. A substring can be a comment,
+  // example, disabled test or an assertion inside a conditional.
+  const match = /^(?:test|it)\((?:'[^'\\]*'|"[^"\\]*"),\(\)=>(.+)\);?$/.exec(compact);
+  if (!match) return false;
+  return [
+    'assert.equal(' + call + ',' + value + ')',
+    'assert.strictEqual(' + call + ',' + value + ')',
+    'assert.deepStrictEqual(' + call + ',' + value + ')',
+    'expect(' + call + ').toEqual(' + value + ')',
+  ].some((x) => match[1] === x || match[1] === '{' + x + ';}' || match[1] === '{' + x + '}');
 }

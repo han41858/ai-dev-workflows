@@ -139,3 +139,42 @@ test(
       assert.throws(() => run(entry), { code: 'validation_unavailable' });
   },
 );
+test('형식 교정에서 필수 경계 선언을 제거해도 승인하지 않는다', async (t) => {
+  const f = prepare(t, []);
+  let first = true;
+  f.local.respond = (dev, r) => {
+    if (dev) return r;
+    if (first) {
+      first = false;
+      return { ...r, summary: '', boundaries: [probe] };
+    }
+    return { ...r, boundaries: [] };
+  };
+  await f.run();
+  assert(!(await f.read()).evidence.reviewed);
+});
+test('문자열 안의 단언과 비활성 테스트는 검사 근거가 될 수 없다', async (t) => {
+  const { verifyBoundaries } = await import('../src/boundary.ts');
+  const f = prepare(t, []);
+  for (const text of [
+    "const example='assert.equal(subtract(1,2),-1)';",
+    "test.skip('off',()=>assert.equal(subtract(1,2),-1));",
+    'if(false)assert.equal(subtract(1,2),-1);',
+  ]) {
+    assert.throws(
+      () =>
+        verifyBoundaries(
+          {
+            boundaries: [
+              { ...probe, line: 1, kind: 'covered', path: 'test/sum.test.mjs', check: 'test' },
+            ],
+          },
+          {},
+          f.rt.config,
+          { reviewText: () => text },
+          probe.requirement,
+        ),
+      { code: 'boundary_unverified' },
+    );
+  }
+});
