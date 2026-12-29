@@ -678,6 +678,7 @@ export class Development {
         result.status === 'pass' && reviewed.draft ? 'review' : undefined,
       );
       const required: Probe[] = [];
+      const outcome: { open?: string[]; answered?: string[] } = {};
       const failures =
         c.boundaryChecks === true
           ? verifyBoundaries(
@@ -689,9 +690,13 @@ export class Development {
               this.hooks.runner,
               required,
               this.replayed?.scope === s.validated ? this.replayed?.probes : undefined,
+              outcome,
             )
           : [];
-      remember(s, ctx.rt.key, c, this.work, required);
+      remember(s, ctx.rt.key, c, this.work, required, {
+        ...outcome,
+        passed: result.status === 'pass',
+      });
       recordReview(ctx, result, this.work);
       if (result.status === 'pass') {
         if (old)

@@ -138,7 +138,7 @@ const declared = (change = {}) => ({
 });
 // Answers as the isolated runs would: the copy fails only when the assertion is live.
 const subject = { path: 'test/calc.test.ts', specifier: '../src/calc.ts', module: 'src/calc.ts' };
-function scripted(t, files, { effective = true, observed = -1 } = {}) {
+function scripted(t, files, { effective = true, observed = -1, callable = false } = {}) {
   const c = fixture(t).rt.config;
   const d = fs.mkdtempSync(join(tmpdir(), 'evidence-'));
   t.after(() => fs.rmSync(d, { recursive: true, force: true }));
@@ -150,7 +150,8 @@ function scripted(t, files, { effective = true, observed = -1 } = {}) {
   const runner = (dir, _image, stage) => {
     const input = JSON.parse(fs.readFileSync(join(dir, '.probe.json'), 'utf8'));
     calls.push(stage.name + ':' + input.path + (input.entry ? '#' + input.entry : ''));
-    if (stage.name === 'boundary') return { ok: true, observed };
+    if (stage.name === 'boundary')
+      return callable ? { ok: true, observed } : { ok: true, refused: 'entry_threw' };
     const copy = input.sentinel !== undefined;
     calls[calls.length - 1] += copy ? '*' : '';
     if (copy) {
@@ -178,45 +179,59 @@ function scripted(t, files, { effective = true, observed = -1 } = {}) {
   };
   return { run, calls, c, d };
 }
-test('단언이 판정에 반영되면 직접 호출을 생략하고 아니면 같은 입력을 직접 호출한다', (t) => {
+test('직접 호출이 되면 그 결과로 판정하고 호출할 수 없을 때만 기존 테스트를 실행한다', (t) => {
   const files = { 'src/calc.ts': calc, 'test/calc.test.ts': live };
-  let x = scripted(t, files);
+  // One direct call decides. The test is not run at all.
+  let x = scripted(t, files, { callable: true });
   let { s, r } = x.run([declared(), declared()]);
-  // Two runs of the test and no call of the function. A repeated declaration is not run again.
-  assert.deepEqual(x.calls, ['evidence:test/calc.test.ts', 'evidence:test/calc.test.ts*']);
+  assert.deepEqual(x.calls, ['boundary:src/calc.ts#sub']);
   assert.deepEqual(
-    [s.counts.boundary_evidence, s.counts.boundary_covered, s.counts.boundary_checks],
-    [2, 2, undefined],
+    [s.counts.boundary_checks, s.counts.boundary_evidence, s.counts.boundary_covered],
+    [1, undefined, undefined],
   );
-  assert.equal(s.boundaryProof.covered, 2);
   assert.equal(r.status, 'pass');
-  assert.equal(typeof s.counts.boundary_ms, 'number');
-
-  // The copy still passes: skipped, not reached, swallowed or not awaited. The function is called.
-  x = scripted(t, files, { effective: false });
-  ({ s, r } = x.run([declared()]));
-  assert.deepEqual(x.calls, [
-    'evidence:test/calc.test.ts',
-    'evidence:test/calc.test.ts*',
-    'boundary:src/calc.ts#sub',
-  ]);
-  assert.deepEqual(
-    [s.counts.boundary_evidence, s.counts.boundary_covered, s.counts.boundary_checks],
-    [2, undefined, 1],
-  );
-  assert.equal(s.boundaryProof.covered, 0);
-  assert.equal(r.status, 'pass');
-  // That call decides: a wrong result is a reproduced violation, whatever the test file says.
-  x = scripted(t, files, { effective: false, observed: 3 });
+  // A wrong result is a reproduced violation, whatever the test file says.
+  x = scripted(t, files, { callable: true, observed: 3 });
   const wrong = x.run([declared()]);
   assert.equal(wrong.r.status, 'changes_requested');
-  assert.equal(wrong.failed.length, 1);
   assert.deepEqual(
     { path: wrong.failed[0].path, entry: wrong.failed[0].entry },
     { path: 'src/calc.ts', entry: 'sub' },
   );
+  assert.deepEqual(x.calls, ['boundary:src/calc.ts#sub']);
+
+  // The function cannot be called in isolation: the test's own run is the evidence.
+  x = scripted(t, files);
+  ({ s, r } = x.run([declared(), declared()]));
+  assert.deepEqual(x.calls, [
+    'boundary:src/calc.ts#sub',
+    'evidence:test/calc.test.ts',
+    'evidence:test/calc.test.ts*',
+  ]);
+  assert.deepEqual(
+    [
+      s.counts.boundary_checks,
+      s.counts.boundary_unsupported,
+      s.counts.boundary_evidence,
+      s.counts.boundary_covered,
+      s.counts.boundary_failures,
+    ],
+    [1, 1, 2, 1, undefined],
+  );
+  assert.equal(s.boundaryProof.covered, 1);
+  assert.equal(s.boundaryProof.checks, 0);
+  assert.equal(r.status, 'pass');
+  assert.equal(typeof s.counts.boundary_evidence_ms, 'number');
+
+  // Neither works: skipped, not reached, swallowed or not awaited. Approval is blocked.
+  x = scripted(t, files, { effective: false });
+  assert.throws(() => x.run([declared()]), {
+    code: 'validation_unavailable',
+    detail: 'entry_threw',
+  });
+  assert.equal(x.calls.length, 3);
 });
-test('다른 입력·기대값·함수와 텍스트뿐인 단언은 테스트 실행 없이 직접 호출로 넘긴다', (t) => {
+test('다른 입력·기대값·함수와 텍스트뿐인 단언은 테스트를 실행하지 않는다', (t) => {
   for (const [body, change] of [
     // The file asserts another input or another expectation than the one declared.
     ["test('x', () => {\n  assert.equal(sub(2, 1), 1);\n});\n", {}],
@@ -225,18 +240,23 @@ test('다른 입력·기대값·함수와 텍스트뿐인 단언은 테스트 �
     ["test('x', () => {\n  const s = 'assert.equal(sub(1, 2), -1)';\n});\n", {}],
     ["test('x', () => {\n  assert.notEqual(sub(1, 2), -1);\n});\n", {}],
   ]) {
-    const x = scripted(t, { 'src/calc.ts': calc, 'test/calc.test.ts': suite(body) });
+    const files = { 'src/calc.ts': calc, 'test/calc.test.ts': suite(body) };
+    let x = scripted(t, files, { callable: true });
     const { s } = x.run([declared(change)]);
     assert.deepEqual(x.calls, ['boundary:src/calc.ts#sub'], body);
     assert.equal(s.counts.boundary_evidence, undefined);
     assert.equal(s.boundaryProof.covered, 0);
+    // Without a matching assertion there is nothing to fall back on.
+    x = scripted(t, files);
+    assert.throws(() => x.run([declared(change)]), { code: 'validation_unavailable' }, body);
+    assert.deepEqual(x.calls, ['boundary:src/calc.ts#sub'], body);
   }
   // An alias is called by its exported name.
   const aliased = live.replace('{ sub }', '{ subtract as sub }');
   const x = scripted(
     t,
     { 'src/calc.ts': calc.replace('sub =', 'subtract ='), 'test/calc.test.ts': aliased },
-    { effective: false },
+    { callable: true },
   );
   x.run([declared()]);
   assert.equal(x.calls.at(-1), 'boundary:src/calc.ts#subtract');
@@ -280,7 +300,7 @@ test('후보가 바뀌면 이전 HEAD의 근거를 쓰지 않고 다시 실행�
   assert.equal(s.boundaryProof.covered, 1);
   // The same candidate reviewed again is still run: only what this review observed counts.
   x.run([declared()], s);
-  assert.equal(x.calls.length, 4);
+  assert.equal(x.calls.length, 6);
   assert.equal(s.boundaryProof.covered, 2);
   s.head = 'c'.repeat(40);
   const work = { ...x };
@@ -445,31 +465,46 @@ const example = {
 const written = (body) =>
   "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { subtract } from '../src/sum.mjs';\n" +
   body;
-test('Docker 전체 흐름에서 실행된 단언은 직접 호출 없이 승인한다', docker, async (t) => {
-  const f = flow(t);
-  f.local.respond = (isDev, r) =>
-    isDev
-      ? {
-          ...r,
-          edits: [
-            ...r.edits,
-            add(
-              'subtract.test.mjs',
-              written("test('뺄셈', () => {\n  assert.equal(subtract(1, 2), -1);\n});\n"),
-            ),
-          ],
-        }
-      : { ...r, boundaries: [example] };
-  const d = await f.run();
-  const c = await f.read();
-  assert.equal(d.action, 'queue_merge', d.reason);
-  assert.deepEqual(
-    [c.usage.boundary_evidence, c.usage.boundary_covered, c.usage.boundary_checks],
-    [2, 1, undefined],
-  );
-  assert.equal(c.execution.boundaryProof.covered, 1);
-  assert.equal(c.evidence.reviewed, c.evidence.validated);
-});
+test(
+  'Docker 전체 흐름에서 직접 호출할 수 없는 함수는 테스트의 단언으로 확인해 승인한다',
+  docker,
+  async (t) => {
+    const f = flow(t);
+    // The function works only after a setup that the test performs.
+    const guarded =
+      'a + b;\nexport const subtract = (a, b) => {\n  if (!globalThis.calcReady) throw new Error("setup");\n  return a - b;\n};';
+    f.local.respond = (isDev, r) =>
+      isDev
+        ? {
+            ...r,
+            edits: [
+              { ...r.edits[0], after: guarded },
+              add(
+                'subtract.test.mjs',
+                written(
+                  "globalThis.calcReady = true;\ntest('뺄셈', () => assert.equal(subtract(1, 2), -1));\n",
+                ),
+              ),
+            ],
+          }
+        : { ...r, boundaries: [example] };
+    const d = await f.run();
+    const c = await f.read();
+    assert.equal(d.action, 'queue_merge', d.reason);
+    assert.deepEqual(
+      [
+        c.usage.boundary_checks,
+        c.usage.boundary_unsupported,
+        c.usage.boundary_evidence,
+        c.usage.boundary_covered,
+        c.usage.boundary_failures,
+      ],
+      [1, 1, 2, 1, undefined],
+    );
+    assert.equal(c.execution.boundaryProof.covered, 1);
+    assert.equal(c.evidence.reviewed, c.evidence.validated);
+  },
+);
 test(
   'Docker 전체 흐름에서 건너뛴 테스트는 직접 호출로 확인하고 위반이면 보완한다',
   docker,
@@ -591,6 +626,6 @@ test('한 import에 답할 수 있는 파일이 여럿이면 임의로 고르지
   assert.deepEqual(x.calls, []);
   // With one answer the same declaration proceeds.
   const { 'src/calc.js': _, ...single } = files;
-  const y = scripted(t, single);
+  const y = scripted(t, single, { callable: true });
   assert.doesNotThrow(() => y.run([declared()]));
 });

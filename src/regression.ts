@@ -4,6 +4,7 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { exercise, type Probe } from './boundary.ts';
 import { approved, open, seal } from './repair-context.ts';
+import { boundaryHolds } from './boundary-reasons.ts';
 import { allowed, hash, Halt, proof, requireThat, type Policy, type State } from './policy.ts';
 import { regularFiles } from './tree.ts';
 import { docker, type Runner, type Snapshot } from './workspace.ts';
@@ -12,6 +13,9 @@ type History = {
   scope: string;
   suites: { head: string; digest: string }[];
   probes: Probe[];
+  // Conditions a review of an earlier candidate declared without a usable check, by digest of
+  // function and input. '' stands for one that names neither, which only a person can settle.
+  open?: string[];
 };
 function history(s: State, key: string): History {
   if (!s.regressions) return { scope: s.scope, suites: [], probes: [] };
@@ -35,7 +39,14 @@ function suite(dir: string, c: Policy) {
   );
   return { paths, digest };
 }
-export function remember(s: State, key: string, c: Policy, work: Snapshot, required: Probe[]) {
+export function remember(
+  s: State,
+  key: string,
+  c: Policy,
+  work: Snapshot,
+  required: Probe[],
+  review: { open?: string[]; answered?: string[]; passed?: boolean } = {},
+) {
   requireThat(
     s.head && s.base && s.validated === proof(s.base, s.head),
     'candidate_changed',
@@ -60,7 +71,20 @@ export function remember(s: State, key: string, c: Policy, work: Snapshot, requi
       );
     else h.probes.push(probe);
   }
-  if (!h.suites.length && !h.probes.length) return;
+  // Only the same function and input answers a condition. Another input does not, however many
+  // of them pass, and neither does repairing another defect or a review that says nothing.
+  const answered = new Set(review.answered);
+  const left = [...new Set([...(h.open ?? []), ...(review.open ?? [])])].filter(
+    (id) => !id || !answered.has(id),
+  );
+  // Beyond the stored limit the conditions are no longer told apart.
+  if (left.length) h.open = left.length > 12 ? [''] : left;
+  else delete h.open;
+  if (h.open && review.passed)
+    throw Object.assign(new Halt('boundary_unverified', boundaryHolds.condition_unresolved), {
+      detail: 'condition_unresolved',
+    });
+  if (!h.suites.length && !h.probes.length && !h.open) return;
   const data = seal(key, s, 'regression', h);
   requireThat(
     data.length <= 10000,
@@ -138,9 +162,24 @@ export function replay(
       }
     });
   }
+  // Run every stored condition. A reproduced regression must reach the repair even when
+  // another condition cannot run on this candidate.
+  let broken = false;
+  let unavailable: unknown;
   for (const p of h.probes) {
-    if (!exercise(candidate, c, s, p, runner)) failed();
+    try {
+      if (!exercise(candidate, c, s, p, runner)) broken = true;
+    } catch (error) {
+      if (
+        !(error instanceof Halt) ||
+        !['validation_timeout', 'validation_unavailable'].includes(error.code)
+      )
+        throw error;
+      unavailable ??= error;
+    }
   }
+  if (broken) failed();
+  if (unavailable) throw unavailable;
   return h.probes;
 }
 

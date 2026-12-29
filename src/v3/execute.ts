@@ -1,3 +1,4 @@
+import { boundaryDetail } from '../boundary-reasons.ts';
 import { ciScopeId, contract, grant } from '../repair-context.ts';
 import {
   collectCiEvidence,
@@ -150,6 +151,7 @@ class IssueSession extends Session {
     delete s.failureKind;
     delete s.reasonCode;
     delete s.reasonDetailCode;
+    delete s.boundaryHold;
     delete s.reason;
     delete s.model;
   }
@@ -572,6 +574,7 @@ async function advance(rt: Execution, stage: Stage, hooks: Hooks, book: Checkpoi
       const halt = error instanceof Halt;
       const code = halt || error instanceof GithubUnavailable ? error.code : 'execution_error';
       s.reasonDetailCode = error instanceof ModelHold ? error.reasonDetailCode : undefined;
+      s.boundaryHold = boundaryDetail(error);
       s.status = halt && code === 'stopped' ? 'stopped' : halt ? 'needs_human' : 'failed';
       s.reasonCode = code;
       s.failureKind = failureKind(error, code, s.phase);

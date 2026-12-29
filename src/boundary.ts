@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { allowed, Halt, type State, type Policy } from './policy.ts';
 import { randomUUID } from 'node:crypto';
@@ -10,6 +11,8 @@ import {
   type ProbeEnvironment,
 } from './workspace.ts';
 import { assertion, candidates, imported } from './boundary-evidence.ts';
+import { boundaryHolds, type BoundaryHold } from './boundary-reasons.ts';
+export { boundaryHolds };
 import type { Json } from './github/client.ts';
 
 // One instruction per approved environment, so that it never names a case as both
@@ -54,9 +57,23 @@ function quoted(body: string | undefined, requirement: string) {
   const wanted = flat(requirement);
   return !!wanted && !!body && flat(body).includes(wanted);
 }
-function deny(): never {
-  throw new Halt('boundary_unverified', '필수 경계 조건이나 검사 근거가 불명확합니다.');
+function deny(detail: BoundaryHold = 'declaration_invalid'): never {
+  throw Object.assign(new Halt('boundary_unverified', boundaryHolds[detail]), { detail });
 }
+// A fault of the environment itself, as opposed to a target this environment cannot run.
+const faults = ['environment_failed'];
+type Refused = Halt & { detail?: string; environment?: ProbeEnvironment };
+function unsupported(error: unknown): error is Refused {
+  return (
+    error instanceof Halt &&
+    error.code === 'validation_unavailable' &&
+    'detail' in error &&
+    !faults.includes(String(error.detail))
+  );
+}
+const add = (n: State['counts'], key: string, by = 1) => {
+  n[key] = (n[key] ?? 0) + by;
+};
 function parse(raw: string) {
   try {
     return JSON.parse(raw, (_, v) => {
@@ -69,28 +86,32 @@ function parse(raw: string) {
 }
 export function exercise(dir: string, c: Policy, s: State, p: Probe, runner?: Runner) {
   const n = s.counts;
-  n.boundary_checks = (n.boundary_checks ?? 0) + 1;
+  add(n, 'boundary_checks');
   n.boundary_calls = 0;
   const start = Date.now();
+  const trace: { environment?: ProbeEnvironment } = {};
   try {
-    const trace: { environment?: ProbeEnvironment } = {};
-    let observed;
-    try {
-      observed = observe(dir, c, p.path, p.entry, p.args, runner, trace);
-    } finally {
-      // The default Node could not load the module, so the approved project environment ran it.
-      if (trace.environment === 'project') n.boundary_project = (n.boundary_project ?? 0) + 1;
-    }
+    const observed = observe(dir, c, p.path, p.entry, p.args, runner, trace);
     const ok = isDeepStrictEqual(observed, p.expected);
-    if (!ok) n.boundary_failures = (n.boundary_failures ?? 0) + 1;
+    if (!ok) {
+      add(n, 'boundary_failures');
+      if (trace.environment === 'project') add(n, 'boundary_project_failures');
+    }
     return ok;
   } catch (error) {
-    // The module could not be loaded or called here. That is not a reproduced defect.
-    if (error instanceof Halt && 'detail' in error)
-      n.boundary_unsupported = (n.boundary_unsupported ?? 0) + 1;
+    // Neither outcome is a reproduced defect. A target that cannot be loaded or called here
+    // differs from an environment that did not work: only the latter may recover by itself.
+    if (unsupported(error)) add(n, 'boundary_unsupported');
+    else if (error instanceof Halt) add(n, 'boundary_environment');
     throw error;
   } finally {
-    n.boundary_ms = (n.boundary_ms ?? 0) + Date.now() - start;
+    const ms = Date.now() - start;
+    add(n, 'boundary_ms', ms);
+    // The default Node could not load the module, so the approved project environment ran it.
+    if (trace.environment === 'project') {
+      add(n, 'boundary_project');
+      add(n, 'boundary_project_ms', ms);
+    }
   }
 }
 // An existing assertion counts only when the engine sees it decide the test. The file must pass
@@ -111,12 +132,12 @@ export function witnessed(
   const n = s.counts;
   const start = Date.now();
   const run = (replaced?: { text: string; sentinel: string; actual: unknown }) => {
-    n.boundary_evidence = (n.boundary_evidence ?? 0) + 1;
+    add(n, 'boundary_evidence');
     const trace: { environment?: ProbeEnvironment } = {};
     try {
       return witness(dir, c, test, replaced, runner, trace);
     } finally {
-      if (trace.environment === 'project') n.boundary_project = (n.boundary_project ?? 0) + 1;
+      if (trace.environment === 'project') add(n, 'boundary_project');
     }
   };
   try {
@@ -138,9 +159,17 @@ export function witnessed(
       return false;
     throw error;
   } finally {
-    n.boundary_ms = (n.boundary_ms ?? 0) + Date.now() - start;
+    const ms = Date.now() - start;
+    add(n, 'boundary_ms', ms);
+    add(n, 'boundary_evidence_ms', ms);
   }
 }
+type Declared = Probe & {
+  // An assertion of an existing test that may stand in when the function cannot be called here.
+  test?: { at: Witnessed; text: string; expected: [number, number] };
+};
+// Stored with the approval, so only a digest: the declaration itself is reviewer text.
+const named = (key: string) => key && createHash('sha256').update(key).digest('hex').slice(0, 16);
 export function verifyBoundaries(
   r: Json,
   s: State,
@@ -150,6 +179,10 @@ export function verifyBoundaries(
   runner?: Runner,
   required: Probe[] = [],
   replayed: readonly Probe[] = [],
+  // What this review leaves for later candidates of the same approval. `open` names each
+  // declaration that could not be turned into a check, by function and input; `answered` names
+  // the ones this review verified. One whose function or input cannot be read is named ''.
+  outcome: { open?: string[]; answered?: string[] } = {},
 ) {
   const failed: Probe[] = [];
   if (r.status === 'needs_human') return failed;
@@ -165,20 +198,27 @@ export function verifyBoundaries(
   s.boundaryProof = proof;
   // Resolve inconsistent reviewer expectations before any code runs.
   const checked = new Map(replayed.map((p) => [JSON.stringify([p.path, p.entry, p.args]), p]));
-  const probes = new Map<string, Probe>();
-  const evidence = new Map<string, boolean>();
+  const probes = new Map<string, Declared>();
   const conflicts = new Set<string>();
   // Run every usable probe first. A reproduced violation must reach the repair even when
   // another declaration is unusable or a later probe cannot run.
-  let unusable = false;
+  let unusable: unknown;
   let unavailable: unknown;
+  const open = new Set<string>();
+  const declared = new Set<string>();
   for (const b of r.boundaries) {
+    let id = '';
     try {
       const { path, line, entry, requirement, kind, check } = b;
+      try {
+        const input = parse(b.args);
+        if (typeof path === 'string' && typeof entry === 'string' && Array.isArray(input))
+          id = JSON.stringify([path, entry, input]);
+      } catch {}
+      // The reviewer could not tie the condition to the issue: a person decides the contract.
+      if (kind === 'unclear' || !quoted(body, requirement)) deny('requirement_unclear');
       if (
-        kind === 'unclear' ||
         JSON.stringify(b).length > 2048 ||
-        !quoted(body, requirement) ||
         !allowed(path, c) ||
         !/^[$a-zA-Z_][$\w]*$/.test(entry) ||
         !Number.isSafeInteger(line) ||
@@ -191,7 +231,7 @@ export function verifyBoundaries(
         expected = parse(b.expected);
       if (!Array.isArray(args)) deny();
       const jsx = !!c.boundaryRuntime?.import;
-      let target = { path, line, entry };
+      let target: Omit<Declared, 'args' | 'expected'> = { path, line, entry };
       if (kind === 'covered') {
         if (
           !c.checks.some((x) => x.name === check) ||
@@ -210,30 +250,23 @@ export function verifyBoundaries(
         const module = found.length === 1 && allowed(found[0], c) ? found[0] : undefined;
         if (!source || !module || work.reviewText(base, module) === work.reviewText(head, module))
           deny();
+        // One direct call is cheaper than running the test twice, so the call comes first.
+        // The assertion is consulted only when the function cannot be called in isolation.
         const stated = assertion(text, line, entry, args, expected);
-        // The same declaration on the same candidate is not run twice.
-        const id = JSON.stringify([path, line, entry, args, expected]);
-        if (stated && !evidence.has(id))
-          evidence.set(
-            id,
-            witnessed(
-              work.dir,
-              c,
-              s,
-              { path, specifier: source.specifier, module },
-              text,
-              stated.expected,
-              expected,
-              runner,
-            ),
-          );
-        if (stated && evidence.get(id)) {
-          proof.covered++;
-          s.counts.boundary_covered = (s.counts.boundary_covered ?? 0) + 1;
-          continue;
-        }
-        // Not enough evidence: call the imported function with the same input instead.
-        target = { path: module, line: 1, entry: source.name };
+        target = {
+          path: module,
+          line: 1,
+          entry: source.name,
+          ...(stated
+            ? {
+                test: {
+                  at: { path, specifier: source.specifier, module },
+                  text,
+                  expected: stated.expected,
+                },
+              }
+            : {}),
+        };
       } else if (kind !== 'probe' || check) deny();
       if (
         !probeTarget(target.path, jsx) ||
@@ -241,17 +274,33 @@ export function verifyBoundaries(
       )
         deny();
       const key = JSON.stringify([target.path, target.entry, args]);
+      id = key;
+      declared.add(key);
       const prior = checked.get(key) ?? probes.get(key);
       if (prior && !isDeepStrictEqual(prior.expected, expected)) conflicts.add(key);
       else if (!prior) probes.set(key, { ...target, args, expected });
+      else if (target.test && !('test' in prior && prior.test))
+        probes.set(key, { ...prior, ...target });
     } catch (error) {
       if (!(error instanceof Halt) || error.code !== 'boundary_unverified') throw error;
-      unusable = true;
+      add(s.counts, 'boundary_unclear');
+      unusable ??= error;
+      open.add(id);
       continue;
     }
   }
-  if (conflicts.size) unusable = true;
-  for (const [key, p] of probes) {
+  for (const key of conflicts) open.add(key);
+  if (conflicts.size) {
+    add(s.counts, 'boundary_unclear', conflicts.size);
+    try {
+      deny('expectation_conflict');
+    } catch (error) {
+      unusable ??= error;
+    }
+  }
+  const unrun: Probe[] = [];
+  for (const [key, declaration] of probes) {
+    const { test, ...p } = declaration;
     if (conflicts.has(key)) continue;
     proof.checks++;
     let ok;
@@ -264,7 +313,18 @@ export function verifyBoundaries(
         !['validation_timeout', 'validation_unavailable'].includes(error.code)
       )
         throw error;
+      // The function cannot be called here, yet an existing test may run it in its own setup.
+      if (
+        test &&
+        unsupported(error) &&
+        witnessed(work.dir, c, s, test.at, test.text, test.expected, p.expected, runner)
+      ) {
+        proof.covered++;
+        add(s.counts, 'boundary_covered');
+        continue;
+      }
       unavailable ??= error;
+      unrun.push(p);
       continue;
     }
     // Only completed observations establish a replay obligation, including mismatches.
@@ -287,14 +347,20 @@ export function verifyBoundaries(
         fix: 'boundaryFailures에 있는 입력과 기대값을 확인해 구현을 수정하세요.',
       });
   }
-  if (failed.length) return failed;
+  // A reproduced violation goes to the repair first. What stayed unverified is not dropped with
+  // it: a condition that could not run is replayed on the repaired candidate like a verified one,
+  // and a declaration that named no usable check keeps the approval closed until a later review
+  // declares its conditions in a usable form.
+  if (failed.length) {
+    required.push(...unrun);
+    outcome.open = [...open].map(named);
+    return failed;
+  }
   if (unavailable) throw unavailable;
-  if (unusable) deny();
+  if (unusable) throw unusable;
   // The same candidate already broke a contract. Another review alone cannot clear that.
-  if (carried && r.status === 'pass')
-    throw new Halt(
-      'boundary_unverified',
-      '이 후보에서 재현된 경계 위반이 해결되지 않았습니다. 후보를 수정하세요.',
-    );
+  if (carried && r.status === 'pass') deny('violation_unresolved');
+  // Everything declared here ran, was witnessed, or was replayed on this candidate.
+  outcome.answered = [...declared].map(named);
   return failed;
 }

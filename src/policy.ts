@@ -441,6 +441,8 @@ export interface State {
   phase: string;
   reasonCode?: string;
   reasonDetailCode?: ReasonDetailCode;
+  // Why a boundary check ended without a verdict: one of the fixed codes, never free text.
+  boundaryHold?: string;
   reason?: string;
   developer: Agent;
   model?: string;
@@ -696,6 +698,8 @@ export function repairSummary(counts: State['counts'], limits?: Policy['limits']
         (counts.boundary_failures ?? 0) +
         '회 / ' +
         (counts.boundary_unsupported ? '실행 불가 ' + counts.boundary_unsupported + '회 / ' : '') +
+        (counts.boundary_environment ? '환경 장애 ' + counts.boundary_environment + '회 / ' : '') +
+        (counts.boundary_unclear ? '판단 보류 ' + counts.boundary_unclear + '건 / ' : '') +
         (counts.boundary_project ? '프로젝트 환경 ' + counts.boundary_project + '회 / ' : '') +
         (counts.boundary_evidence
           ? '기존 테스트 실행 ' +
