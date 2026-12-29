@@ -296,7 +296,8 @@ async function mixed(t, second, again, replay) {
     const fixed = fs.readFileSync(join(dir, probe.path), 'utf8').includes('a - b');
     f.order.push(first + (fixed ? '+' : ''));
     if (first === 5) return (fixed ? replay : undefined)?.() ?? second.run();
-    return { ok: true, observed: fixed ? -1 : 3 };
+    const [x, y] = input(dir).args;
+    return { ok: true, observed: fixed ? x - y : x + y };
   };
   const d = await f.run();
   return { f, d, c: await f.read() };
@@ -354,6 +355,37 @@ test('복합: 보완한 후보에서 실행되면 두 조건을 모두 확인한
   const { f, d } = await mixed(t, kinds.observed, []);
   assert.equal(d.action, 'queue_merge', d.reason);
   assert.deepEqual(f.order, ['5', '1', '5+', '1+']);
+});
+test('복합: 다른 입력이 통과해도 불명확했던 조건은 풀리지 않는다', async (t) => {
+  // The repair still adds when the first argument is 5. Only the original input can show it.
+  const still = () => ({ ok: true, observed: 7 });
+  const unrelated = { ...probe, args: '[3,2]', expected: '1' };
+  const original = { ...probe, args: '[5,2]', expected: '3' };
+  for (const again of [[unrelated], [unrelated, { ...probe, args: '[4,2]', expected: '2' }]]) {
+    const { f, d, c } = await mixed(t, kinds.unclear, again, still);
+    assert.notEqual(d.action, 'queue_merge');
+    assert.equal(c.execution.reasonCode, 'boundary_unverified');
+    assert.equal(c.execution.boundaryHold, 'condition_unresolved');
+    assert(!c.evidence.reviewed);
+    assert(!f.order.includes('5+'));
+    assert(f.order.includes('3+'));
+  }
+  // Declared again with the original input, the same candidate is caught.
+  const { f, d, c } = await mixed(t, kinds.unclear, [original], still);
+  assert.notEqual(d.action, 'queue_merge');
+  assert(f.order.includes('5+'));
+  assert.equal(c.usage.boundary_failures, 2);
+  assert(!c.evidence.reviewed);
+});
+test('복합: 함수나 입력을 읽을 수 없던 선언은 다른 조건이 통과해도 사람이 판단한다', async (t) => {
+  const original = { ...probe, args: '[5,2]', expected: '3' };
+  const { d, c } = await mixed(
+    t,
+    { run: kinds.observed.run, declared: { kind: 'unclear', args: 'not json' } },
+    [original],
+  );
+  assert.notEqual(d.action, 'queue_merge');
+  assert.equal(c.execution.boundaryHold, 'condition_unresolved');
 });
 test('복합: 불명확했던 조건은 이후 리뷰가 검증할 수 있게 다시 선언하면 풀린다', async (t) => {
   const other = { ...probe, args: '[5,2]', expected: '3' };

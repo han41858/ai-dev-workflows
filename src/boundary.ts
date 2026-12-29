@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { allowed, Halt, type State, type Policy } from './policy.ts';
 import { randomUUID } from 'node:crypto';
@@ -167,6 +168,8 @@ type Declared = Probe & {
   // An assertion of an existing test that may stand in when the function cannot be called here.
   test?: { at: Witnessed; text: string; expected: [number, number] };
 };
+// Stored with the approval, so only a digest: the declaration itself is reviewer text.
+const named = (key: string) => key && createHash('sha256').update(key).digest('hex').slice(0, 16);
 export function verifyBoundaries(
   r: Json,
   s: State,
@@ -176,9 +179,10 @@ export function verifyBoundaries(
   runner?: Runner,
   required: Probe[] = [],
   replayed: readonly Probe[] = [],
-  // What this review leaves for later candidates of the same approval: `open` when a declaration
-  // could not be turned into a check, `settled` when every declaration it made was usable.
-  outcome: { open?: boolean; settled?: boolean } = {},
+  // What this review leaves for later candidates of the same approval. `open` names each
+  // declaration that could not be turned into a check, by function and input; `answered` names
+  // the ones this review verified. One whose function or input cannot be read is named ''.
+  outcome: { open?: string[]; answered?: string[] } = {},
 ) {
   const failed: Probe[] = [];
   if (r.status === 'needs_human') return failed;
@@ -200,9 +204,17 @@ export function verifyBoundaries(
   // another declaration is unusable or a later probe cannot run.
   let unusable: unknown;
   let unavailable: unknown;
+  const open = new Set<string>();
+  const declared = new Set<string>();
   for (const b of r.boundaries) {
+    let id = '';
     try {
       const { path, line, entry, requirement, kind, check } = b;
+      try {
+        const input = parse(b.args);
+        if (typeof path === 'string' && typeof entry === 'string' && Array.isArray(input))
+          id = JSON.stringify([path, entry, input]);
+      } catch {}
       // The reviewer could not tie the condition to the issue: a person decides the contract.
       if (kind === 'unclear' || !quoted(body, requirement)) deny('requirement_unclear');
       if (
@@ -262,6 +274,8 @@ export function verifyBoundaries(
       )
         deny();
       const key = JSON.stringify([target.path, target.entry, args]);
+      id = key;
+      declared.add(key);
       const prior = checked.get(key) ?? probes.get(key);
       if (prior && !isDeepStrictEqual(prior.expected, expected)) conflicts.add(key);
       else if (!prior) probes.set(key, { ...target, args, expected });
@@ -271,9 +285,11 @@ export function verifyBoundaries(
       if (!(error instanceof Halt) || error.code !== 'boundary_unverified') throw error;
       add(s.counts, 'boundary_unclear');
       unusable ??= error;
+      open.add(id);
       continue;
     }
   }
+  for (const key of conflicts) open.add(key);
   if (conflicts.size) {
     add(s.counts, 'boundary_unclear', conflicts.size);
     try {
@@ -337,13 +353,14 @@ export function verifyBoundaries(
   // declares its conditions in a usable form.
   if (failed.length) {
     required.push(...unrun);
-    if (unusable) outcome.open = true;
+    outcome.open = [...open].map(named);
     return failed;
   }
   if (unavailable) throw unavailable;
   if (unusable) throw unusable;
   // The same candidate already broke a contract. Another review alone cannot clear that.
   if (carried && r.status === 'pass') deny('violation_unresolved');
-  outcome.settled = probes.size > 0 || proof.covered > 0;
+  // Everything declared here ran, was witnessed, or was replayed on this candidate.
+  outcome.answered = [...declared].map(named);
   return failed;
 }

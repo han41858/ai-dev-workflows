@@ -13,8 +13,9 @@ type History = {
   scope: string;
   suites: { head: string; digest: string }[];
   probes: Probe[];
-  // A review of an earlier candidate declared a condition that named no usable check.
-  open?: true;
+  // Conditions a review of an earlier candidate declared without a usable check, by digest of
+  // function and input. '' stands for one that names neither, which only a person can settle.
+  open?: string[];
 };
 function history(s: State, key: string): History {
   if (!s.regressions) return { scope: s.scope, suites: [], probes: [] };
@@ -44,7 +45,7 @@ export function remember(
   c: Policy,
   work: Snapshot,
   required: Probe[],
-  review: { open?: boolean; settled?: boolean; passed?: boolean } = {},
+  review: { open?: string[]; answered?: string[]; passed?: boolean } = {},
 ) {
   requireThat(
     s.head && s.base && s.validated === proof(s.base, s.head),
@@ -70,9 +71,15 @@ export function remember(
       );
     else h.probes.push(probe);
   }
-  if (review.open) h.open = true;
-  else if (review.settled) delete h.open;
-  // Repairing another defect does not answer it, and neither does a review that says nothing.
+  // Only the same function and input answers a condition. Another input does not, however many
+  // of them pass, and neither does repairing another defect or a review that says nothing.
+  const answered = new Set(review.answered);
+  const left = [...new Set([...(h.open ?? []), ...(review.open ?? [])])].filter(
+    (id) => !id || !answered.has(id),
+  );
+  // Beyond the stored limit the conditions are no longer told apart.
+  if (left.length) h.open = left.length > 12 ? [''] : left;
+  else delete h.open;
   if (h.open && review.passed)
     throw Object.assign(new Halt('boundary_unverified', boundaryHolds.condition_unresolved), {
       detail: 'condition_unresolved',

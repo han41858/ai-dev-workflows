@@ -1,5 +1,11 @@
 import { boundaryDetail } from '../boundary-reasons.ts';
 import { ciScopeId, contract, grant } from '../repair-context.ts';
+import {
+  collectCiEvidence,
+  contradictsRun,
+  failedJobSources,
+  type FailedJob,
+} from '../ci-diagnosis.ts';
 import { RateLimitError, requireRest } from '../github/rate-limit.ts';
 import { unconditional } from '../github/client.ts';
 import { CheckpointJournal, type Checkpoint } from '../github/checkpoint.ts';
@@ -189,34 +195,33 @@ async function failedCiDetails(ctx: IssueSession) {
     '/actions/runs/' + failed.runId + '/attempts/' + failed.attempt + '/jobs',
     'jobs',
   );
-  const failedJobs = jobs
-    .filter(
-      (job) =>
-        job.head_sha === failed.head &&
-        job.run_attempt === failed.attempt &&
-        job.conclusion === 'failure' &&
-        typeof job.name === 'string',
-    )
-    .slice(0, 8)
-    .map((job) => ({
-      name: job.name.slice(0, 120),
-      steps: (Array.isArray(job.steps) ? job.steps : [])
-        .filter((step: Json) => step.conclusion === 'failure' && typeof step.name === 'string')
-        .slice(0, 8)
-        .map((step: Json) => step.name.slice(0, 120)),
-    }));
+  const run = { ...failed, pr: ctx.s.pullNumber! };
+  // Checked before any charge or model request. A memo does not stand in for a wrong run.
   requireThat(
-    failedJobs.length || ctx.rt.note,
+    !contradictsRun(jobs, run, ctx.repo.repo),
+    'ci_candidate',
+    '실패한 작업이 승인한 CI 실행과 일치하지 않습니다. 최신 실패 실행을 확인하세요.',
+  );
+  const sources = failedJobSources(jobs, run, ctx.repo.repo);
+  requireThat(
+    sources.length || ctx.rt.note,
     'ci_candidate',
     '실패한 작업을 확인할 수 없으면 개발 메모에 실패 요약을 입력하세요.',
   );
-  return { ...failed, failedJobs };
+  // The names are confirmed here. Evidence of the logs is added once the source is ready.
+  const failedJobs: FailedJob[] = sources.map(({ name, steps, timedOut }) => ({
+    name,
+    steps,
+    kind: timedOut ? 'timeout' : 'unknown',
+  }));
+  return { failure: { ...failed, failedJobs }, sources };
 }
 
 async function work(ctx: IssueSession, live: Live, hooks: Hooks) {
   const { action, target } = live.decision;
   const { s, config: c, rt } = ctx;
-  const failure = action === 'repair' ? await failedCiDetails(ctx) : undefined;
+  const failedCI = action === 'repair' ? await failedCiDetails(ctx) : undefined;
+  const failure = failedCI?.failure;
   if (action === 'develop' && rt.developmentAttempt) {
     charge(s, 'manual_development', 1);
     s.manualDevelopment = { source: rt.developmentAttempt, runId: rt.runId };
@@ -271,7 +276,14 @@ async function work(ctx: IssueSession, live: Live, hooks: Hooks) {
         s.summary = 'GitHub 한도 초기화 후 기존 후보를 다시 검증했습니다.';
       }
     }
-    if (failure) {
+    if (failure && failedCI) {
+      // Optional evidence: any failed read leaves the confirmed names and the memo as they were.
+      failure.failedJobs = await collectCiEvidence(
+        ctx.repo,
+        { ...failure, pr: s.pullNumber! },
+        failedCI.sources,
+        dev.readablePaths(),
+      );
       s.lastRepair = { phase: 'ci_repair', reason: 'required_ci_failed', result: 'pending' };
       try {
         await dev.develop('ci_repair', { failedCI: failure });
