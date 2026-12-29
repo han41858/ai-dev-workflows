@@ -82,7 +82,7 @@ jobs:
           set -euo pipefail
           gh api repos/han41858/ai-dev-workflows/rules/branches/main | env -u GH_TOKEN node self/guard.mjs
       - name: 공통 평가 기반 모의 검사
-        run: node --test benchmarks/*.test.ts
+        run: node --test benchmarks/*.test.ts benchmarks/*.test.mjs
       - name: 형식과 두 구성의 격리 검사
         env:
           TEST_DOCKER: '1'
