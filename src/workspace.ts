@@ -29,6 +29,13 @@ const files = (d: string) =>
     });
 const read = (d: string, p: string) =>
   new TextDecoder('utf8', { fatal: true, ignoreBOM: true }).decode(fs.readFileSync(join(d, p)));
+// Text for a lookup only. Binary or undecodable content is withheld instead of failing the turn.
+function plain(d: string, p: string) {
+  try {
+    const text = read(d, p);
+    if (!text.includes('\0')) return text;
+  } catch {}
+}
 export function edit(d: string, edits: Edit[], c: Policy): Changes {
   const result: Changes = new Map(),
     errors: string[] = [];
@@ -111,12 +118,22 @@ export function explorer(
   policy: Policy,
   diff: string,
   review?: { work: Snapshot; head: string; revisionDiff?: string },
+  development = false,
 ) {
   // A filename allowlist for writes must not hide dependencies from the reviewer.
-  const readPolicy = { ...policy, edits: { ...policy.edits, patterns: undefined } };
-  const paths = files(dir)
-    .filter((p) => allowed(p, readPolicy) || p === 'AGENTS.md')
-    .sort();
+  // The development-only registration must not shrink what a reviewer already browses.
+  const readPolicy = {
+    ...policy,
+    developmentReadOnly: undefined,
+    edits: { ...policy.edits, patterns: undefined },
+  };
+  const all = files(dir);
+  const browse = all.filter((p) => allowed(p, readPolicy) || p === 'AGENTS.md');
+  // files() admits regular files only, so a registered path is never a link or reached through one.
+  const readOnly = development
+    ? all.filter((p) => policy.developmentReadOnly?.includes(p) && !browse.includes(p))
+    : [];
+  const paths = [...browse, ...readOnly].sort();
   return (
     name: string,
     {
@@ -133,6 +150,10 @@ export function explorer(
         ? '조회할 수 없습니다.'
         : segment(review.revisionDiff, line, count);
     if (name === 'read_file') {
+      if (readOnly.includes(path)) {
+        const text = plain(dir, path);
+        return text === undefined ? '조회할 수 없습니다.' : segment(text, line, count);
+      }
       if (paths.includes(path)) return segment(read(dir, path), line, count);
       if (review && policy.reviewReadOnly?.includes(path)) {
         const text = review.work.reviewText(review.head, path);
@@ -143,7 +164,11 @@ export function explorer(
     const hits: string[] = [];
     for (const p of paths) {
       if (name === 'list_files') {
-        if (p.toLowerCase().includes(query.toLowerCase())) hits.push(p);
+        if (
+          p.toLowerCase().includes(query.toLowerCase()) &&
+          (!readOnly.includes(p) || plain(dir, p) !== undefined)
+        )
+          hits.push(p);
       } else {
         try {
           const source = read(dir, p);
@@ -263,14 +288,10 @@ export function docker(
         maxBuffer: 4 * 1024 * 1024,
       },
     );
-    const observed = probe ? parseObservation(output) : undefined;
-    return {
-      ok: true,
-      ms: Date.now() - start,
-      diagnosis: '',
-      bytes: output.length,
-      ...(probe ? { observed } : {}),
-    };
+    const probed: { observed?: unknown; refused?: ProbeRefusal } = probe
+      ? parseObservation(output)
+      : {};
+    return { ok: true, ms: Date.now() - start, diagnosis: '', bytes: output.length, ...probed };
   } catch (error) {
     const fail = error as {
       status?: number | null;
@@ -529,6 +550,8 @@ export class Snapshot {
 }
 
 // Only JSON values cross this interface. Keep the expected result outside the container.
+// A module that cannot be loaded or called here is reported by a fixed code, never by its message:
+// the image, the syntax or a dependency may be unsupported without the candidate being wrong.
 const harness = `
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
@@ -537,15 +560,47 @@ const {path,entry,args}=JSON.parse(readFileSync('.probe.json','utf8'));
 const write=process.stdout.write.bind(process.stdout);
 const nonce=randomUUID();
 const stringify=JSON.stringify;
+const has=Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+const codes={
+ ERR_UNKNOWN_FILE_EXTENSION:'runtime_unsupported',
+ ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX:'unsupported_syntax',
+ ERR_INVALID_TYPESCRIPT_SYNTAX:'invalid_syntax',
+ ERR_MODULE_NOT_FOUND:'module_not_found',
+ MODULE_NOT_FOUND:'module_not_found',
+ ERR_UNSUPPORTED_DIR_IMPORT:'module_not_found',
+ ERR_PACKAGE_PATH_NOT_EXPORTED:'module_not_found',
+};
+const refuse=(code)=>{write(nonce+'!'+code+nonce);process.exit(0)};
 write(nonce+'\\n');
-const fn=(await import(pathToFileURL(path).href))[entry];
-const result=await fn(...args);
+let fn;
+try{
+ fn=(await import(pathToFileURL(path).href))[entry];
+}catch(e){
+ const code=e&&typeof e.code==='string'&&has(codes,e.code)?codes[e.code]:undefined;
+ refuse(code??(e instanceof SyntaxError?'invalid_syntax':'load_failed'));
+}
+if(typeof fn!=='function')refuse('entry_missing');
+let result;
+try{result=await fn(...args)}catch{refuse('entry_threw')}
 write(nonce+stringify(result,(_,v)=>{
  if(v===undefined||typeof v==='function'||typeof v==='symbol'||(typeof v==='number'&&!Number.isFinite(v)))throw Error();
  return v;
 })+nonce);
 `;
-function parseObservation(output: Buffer): unknown {
+// Why an isolated call produced no value. None of these alone shows a defect in the candidate.
+export const probeRefusals = [
+  'runtime_unsupported',
+  'unsupported_syntax',
+  'invalid_syntax',
+  'module_not_found',
+  'load_failed',
+  'entry_missing',
+  'entry_threw',
+] as const;
+export type ProbeRefusal = (typeof probeRefusals)[number];
+export function parseObservation(
+  output: Buffer,
+): { observed: unknown } | { refused: ProbeRefusal } {
   const text = output.toString();
   const nonce = /^([0-9a-f-]{36})\n/.exec(text)?.[1];
   // Logs may precede the result. Nothing may follow it: the result ends the output with the marker.
@@ -553,7 +608,14 @@ function parseObservation(output: Buffer): unknown {
   const framed = text.slice(0, -36);
   const at = framed.lastIndexOf(nonce);
   if (at < 37) throw Error();
-  return JSON.parse(framed.slice(at + 36));
+  const value = framed.slice(at + 36);
+  // JSON never starts with this mark, so a refusal cannot be read as a result.
+  if (value.startsWith('!')) {
+    const refused = probeRefusals.find((code) => code === value.slice(1));
+    if (!refused) throw Error();
+    return { refused };
+  }
+  return { observed: JSON.parse(value) };
 }
 export function observe(
   dir: string,
@@ -592,13 +654,24 @@ export function observe(
       false,
       true,
     );
-    if (!r.ok || !('observed' in r) || r.observed === undefined || digest() !== before)
-      throw Error();
+    if (!r.ok || digest() !== before) throw Error();
+    if ('refused' in r && probeRefusals.includes(r.refused as ProbeRefusal))
+      throw Object.assign(Error(), { refused: r.refused });
+    if (!('observed' in r) || r.observed === undefined) throw Error();
     return r.observed;
   } catch (e) {
     if (e instanceof Halt && e.code === 'validation_timeout')
       throw new Halt('validation_timeout', '경계 검사 시간 초과');
-    throw new Halt('validation_unavailable', '격리 경계 검사를 완료할 수 없습니다.');
+    const detail = (e as { refused?: ProbeRefusal }).refused;
+    throw Object.assign(
+      new Halt(
+        'validation_unavailable',
+        detail
+          ? '격리 경계 검사 대상을 이 환경에서 실행할 수 없습니다(' + detail + ').'
+          : '격리 경계 검사를 완료할 수 없습니다.',
+      ),
+      detail ? { detail } : {},
+    );
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

@@ -53,6 +53,7 @@ export interface Policy {
   allow: string[];
   protect: string[];
   reviewReadOnly?: string[];
+  developmentReadOnly?: string[];
   boundaryChecks?: boolean;
   image: string;
   format: Stage;
@@ -239,17 +240,20 @@ export function parsePolicy(raw: string): Policy {
   requireThat(
     c.reviewReadOnly === undefined ||
       (validList(c.reviewReadOnly, 0) &&
-        c.reviewReadOnly.every(
-          (p) =>
-            safeSource(p) &&
-            !/[*?]/.test(p) &&
-            !/(^|\/)(?:id_(?:rsa|dsa|ecdsa|ed25519)|(?:secrets?|credentials)\.(?:json|ya?ml|toml))$/i.test(
-              p,
-            ) &&
-            c.protect.some(matchesPath(p)),
-        )),
+        c.reviewReadOnly.every((p) => exactSource(p) && c.protect.some(matchesPath(p)))),
     'review_read_only',
     '리뷰 전용 파일은 내장 보호 대상이 아닌 protect 아래의 정확한 경로로 지정하세요.',
+  );
+  // Reading must never overlap writing: a registered path has to be outside the editable set.
+  requireThat(
+    c.developmentReadOnly === undefined ||
+      (validList(c.developmentReadOnly, 0) &&
+        c.developmentReadOnly.length <= 32 &&
+        c.developmentReadOnly.every(
+          (p) => exactSource(p) && !allowed(p, { ...c, developmentReadOnly: undefined }),
+        )),
+    'development_read_only',
+    '개발 조회 전용 파일은 내장 보호 대상이 아니고 편집할 수 없는 정확한 경로로 32개까지 지정하세요.',
   );
   requireThat(
     typeof c.image === 'string' &&
@@ -336,9 +340,20 @@ function safeSource(p: string) {
     )
   );
 }
+// An exact file outside the built-in protection, without wildcards or credential-like names.
+function exactSource(p: string) {
+  return (
+    safeSource(p) &&
+    !/[*?]/.test(p) &&
+    !/(^|\/)(?:id_(?:rsa|dsa|ecdsa|ed25519)|(?:secrets?|credentials)\.(?:json|ya?ml|toml))$/i.test(
+      p,
+    )
+  );
+}
 function editDenial(p: string, c: Policy) {
   const matches = matchesPath(p);
   if (!safeSource(p)) return '안전 경로';
+  if (c.developmentReadOnly?.includes(p)) return '읽기 전용 목록(developmentReadOnly)';
   if (c.protect.some(matches)) return '보호 목록(protect)';
   if (!c.allow.some(matches)) return '허용 목록(allow)';
   if (!withinEditRules(p, c.edits)) return '파일 편집 제한(edits)';
@@ -647,6 +662,7 @@ export function repairSummary(counts: State['counts'], limits?: Policy['limits']
         '회 / 실패 ' +
         (counts.boundary_failures ?? 0) +
         '회 / ' +
+        (counts.boundary_unsupported ? '실행 불가 ' + counts.boundary_unsupported + '회 / ' : '') +
         counts.boundary_ms +
         'ms / 추가 모델 호출 0회'
       : '') +
