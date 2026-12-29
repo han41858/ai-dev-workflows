@@ -1,3 +1,4 @@
+import { limitMessage } from './checkpoint-limit.ts';
 import { repairSummary, type Policy, interrupted, isSha, positive } from '../policy.ts';
 import { editMessage } from '../model/result-error.ts';
 import type { Checkpoint } from './checkpoint.ts';
@@ -55,8 +56,16 @@ export class EngineTrace {
   summary() {
     const usage = this.record?.usage;
     const edits = editMessage(this.record?.editDiagnostics);
+    const stop =
+      this.record &&
+      limitMessage(
+        this.record.execution.reasonCode,
+        this.record.execution.phase,
+        this.record.limit && { ...this.record.limit, progress: undefined },
+      );
     return (
       engineLines(this.project(this.record, false)) +
+      (stop ? '  \n' + stop : '') +
       (edits ? '  \n' + edits : '') +
       (usage && this.limits
         ? '  \n요청 ' +

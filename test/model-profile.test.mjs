@@ -1104,6 +1104,36 @@ test('위치·순서가 바뀐 재요청과 부분 수정·새 회귀를 구분�
   assert.throws(() => prior('another-key', s), { code: 'checkpoint_invalid' });
 });
 
+test('기본 보완을 다 써도 이전 차단 해소가 확인된 새 결함은 보완 후 독립 재리뷰한다', async (t) => {
+  const f = balanced(t, [
+    undefined,
+    block,
+    (r) => ({ ...r, edits: [{ path: blocker.path, before: 'a - b;', after: 'Number(a) - b;' }] }),
+    (r) => ({
+      ...block(r),
+      summary: '[R1:resolved] 숫자 변환으로 음수 입력 문제를 해결했습니다.',
+      findings: [
+        {
+          ...blocker,
+          line: 1,
+          defect: '덧셈 변환 누락',
+          evidence: '덧셈에서 변환 누락',
+          fix: '덧셈 입력 변환',
+        },
+      ],
+    }),
+    (r) => ({ ...r, edits: [{ path: blocker.path, before: 'a + b;', after: 'Number(a) + b;' }] }),
+  ]);
+  f.rt.config.limits.repairs = 1;
+  f.rt.config.limits.progressRepairs = 1;
+  await f.run();
+  const c = await f.read();
+  assert.equal(c.usage.progress_repairs, 1);
+  assert.equal(c.usage.repairs, 2);
+  assert.equal(c.evidence.validated, c.evidence.reviewed);
+  assert.deepEqual(f.models(), [terra, sol, luna, sol, luna, sol]);
+});
+
 test('수정 응답 후 게시 전 한도 대기는 동일 HEAD 반복 지적으로 보지 않는다', async (t) => {
   const { RateLimitError } = await import('../src/github/rate-limit.ts');
   const f = balanced(t, [
