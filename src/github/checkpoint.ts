@@ -63,6 +63,7 @@ type Snapshot = {
     | 'ciScopeHold'
     | 'ciGrant'
     | 'boundaryProof'
+    | 'regressions'
     | 'priorReview'
     | 'comparison'
     | 'runId'
@@ -110,6 +111,8 @@ const fixedReasons: Record<string, string> = {
   existing_only: '기준 커밋의 일반 파일만 수정할 수 있습니다.',
   baseline_failed: '기준 브랜치에서 검증 명령이 이미 실패했습니다.',
   validation_timeout: '격리 검증 제한 시간을 초과했습니다.',
+  regression_unclear: '변경된 계약·기준과 과거 검사 근거를 확인하세요.',
+  regression_capacity: '누적 검사 근거 저장 한도를 확인하세요.',
   boundary_unverified: '경계 조건의 계약·실행 환경 또는 검사 근거를 확인하세요.',
   validation_unavailable: '격리 검증 환경을 실행할 수 없습니다.',
   format_scope: '포매터가 변경 대상 외 파일을 수정했습니다.',
@@ -358,6 +361,7 @@ function project(s: State): Snapshot {
         Object.keys(s.boundaryProof).length === 5,
     );
   }
+  if (s.regressions !== undefined) valid(/^[a-zA-Z0-9_-]{40,10000}$/.test(s.regressions));
   if (s.priorReview !== undefined) valid(/^[a-zA-Z0-9_-]{40,40000}$/.test(s.priorReview));
   const compared = s.comparison;
   if (compared)
@@ -398,6 +402,7 @@ function project(s: State): Snapshot {
       ciScopeHold: s.ciScopeHold,
       ciGrant: s.ciGrant,
       boundaryProof: s.boundaryProof,
+      regressions: s.regressions,
       priorReview: s.priorReview,
       comparison: s.comparison,
       model: s.model,

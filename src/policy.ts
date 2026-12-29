@@ -408,6 +408,7 @@ export interface State {
   ciScopeHold?: string;
   ciGrant?: ReturnType<typeof import('./repair-context.ts').grant>;
   boundaryProof?: { head: string; base: string; checks: number; failures: number; covered: number };
+  regressions?: string;
   priorReview?: string;
   comparison?: {
     states: ('partial' | 'open' | 'absent' | 'resolved')[];
