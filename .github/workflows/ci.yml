@@ -36,6 +36,17 @@ jobs:
         run: |
           node --test self/*.test.mjs
           node self/pilot.mjs .
+      - name: 설치된 고정 엔진의 표준 설치와 수동 머지 보류 재검증
+        if: hashFiles('.github/ai-development.json') != ''
+        run: |
+          set -euo pipefail
+          pin=$(cat self/engine.sha)
+          [[ "$pin" =~ ^[0-9a-f]{64}$ ]]
+          if ! git cat-file -e "$pin^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 https://github.com/han41858/ai-dev-workflows.git "$pin"
+          fi
+          image=$(node -p "require('./.github/ai-development.json').image")
+          node self/stage.mjs "$image"
       - name: 자기 개발 설치 시 main의 PR 및 필수 CI 규칙 확인
         if: hashFiles('.github/ai-development.json') != ''
         env:

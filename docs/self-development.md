@@ -21,8 +21,8 @@
 현재 저장소의 일반 개발 PR에 실행 자격 증명을 제공하지 않습니다. 자기 개발용 엔진 버전은 `self/engine.sha`에 전체 SHA로 기록합니다. 작업 브랜치나 새 main의 HEAD로 자동 갱신하지 않습니다. [공통 설치 절차](adoption.md)와 [엔진 검토 지침](engine-review.md)을 함께 사용합니다.
 
 1. 기존 실행·예약을 확인하고 신규 개발 승인을 중지합니다. main의 직접 푸시·강제 푸시를 막고 아래 PR 및 필수 검사 규칙을 확인합니다. 저장소 소유자 한 명이 전용 PAT로 PR을 만들고 GitHub에서 직접 머지할 수 있습니다. 별도 계정이나 다른 사람의 승인 리뷰는 필요하지 않습니다. 모델의 독립 리뷰는 유지합니다.
-2. main에 한정한 `ai-development` Environment에 이 저장소만 대상으로 하는 최소 권한 `AI_GITHUB_TOKEN`, 독립된 32바이트 이상 무작위 키를 인코딩한 `AI_STATE_KEY`, `OPENAI_API_KEY`를 설정합니다. 공통 전파용 토큰을 사용하지 않습니다. 공통 라벨 6개와 GHCR 접근을 준비합니다. 라벨 생성과 개발 이슈에 대한 라벨 부착은 별개입니다.
-3. 승인된 설치 도구와 고정 커밋이 모두 있는 깨끗한 저장소에서 `node self/stage.mjs ghcr.io/han41858/ai-dev-workflows-validation@sha256:<게시한 digest 64자리>`를 실행합니다. 별도 임시 작업 트리에 고정 엔진을 체크아웃해 표준 설치기를 실행합니다. 생성 전에 지정 버전을 검토하고, 출력 전에 해당 버전으로 라벨 없는 모의 실행이 수동 머지에서 멈추는지 확인합니다. 출력 디렉터리는 검토용이며 현재 작업 트리를 변경하지 않습니다.
+2. main에 한정한 `ai-development` Environment에 이 저장소만 대상으로 하는 최소 권한 `AI_GITHUB_TOKEN`, 독립된 32바이트 이상 무작위 키를 인코딩한 `AI_STATE_KEY`, `OPENAI_API_KEY`를 설정합니다. 전용 PAT에는 이 저장소의 Contents와 Pull requests 읽기·쓰기만 부여하고 Actions 쓰기와 Workflows 쓰기는 부여하지 않습니다. 소유자 PAT도 소유자로 표시되므로 이미지 게시 권한을 분리합니다. 공통 전파용 토큰을 사용하지 않습니다. 공통 라벨 6개와 GHCR 접근을 준비합니다. 라벨 생성과 개발 이슈에 대한 라벨 부착은 별개입니다.
+3. 승인된 설치 도구와 고정 커밋이 모두 있는 깨끗한 저장소에서 `node self/stage.mjs ghcr.io/han41858/ai-dev-workflows-validation@sha256:<게시한 digest 64자리>`를 실행합니다. 별도 임시 작업 트리에 고정 엔진을 체크아웃해 표준 설치기를 실행합니다. 생성 전에 지정 버전을 검토하고, 출력 전에 해당 버전으로 라벨 없는 모의 실행이 수동 머지에서 멈추는지 확인합니다. 고정 엔진 교체·복귀 때에도 이 검사를 건너뛰지 않습니다. 설치된 저장소의 CI는 실제 설정의 이미지 참조로 고정 버전의 설치와 모의 검증을 반복합니다. 출력 디렉터리는 검토용이며 현재 작업 트리를 변경하지 않습니다.
 4. 생성된 `.github/ai-development.json`과 workflows 아래의 `ai-development.yml`, `ai-reconcile.yml`, `ai-compatibility.yml`만 설치 PR에 반영합니다. 기존 CI 파일을 덮어쓰지 않습니다. 기존 설치본과 수동 변경이 있으면 차이를 검토합니다. `node --test self/installation.test.mjs test/self-policy.test.mjs`, `node scripts/adopt.ts . --check`와 CI를 통과하고 실제 호환성 Job의 라벨 확인까지 마쳐야 합니다.
 5. 새 실행 SHA 승인 또는 복귀 시 동일 절차로 세 호출부와 고정값을 함께 검토합니다. 기존 후보의 검증·머지로 실행 엔진을 교체하지 않습니다. 표준 템플릿이 달라졌다면 기존 고정본의 호환성을 먼저 확인합니다. 기존 공통 전파의 원본 검사와 자기 저장소 제외는 유지하며 제품 전파는 별도 승인으로 처리합니다.
 
