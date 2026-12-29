@@ -128,3 +128,15 @@ export function dependence(
   // Both providers differ in the legacy pair. Within one provider the name is the only evidence.
   if (s.models && (wrote(unconfirmed) || answers.some((name) => !name))) return 'model_unconfirmed';
 }
+
+// Planning is pure. Commit the transition only after the existing repair ledger accepts it.
+export function planEscalation(s: State, reason: Escalation['reason']): Escalation | undefined {
+  if (s.models?.profile !== 'adaptive' || s.escalation || !s.base || !s.counts.requests) return;
+  return {
+    reason,
+    mode: escalationModes[reason],
+    base: s.base,
+    head: s.head,
+    requests: s.counts.requests,
+  };
+}

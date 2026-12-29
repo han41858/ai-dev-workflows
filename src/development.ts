@@ -15,6 +15,7 @@ import { createModelUsageTracker, normalizeUsage, undated } from './model/model-
 import { estimate } from './model/pricing.mjs';
 import {
   assignment,
+  planEscalation,
   codexEffort,
   dependence,
   modelId,
@@ -487,7 +488,9 @@ export class Development {
           throw error;
         // The restored suite may assert what the review asked to change. One attempt, then a person decides.
         const replayed = 'replayed' in error && error.replayed === true;
-        if (replayed && replayedBefore && s.lastRepair?.result === 'pending') {
+        const regression = replayed && replayedBefore && s.lastRepair?.result === 'pending';
+        let next = regression ? planEscalation(s, 'repeated_regression') : undefined;
+        if (regression && !next && s.lastRepair) {
           s.lastRepair.result = 'repeated';
           throw new Halt(
             'regression_unclear',
@@ -509,7 +512,9 @@ export class Development {
                 ]),
               )
             : undefined;
-        if (signature && signature === previous && s.lastRepair) {
+        if (!regression && signature && signature === previous)
+          next = planEscalation(s, 'repeated_validation');
+        if (!next && signature && signature === previous && s.lastRepair) {
           s.lastRepair.result = 'repeated';
           throw new Halt(
             'repeated_validation',
@@ -518,6 +523,11 @@ export class Development {
         }
         previous = signature;
         chargeRepair(s, c.limits, error.code);
+        if (next) {
+          s.escalation = next;
+          previous = undefined;
+          replayedBefore = false;
+        }
         s.lastRepair = { phase: 'validation', reason: error.code, result: 'pending' };
         failed = { edits, diagnosis: error.message };
         continue;
@@ -643,7 +653,12 @@ export class Development {
       const blockers = result.findings.filter((v: Json) => v.level === 'blocker');
       if (result.status !== 'changes_requested' || !blockers.length)
         throw new ModelHold('review_blocked', result.reasonDetailCode);
-      if (compareBlockers(s, ctx.rt.key, blockers, previousBlockers, old)) {
+      const repeated = compareBlockers(s, ctx.rt.key, blockers, previousBlockers, old);
+      const next =
+        repeated && s.comparison?.remaining && !s.comparison.states.includes('partial')
+          ? planEscalation(s, result.verdict === 'major' ? 'repeated_design' : 'repeated_review')
+          : undefined;
+      if (repeated && !next) {
         if (s.lastRepair?.phase === 'review') s.lastRepair.result = 'repeated';
         throw new Halt('repeated_review', '같은 차단 지적이 반복됐습니다.');
       }
@@ -662,6 +677,10 @@ export class Development {
         s.comparison.states = s.comparison.states.map(() => 'resolved');
       }
       chargeRepair(s, c.limits, undefined, progress);
+      if (next) {
+        s.escalation = next;
+        compareBlockers(s, ctx.rt.key, blockers);
+      }
       s.lastRepair = { phase: 'review', reason: 'changes_requested', result: 'pending' };
       await ctx.save('developing', 'revision');
       await this.develop(

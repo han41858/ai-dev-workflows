@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture, resign } from './v3-fixture.mjs';
@@ -60,4 +61,88 @@ test('adaptive 기본 후보는 그대로 승인하고 승인 구성 불일치 �
     note: '확인',
   });
   assert.equal(f.sent.length, 2);
+});
+function repeat(t, verdict = 'minor', limit = 2) {
+  const f = setup(t);
+  let dev = 0,
+    rev = 0;
+  const path = 'src/sum.mjs';
+  f.local.respond = (isDev, r) => {
+    if (!isDev) {
+      if (++rev > limit) return r;
+      return {
+        ...r,
+        status: 'changes_requested',
+        verdict,
+        findings: [
+          {
+            level: 'blocker',
+            path,
+            line: 2,
+            defect: '숫자 변환 누락',
+            impact: '오류',
+            fix: '변환 추가',
+            evidence: '타입',
+          },
+        ],
+      };
+    }
+    if (++dev === 1) return r;
+    return {
+      ...r,
+      edits: [
+        {
+          path,
+          before: dev === 2 ? 'a - b;' : verdict === 'major' ? 'a + b;' : 'Number(a) - b;',
+          after:
+            dev === 2
+              ? 'Number(a) - b;'
+              : (verdict === 'major' ? 'a + b;\nexport const subtract = (a,b) => ' : '') +
+                'Number(a) - Number(b);',
+        },
+      ],
+    };
+  };
+  return f;
+}
+test('같은 차단 근거 반복 시 1회 인계하고 Astra가 다시 검사', async (t) => {
+  const f = repeat(t);
+  await f.run();
+  const c = await f.read();
+  assert.deepEqual(f.models(), [sol, terra, luna, terra, terra, astra]);
+  assert.equal(c.execution.escalation.reason, 'repeated_review');
+  assert.equal(c.execution.escalation.requests, 4);
+  assert.equal(c.usage.repairs, 2);
+  assert.ok(c.evidence.reviewed);
+});
+test('최소 독립 리뷰 여력 미달이면 전환 전 중단', async (t) => {
+  const f = repeat(t);
+  f.rt.config.limits.requests = 5;
+  await f.run();
+  const c = await f.read();
+  assert.equal(f.sent.length, 4);
+  assert.equal(c.execution.escalation, undefined);
+  assert.equal(c.usage.repairs, 1);
+  assert.ok(!c.evidence.reviewed);
+});
+test('상향 뒤 반복하면 추가 전환 없이 보류', async (t) => {
+  const f = repeat(t, 'minor', 3);
+  await f.run();
+  const c = await f.read();
+  assert.equal(f.sent.length, 6);
+  assert.equal(c.execution.escalation.requests, 4);
+  assert.ok(!c.evidence.reviewed);
+});
+test('동일 편집과 진단이 함께 반복될 때만 검사 보완을 상향', async (t) => {
+  const f = setup(t);
+  let failures = 0;
+  f.hooks.runner = (dir, img, stage) =>
+    stage.name === 'test' &&
+    readFileSync(dir + '/src/sum.mjs', 'utf8').includes('subtract') &&
+    failures++ < 2
+      ? { ok: false, diagnosis: 'TS2322', hasDiagnosticCode: true }
+      : { ok: true };
+  await f.run();
+  assert.deepEqual(f.models(), [sol, sol, terra, astra]);
+  assert.equal((await f.read()).execution.escalation.reason, 'repeated_validation');
 });
