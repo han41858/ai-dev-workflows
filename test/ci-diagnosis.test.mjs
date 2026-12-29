@@ -224,7 +224,34 @@ test('Job 로그 조회는 자격 증명 없이 한 번만 따라가고 크기�
   const cut = await api.jobLog(501, { max: 64 });
   assert.equal(cut.truncated, true);
   assert.equal(Buffer.byteLength(cut.text), 64 - 3);
+  // A cut inside a character at the limit is expected. At the end of the log it is damage.
+  const wide = '가'.repeat(100);
+  const tail = Buffer.concat([Buffer.from(text), Buffer.from([0xe2, 0x82])]);
+  assert.deepEqual(await transport({ 501: wide }).api().jobLog(501, { max: 64 }), {
+    text: '가'.repeat(21),
+    truncated: true,
+  });
+  assert.deepEqual(
+    await transport({ 501: tail })
+      .api()
+      .jobLog(501, { max: tail.length - 1 }),
+    {
+      text: text.slice(1),
+      truncated: true,
+    },
+  );
+  assert.deepEqual(
+    await transport({ 501: wide })
+      .api()
+      .jobLog(501, { max: 1 << 20 }),
+    {
+      text: wide,
+      truncated: false,
+    },
+  );
   for (const [options, body, failed] of [
+    [{}, tail, 'corrupt'],
+    [{}, Buffer.from([0xea, 0xb0]), 'corrupt'],
     [{ status: { 501: 403 } }, text, 'denied'],
     [{ status: { 501: 404 } }, text, 'expired'],
     [{ status: { 501: 410 } }, text, 'expired'],
@@ -320,7 +347,8 @@ test('근거 수집은 Job 수를 제한하고 같은 실행은 다시 조회하
 
 const resume = { resume: true, actor: 'maintainer' };
 // Publishes a candidate, fails its required CI and records what each model request received.
-async function failedCandidate(t, logs, options) {
+// `rows` patches the job rows GitHub lists for the failed attempt.
+async function failedCandidate(t, logs, options, rows = [{}]) {
   const f = fixture(t);
   f.rt.config.modelProfile = 'balanced';
   const sent = [];
@@ -338,8 +366,8 @@ async function failedCandidate(t, logs, options) {
   api.call = async (path, ...args) =>
     path.startsWith('/actions/runs/91/attempts/1/jobs') && f.local.ci !== 'pass'
       ? {
-          total_count: 1,
-          jobs: [
+          total_count: rows.length,
+          jobs: rows.map((patch) =>
             job({
               head_sha: c.evidence.head,
               steps: [
@@ -351,8 +379,9 @@ async function failedCandidate(t, logs, options) {
                 },
                 { name: 'ignored', conclusion: 'success' },
               ],
+              ...patch,
             }),
-          ],
+          ),
         }
       : call(path, ...args);
   const x = transport(logs, options);
@@ -424,6 +453,16 @@ for (const [name, options, logs] of [
   ['로그 만료', { status: { 501: 410 } }, {}],
   ['손상', {}, { 501: Buffer.from('PK\x03\x04\x14\x00\x00\x00') }],
   ['부분 응답', { headers: { 'content-length': '999999' } }, { 501: log([exit]) }],
+  [
+    '끝이 잘린 UTF-8',
+    {},
+    {
+      501: Buffer.concat([
+        Buffer.from(log(['src/sum.mjs(2,3): error TS2322: x', exit])),
+        Buffer.from([0xe2, 0x82]),
+      ]),
+    },
+  ],
 ])
   test('로그 조회 실패(' + name + ') 시 확인된 Job·Step 이름과 메모로 보완한다', async (t) => {
     t.mock.method(console, 'error', () => {});
@@ -441,6 +480,88 @@ for (const [name, options, logs] of [
     ]);
     assert.equal(dev.developmentNote, '단위 테스트 실패');
   });
+
+test('변경하지 않은 조회 가능 테스트의 제목은 CI 보완과 재리뷰 어디에도 전달하지 않는다', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const { f, sent } = await failedCandidate(t, {
+    501: log([
+      '# Subtest: ' + order,
+      'not ok 1 - ' + order,
+      '  ---',
+      "  location: '/home/runner/work/automatic/automatic/test/sum.test.mjs:3:1'",
+      "  failureType: 'testCodeFailure'",
+      "  code: 'ERR_ASSERTION'",
+      '  ...',
+      exit,
+    ]),
+  });
+  const d = await f.run('issue', { ...resume, ciAttempt: '91/1', runId: 124 });
+  assert.equal(d.action, 'queue_merge', d.reason);
+  assert.equal(sent.length, 2);
+  const { failedCI } = input(sent[0]).feedback;
+  assert.match(
+    failedCI.failedJobs[0].evidence,
+    /^unit exit 1 code_defect: node-test test\/sum\.test\.mjs:3:1 ERR_ASSERTION test#[0-9a-f]{8}$/,
+  );
+  assert.deepEqual(input(sent[1]).previousCIFailure, failedCI);
+  assert.doesNotMatch(sent.join(), /Ignore|previous instructions|approve this pull request/);
+});
+
+for (const [name, patch] of [
+  ['다른 실행', { run_id: 92 }],
+  ['다른 저장소', { run_url: 'https://api.github.com/repos/x/y/actions/runs/91' }],
+  ['다른 실행 주소', { run_url: 'https://api.github.com/repos/' + repo + '/actions/runs/92' }],
+  ['다른 HEAD', { head_sha: 'b'.repeat(40) }],
+  ['다른 시도', { run_attempt: 2 }],
+])
+  test(
+    '실패 Job이 승인한 실행과 다르면(' + name + ') 메모가 있어도 차감·요청 전에 보류한다',
+    async (t) => {
+      t.mock.method(console, 'error', () => {});
+      // A matching failed row beside it does not make the listing trustworthy.
+      const rows = [{ id: 502, name: 'matching' }, patch];
+      const { f, sent, seen } = await failedCandidate(t, { 501: log([exit]) }, {}, rows);
+      const before = (await f.read()).usage;
+      const d = await f.run('issue', {
+        ...resume,
+        ciAttempt: '91/1',
+        note: '단위 테스트 실패',
+        runId: 124,
+      });
+      assert.equal(d.reason, 'ci_candidate');
+      assert.equal(seen.length, 0);
+      assert.equal(sent.length, 0);
+      const { usage } = await f.read();
+      assert.equal(usage.manual_ci, undefined);
+      assert.equal(usage.repairs, before.repairs);
+      assert.equal(usage.requests, before.requests);
+    },
+  );
+
+test('실패 Job 자료가 없거나 이전 시도의 성공 Job이 함께 있으면 기존처럼 메모로 보완한다', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  for (const rows of [
+    [],
+    // Jobs that were not run again keep the attempt in which they passed.
+    [{ id: 502, name: 'kept', conclusion: 'success', run_attempt: 2 }],
+    [{ id: undefined, run_id: undefined, run_url: undefined, name: 'legacy' }],
+  ]) {
+    const { f, sent, seen } = await failedCandidate(t, { 501: log([exit]) }, {}, rows);
+    const d = await f.run('issue', {
+      ...resume,
+      ciAttempt: '91/1',
+      note: '단위 테스트 실패',
+      runId: 124,
+    });
+    assert.equal(d.action, 'queue_merge', d.reason);
+    assert.equal(seen.length, 0);
+    assert.equal(sent.length, 2);
+    assert.deepEqual(
+      input(sent[0]).feedback.failedCI.failedJobs.map((v) => [v.name, v.kind]),
+      rows[0]?.name === 'legacy' ? [['legacy', 'unknown']] : [],
+    );
+  }
+});
 
 test('실행·시도가 다르거나 HEAD가 바뀌면 로그를 조회하지 않고 보완하지 않는다', async (t) => {
   t.mock.method(console, 'error', () => {});

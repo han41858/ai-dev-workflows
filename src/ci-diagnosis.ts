@@ -37,8 +37,26 @@ const time = (value: unknown) => {
   const at = typeof value === 'string' && value.length <= 40 ? Date.parse(value) : NaN;
   return Number.isFinite(at) ? Math.floor(at / 1000) * 1000 : undefined;
 };
+const runUrl = (run: FailedRun, repo: string) =>
+  'https://api.github.com/repos/' + repo + '/actions/runs/' + run.runId;
+// A failed row that names another run, repository, head or attempt contradicts the approved run.
+// That differs from a row that lacks a value, or from no row at all. Jobs that were not run again
+// keep the attempt in which they passed, so only failed rows are compared.
+export function contradictsRun(rows: Json[], run: FailedRun, repo: string) {
+  const differs = (value: unknown, expected: unknown) =>
+    value !== undefined && value !== null && value !== expected;
+  return rows.some(
+    (job) =>
+      job &&
+      failedConclusions.has(job.conclusion) &&
+      (differs(job.run_id, run.runId) ||
+        differs(job.run_url, runUrl(run, repo)) ||
+        differs(job.head_sha, run.head) ||
+        differs(job.run_attempt, run.attempt)),
+  );
+}
 export function failedJobSources(rows: Json[], run: FailedRun, repo: string): FailedJobSource[] {
-  const url = 'https://api.github.com/repos/' + repo + '/actions/runs/' + run.runId;
+  const url = runUrl(run, repo);
   return rows
     .filter(
       (job) =>

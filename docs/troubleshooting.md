@@ -127,7 +127,7 @@ CI 보완은 로그 조회에 실패해도 중단하지 않습니다. 실행 로
 | `corrupt`, `partial`, `timeout`, `network`, `http` | 일시적 응답 문제입니다. 재시도하지 않으므로 필요한 내용은 메모로 전달합니다.                                                                             |
 | `truncated`                                        | 로그가 4MiB를 넘어 앞부분만 읽었습니다. 실패 단계가 그 뒤에 있으면 근거가 없습니다.                                                                      |
 
-결과가 `read`인데 `unknown`이면 실패 Step의 시각 구간에 [지원 형식](operations.md#게시-전-검사-실패-진단)의 오류가 없었습니다. `dependency`·`environment`·`timeout`·`checker_error`는 코드 변경으로 해결되지 않을 수 있으므로 모델이 보류하면 잠금 파일·러너·제한 시간·검사 설정을 사람이 확인합니다. 실행 ID·시도·HEAD가 맞지 않으면 근거를 수집하지 않고 `ci_attempt` 또는 `ci_candidate`로 거절하므로 최신 실패 실행을 다시 지정합니다.
+결과가 `read`인데 `unknown`이면 실패 Step의 시각 구간에 [지원 형식](operations.md#게시-전-검사-실패-진단)의 오류가 없었습니다. `dependency`·`environment`·`timeout`·`checker_error`는 코드 변경으로 해결되지 않을 수 있으므로 모델이 보류하면 잠금 파일·러너·제한 시간·검사 설정을 사람이 확인합니다. 실행 ID·시도·HEAD가 맞지 않으면 근거를 수집하지 않고 `ci_attempt` 또는 `ci_candidate`로 거절하므로 최신 실패 실행을 다시 지정합니다. 실패 Job 목록의 실행·저장소·HEAD·시도가 승인한 실행과 다를 때도 개발 메모와 관계없이 차감 전에 `ci_candidate`로 보류합니다. 근거에는 테스트 제목 대신 `test#해시`만 표시합니다.
 
 ### 재개 가능 표시
 

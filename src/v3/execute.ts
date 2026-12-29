@@ -1,5 +1,10 @@
 import { ciScopeId, contract, grant } from '../repair-context.ts';
-import { collectCiEvidence, failedJobSources, type FailedJob } from '../ci-diagnosis.ts';
+import {
+  collectCiEvidence,
+  contradictsRun,
+  failedJobSources,
+  type FailedJob,
+} from '../ci-diagnosis.ts';
 import { RateLimitError, requireRest } from '../github/rate-limit.ts';
 import { unconditional } from '../github/client.ts';
 import { CheckpointJournal, type Checkpoint } from '../github/checkpoint.ts';
@@ -188,7 +193,14 @@ async function failedCiDetails(ctx: IssueSession) {
     '/actions/runs/' + failed.runId + '/attempts/' + failed.attempt + '/jobs',
     'jobs',
   );
-  const sources = failedJobSources(jobs, { ...failed, pr: ctx.s.pullNumber! }, ctx.repo.repo);
+  const run = { ...failed, pr: ctx.s.pullNumber! };
+  // Checked before any charge or model request. A memo does not stand in for a wrong run.
+  requireThat(
+    !contradictsRun(jobs, run, ctx.repo.repo),
+    'ci_candidate',
+    '실패한 작업이 승인한 CI 실행과 일치하지 않습니다. 최신 실패 실행을 확인하세요.',
+  );
+  const sources = failedJobSources(jobs, run, ctx.repo.repo);
   requireThat(
     sources.length || ctx.rt.note,
     'ci_candidate',

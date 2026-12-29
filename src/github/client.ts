@@ -599,6 +599,13 @@ export class GitHub {
       }
       if (!truncated && declared && /^\d{1,15}$/.test(declared) && size < Number(declared))
         return { failed: 'partial' };
+      // The limit may cut a character in half. A log that ends inside one is damaged.
+      if (!truncated)
+        try {
+          text += decoder.decode();
+        } catch {
+          return { failed: 'corrupt' };
+        }
       return { text, truncated };
     } catch {
       return { failed: signal.aborted ? 'timeout' : 'network' };
