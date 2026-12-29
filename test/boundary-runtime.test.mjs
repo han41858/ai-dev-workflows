@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { fixture } from './v3-fixture.mjs';
 import { readConfig } from './fixtures.mjs';
 import { observe } from '../src/workspace.ts';
-import { exercise, verifyBoundaries } from '../src/boundary.ts';
+import { boundaryGuideFor, exercise, verifyBoundaries } from '../src/boundary.ts';
 import { parsePolicy } from '../src/policy.ts';
 const summary = process.env.GITHUB_STEP_SUMMARY;
 delete process.env.GITHUB_STEP_SUMMARY;
@@ -69,6 +69,10 @@ function approvedImage(base) {
       fs.mkdirSync(join(context, 'node_modules', path, '..'), { recursive: true });
       fs.writeFileSync(join(context, 'node_modules', path), text);
     }
+    // The image keeps these modes. Set them so a restrictive umask cannot hide the packages.
+    for (const x of fs.readdirSync(context, { recursive: true, withFileTypes: true }))
+      fs.chmodSync(join(x.parentPath, x.name), x.isDirectory() ? 0o755 : 0o644);
+    fs.chmodSync(context, 0o755);
     fs.writeFileSync(
       join(context, 'Dockerfile'),
       'FROM ' + base + '\nCOPY node_modules ' + modules + '\n',
@@ -159,6 +163,8 @@ test(
     for (const runtime of [
       { modules, import: 'absent-loader', files: ['tsconfig.json'] },
       { modules: '/opt/none/node_modules', import: 'alias-loader', files: ['tsconfig.json'] },
+      // Without a preloaded package the link alone would succeed and look like a missing package.
+      { modules: '/opt/none/node_modules' },
     ]) {
       const c = config(t, runtime);
       c.image = approvedImage(c.image);
@@ -203,7 +209,7 @@ test('실행기와 의존성 경로는 승인된 정책에서만 정하고 고�
     ['boundary', 'node --permission --allow-fs-read=/tmp/project .probe.mjs', false],
     [
       'boundary-project',
-      'ln -s /opt/deps/node_modules node_modules && exec node --import alias-loader .probe.mjs',
+      'test -d /opt/deps/node_modules/. && test -r /opt/deps/node_modules && test -x /opt/deps/node_modules && ln -s /opt/deps/node_modules node_modules && exec node --import alias-loader .probe.mjs',
       true,
     ],
   ]);
@@ -220,6 +226,125 @@ test('실행기와 의존성 경로는 승인된 정책에서만 정하고 고�
     return { ok: true, observed: 6 };
   });
   assert.deepEqual(seen, [false]);
+});
+// The candidate must not choose which implementation the approved runner loads.
+const alt = { 'src/alt/helper.ts': 'export const double = (n: number): number => n * 3;\n' };
+function editableConfig(t, runtime, extra = {}) {
+  const d = project(t);
+  fs.mkdirSync(join(d, 'src/alt'));
+  for (const [path, text] of Object.entries({ ...alt, ...extra }))
+    fs.writeFileSync(join(d, path), text);
+  const c = fixture(t).rt.config;
+  c.boundaryRuntime = runtime;
+  return { d, c };
+}
+const held = {
+  code: 'validation_unavailable',
+  detail: 'config_unprotected',
+  environment: 'project',
+};
+test('편집 가능한 설정이 있으면 프로젝트 환경을 쓰지 않고 보류한다', (t) => {
+  const calls = [];
+  const runner = (dir, _image, stage) => {
+    calls.push(stage.name);
+    return stage.name === 'boundary'
+      ? { ok: true, refused: 'module_not_found' }
+      : { ok: true, observed: '0063' };
+  };
+  const run = (d, c) => observe(d, c, 'src/aliased.ts', 'label', [21], runner);
+  // files omitted: the root configuration is editable and would be discovered by the loader.
+  let { d, c } = editableConfig(t, { modules, import: 'alias-loader' });
+  c.allow = [...c.allow, 'tsconfig.json'];
+  assert.doesNotThrow(() => parsePolicy(JSON.stringify(c)));
+  assert.throws(() => run(d, c), held);
+  // Changing the alias in that file changes nothing: the check never reaches the runner.
+  fs.writeFileSync(
+    join(d, 'tsconfig.json'),
+    '{"compilerOptions":{"paths":{"@app/*":["src/alt/*"]}}}',
+  );
+  assert.throws(() => run(d, c), held);
+  assert.deepEqual(calls, ['boundary', 'boundary']);
+  // The root file is approved, but the candidate added a nested one and other discovered names.
+  for (const added of [
+    'src/tsconfig.json',
+    'src/alt/tsconfig.build.json',
+    'src/jsconfig.json',
+    'src/package.json',
+    'src/.swcrc',
+    'src/loader.config.ts',
+  ]) {
+    ({ d, c } = editableConfig(
+      t,
+      { modules, import: 'alias-loader', files: ['tsconfig.json'] },
+      { [added]: '{}' },
+    ));
+    c.protect = [...c.protect, 'tsconfig.json'];
+    assert.throws(() => run(d, c), held, added);
+  }
+  // Only code modules the model may edit are copied there. Other editable files stay out.
+  ({ d, c } = editableConfig(
+    t,
+    { modules, import: 'alias-loader', files: ['tsconfig.json'] },
+    { 'src/aliases.json': '{}', 'src/notes.md': '' },
+  ));
+  c.protect = [...c.protect, 'tsconfig.json'];
+  const seen = {};
+  observe(d, c, 'src/aliased.ts', 'label', [21], (dir, _image, stage) => {
+    seen[stage.name] = [
+      'src/aliases.json',
+      'src/notes.md',
+      'src/alt/helper.ts',
+      'tsconfig.json',
+    ].map((p) => fs.existsSync(join(dir, p)));
+    return stage.name === 'boundary'
+      ? { ok: true, refused: 'module_not_found' }
+      : { ok: true, observed: '0042' };
+  });
+  assert.deepEqual(seen, {
+    boundary: [true, true, true, false],
+    'boundary-project': [false, false, true, true],
+  });
+});
+test('Docker에서 편집 가능한 별칭 설정으로는 불러올 구현을 바꿀 수 없다', docker, (t) => {
+  const { d, c } = editableConfig(t, { modules, import: 'alias-loader' });
+  c.allow = [...c.allow, 'tsconfig.json'];
+  c.image = approvedImage(c.image);
+  for (const to of ['src/*', 'src/alt/*']) {
+    fs.writeFileSync(
+      join(d, 'tsconfig.json'),
+      JSON.stringify({ compilerOptions: { paths: { '@app/*': [to] } } }),
+    );
+    assert.throws(() => observe(d, c, 'src/aliased.ts', 'label', [21]), held, to);
+  }
+  // With the same file protected and approved, the result is fixed by that file.
+  c.allow = c.allow.filter((p) => p !== 'tsconfig.json');
+  c.protect = [...c.protect, 'tsconfig.json'];
+  c.boundaryRuntime = { modules, import: 'alias-loader', files: ['tsconfig.json'] };
+  fs.writeFileSync(join(d, 'tsconfig.json'), sources['tsconfig.json']);
+  assert.equal(observe(d, c, 'src/aliased.ts', 'label', [21]), '0042');
+});
+test('리뷰 안내는 승인된 환경마다 하나이고 지원 범위가 서로 어긋나지 않는다', () => {
+  const none = boundaryGuideFor({});
+  const packages = boundaryGuideFor({ boundaryRuntime: { modules } });
+  const runner = boundaryGuideFor({ boundaryRuntime: { modules, import: 'tsx' } });
+  for (const guide of [none, packages, runner]) {
+    assert.equal(guide.split('kind=probe').length, 2);
+    assert(guide.includes('.js·.mjs·.cjs·.ts·.mts·.cts'));
+    assert(guide.endsWith('\n'));
+  }
+  assert(none.includes('외부 의존성 없는 함수'));
+  assert(none.includes('경로 별칭·TSX는 unclear'));
+  assert(!none.includes('.tsx'));
+  // Packages alone do not transform anything, so the type-stripping limits remain.
+  assert(packages.includes('미리 설치된 패키지를 import하는 모듈도 가능'));
+  assert(packages.includes('경로 별칭·TSX는 unclear'));
+  assert(!packages.includes('외부 의존성 없는 함수'));
+  assert(!packages.includes('.tsx'));
+  // With a runner nothing is called both unsupported and allowed.
+  assert(runner.includes('.cts·.tsx·.jsx'));
+  assert(runner.includes('경로 별칭, 확장자 없는 import'));
+  assert(!runner.includes('TSX는 unclear'));
+  assert(!runner.includes('외부 의존성 없는 함수'));
 });
 test('설정 생략 시 기존과 같고 다시 실행하지 않는 실패는 기본 환경에서 끝난다', (t) => {
   const d = project(t);

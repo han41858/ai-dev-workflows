@@ -627,7 +627,14 @@ function probeStage(c: Policy, environment: ProbeEnvironment) {
     command:
       environment === 'node' || !runtime
         ? 'node --permission --allow-fs-read=/tmp/project .probe.mjs'
-        : 'ln -s ' +
+        : // A missing dependency directory is an environment failure, not an unresolved package.
+          'test -d ' +
+          runtime.modules +
+          '/. && test -r ' +
+          runtime.modules +
+          ' && test -x ' +
+          runtime.modules +
+          ' && ln -s ' +
           runtime.modules +
           ' node_modules && exec node' +
           (runtime.import ? ' --import ' + runtime.import : '') +
@@ -635,6 +642,16 @@ function probeStage(c: Policy, environment: ProbeEnvironment) {
     timeoutSeconds: Math.min(15, ...c.checks.map((x) => x.timeoutSeconds)),
   };
 }
+// Names a loader or Node itself discovers without being told. The candidate may add one anywhere.
+export function discoveredConfig(path: string) {
+  const name = path.slice(path.lastIndexOf('/') + 1);
+  return (
+    name.startsWith('.') ||
+    /^(package|[jt]sconfig(?:[.-][^/]*)?)[.]json[c5]?$/.test(name) ||
+    /[.]config[.][^./]+$/.test(name)
+  );
+}
+const moduleSource = /[.]([cm]?[jt]s|[jt]sx)$/;
 function observeIn(
   environment: ProbeEnvironment,
   dir: string,
@@ -646,8 +663,14 @@ function observeIn(
 ) {
   const temp = fs.mkdtempSync(join(tmpdir(), 'ai-boundary-'));
   try {
-    const extra = environment === 'project' ? (c.boundaryRuntime?.files ?? []) : [];
-    for (const p of files(dir).filter((p) => allowed(p, c) || extra.includes(p))) {
+    const project = environment === 'project';
+    const extra = project ? (c.boundaryRuntime?.files ?? []) : [];
+    const editable = files(dir).filter((p) => allowed(p, c) && !extra.includes(p));
+    // The approved runner must resolve modules from approved files alone. A configuration the
+    // candidate can edit would let it choose which implementation the check loads.
+    if (project && editable.some(discoveredConfig)) throw { refused: 'config_unprotected' };
+    const copied = project ? editable.filter((p) => moduleSource.test(p)) : editable;
+    for (const p of [...copied, ...files(dir).filter((p) => extra.includes(p))]) {
       fs.mkdirSync(dirname(join(temp, p)), { recursive: true });
       fs.copyFileSync(join(dir, p), join(temp, p));
     }
@@ -699,7 +722,8 @@ export function observe(
   } catch (e) {
     if (e instanceof Halt && e.code === 'validation_timeout')
       throw new Halt('validation_timeout', '경계 검사 시간 초과');
-    const detail = (e as { refused?: ProbeRefusal | 'environment_failed' }).refused;
+    const detail = (e as { refused?: ProbeRefusal | 'environment_failed' | 'config_unprotected' })
+      .refused;
     throw Object.assign(
       new Halt(
         'validation_unavailable',

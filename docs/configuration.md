@@ -221,7 +221,14 @@ Vercel 모드에서는 `sample-app-<빌드 ID>-demo-team.vercel.app`처럼 빌�
 | `import`  | 선택. Node의 `--import`로 미리 불러올 패키지 이름. `tsx`, `@scope/loader/register` 형식만 허용하며 상대·절대 경로와 옵션은 거부합니다. |
 | `files`   | 선택. 실행기가 읽어야 하는 저장소 파일(예: `tsconfig.json`) 최대 20개. 모델이 편집할 수 없는 보호 파일의 정확한 상대 경로여야 합니다.  |
 
-엔진은 `ln -s <modules> node_modules && exec node --import <import> .probe.mjs` 형식의 고정 명령만 실행합니다. 모델 응답이나 후보의 설정·스크립트는 실행기, 패키지, 옵션을 정할 수 없습니다. 이미지에 `ln`이 필요하고 패키지를 설치하지 않습니다. 이 설정도 승인 시 고정되는 정책의 일부이므로 변경하면 진행 중인 작업은 `policy_changed`로 보류됩니다. 지원 범위는 [격리 검사 설명](operations.md#독립-리뷰-결과)을 참고하세요.
+엔진은 의존성 디렉터리가 있는지 확인한 뒤 `ln -s <modules> node_modules && exec node --import <import> .probe.mjs` 형식의 고정 명령만 실행합니다. 모델 응답이나 후보의 설정·스크립트는 실행기, 패키지, 옵션을 정할 수 없습니다. 이미지에 `test`와 `ln`이 필요하고 패키지를 설치하지 않습니다. 이 설정도 승인 시 고정되는 정책의 일부이므로 변경하면 진행 중인 작업은 `policy_changed`로 보류됩니다.
+
+실행기가 읽는 설정은 승인된 파일로만 정해져야 합니다.
+
+- 프로젝트 환경에는 모델이 편집할 수 있는 파일 중 코드 모듈(`.js`·`.mjs`·`.cjs`·`.ts`·`.mts`·`.cts`·`.tsx`·`.jsx`)만 복사합니다. JSON 데이터나 실행기 설정은 보호 경로에 두고 `files`에 지정하세요.
+- 모델이 편집할 수 있는 경로에 실행기나 Node가 자동으로 찾는 설정이 있으면 프로젝트 환경을 쓰지 않고 `config_unprotected`로 보류합니다. 대상은 `package.json`, `tsconfig*.json`, `jsconfig*.json`, 이름에 `.config.`가 들어간 파일, 점으로 시작하는 파일입니다. 후보가 하위 디렉터리에 새로 추가한 경우도 같습니다. 해당 파일을 `protect`에 넣거나 편집 허용 경로 밖으로 옮기세요.
+
+지원 범위는 [격리 검사 설명](operations.md#독립-리뷰-결과)을 참고하세요.
 
 ### 진전이 확인된 리뷰의 추가 보완
 
