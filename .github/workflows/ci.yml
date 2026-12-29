@@ -33,8 +33,10 @@ jobs:
           tar -xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP" actionlint
           bash self/lint.sh "$RUNNER_TEMP/actionlint"
       - name: 자기 개발 호출부 계약 확인
-        run: node --test self/*.test.mjs
-      - name: 자기 개발 설치 시 main의 수동 승인 규칙 확인
+        run: |
+          node --test self/*.test.mjs
+          node self/pilot.mjs .
+      - name: 자기 개발 설치 시 main의 PR 및 필수 CI 규칙 확인
         if: hashFiles('.github/ai-development.json') != ''
         env:
           GH_TOKEN: ${{ github.token }}

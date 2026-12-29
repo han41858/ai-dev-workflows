@@ -535,6 +535,8 @@ export function decide(x: Input) {
     )
       return result('wait', 'waiting_preview', 'preview');
   }
+  // A maintainer can publish with their own PAT. Never let the engine merge its successor.
+  if (c.repository.toLowerCase() === 'han41858/ai-dev-workflows') return hold('manual_merge');
   const manualLabel = latest(o.events, 'ai:manual-merge');
   if (
     has(issue, 'ai:manual-merge') ||

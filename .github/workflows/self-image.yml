@@ -10,8 +10,10 @@ permissions:
   contents: read
 jobs:
   image:
-    if: github.repository == 'han41858/ai-dev-workflows' && github.ref == 'refs/heads/main' && inputs.approved_sha == github.sha
-    environment: self-image-publish
+    if: >-
+      github.repository == 'han41858/ai-dev-workflows' &&
+      github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+      github.ref == 'refs/heads/main' && inputs.approved_sha == github.sha && github.run_attempt == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -28,8 +30,9 @@ jobs:
           package-manager-cache: false
       - name: 고정 의존성으로 빌드하고 격리 검사
         run: sh self/build.sh
-      - name: 현재 실행의 게시 승인과 main의 필수 CI 재확인
+      - name: 소유자의 직접 게시 승인과 main의 필수 CI 재확인
         env:
+          APPROVED_SHA: ${{ inputs.approved_sha }}
           GH_TOKEN: ${{ github.token }}
         run: node self/publish.mjs
       - name: 검증한 이미지 게시 및 digest 기록

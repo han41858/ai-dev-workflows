@@ -2,12 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { requireManualMerge } from './guard.mjs';
 
-test('수동 머지 라벨 유무와 무관하게 설치 시 main 규칙이 부족하면 거부한다', () => {
+test('1인 운영에서 PR과 최신 필수 검사만으로 설치 가능하며 둘 중 하나라도 없으면 거부한다', () => {
   const review = {
     type: 'pull_request',
-    parameters: { required_approving_review_count: 1, dismiss_stale_reviews_on_push: true },
+    parameters: { required_approving_review_count: 0 },
   };
-  const update = { type: 'update' };
   const ci = {
     type: 'required_status_checks',
     parameters: {
@@ -15,16 +14,14 @@ test('수동 머지 라벨 유무와 무관하게 설치 시 main 규칙이 부�
       required_status_checks: [{ context: '엔진 및 회귀 테스트' }],
     },
   };
-  requireManualMerge([review, update, ci]);
-  for (const missing of [null, [], [review, ci], [update, ci], [review, update]])
+  requireManualMerge([review, ci]);
+  for (const missing of [null, [], [review], [ci]])
     assert.throws(() => requireManualMerge(missing));
   for (const [rule, change] of [
-    [review, { required_approving_review_count: 0 }],
-    [review, { dismiss_stale_reviews_on_push: false }],
     [ci, { strict_required_status_checks_policy: false }],
     [ci, { required_status_checks: [{ context: '다른 검사' }] }],
   ]) {
-    const invalid = [review, update, ci].map((item) =>
+    const invalid = [review, ci].map((item) =>
       item === rule ? { ...rule, parameters: { ...rule.parameters, ...change } } : item,
     );
     assert.throws(() => requireManualMerge(invalid));

@@ -19,8 +19,12 @@ try {
   assert.equal(readFileSync(untouched, 'utf8'), 'const n=1');
   rmSync(changed);
   rmSync(untouched);
-  const result = docker(dir, image, stage('/usr/local/bin/check'), []);
-  assert(result.ok, result.diagnosis);
+  // Run the full positive check once on a candidate produced by the offline pilot.
+  const id = execFileSync('docker', ['image', 'inspect', '--format', '{{.Id}}', image], {
+    encoding: 'utf8',
+  }).trim();
+  const start = Date.now();
+  execFileSync(process.execPath, ['self/pilot.mjs', '.', id], { stdio: 'inherit' });
   for (const name of ['package-lock.json', 'package.json']) {
     const path = join(dir, name);
     const original = readFileSync(path);
@@ -28,7 +32,7 @@ try {
     assert(!docker(dir, image, stage('/usr/local/bin/check'), []).ok);
     writeFileSync(path, original);
   }
-  console.log('변경 파일 포맷·격리 검사·의존성 불일치 차단 통과', result.ms, 'ms');
+  console.log('변경 파일 포맷·격리 검사·의존성 불일치 차단 통과', Date.now() - start, 'ms');
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
