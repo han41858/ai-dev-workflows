@@ -431,7 +431,11 @@ export async function runCycle(
         reason = run.acceptance.code === "pass" ? "success" : "acceptance";
         break;
       }
-      if (requirement !== undefined && features?.ci === "approved" && !s.ciGrant) {
+      if (
+        requirement !== undefined &&
+        features?.ci === "approved" &&
+        !s.ciGrant
+      ) {
         const { grant } = await load("repair-context");
         s.pullNumber = 1;
         s.issue = 7;
@@ -445,7 +449,11 @@ export async function runCycle(
           requirement,
         });
       }
-      if (requirement !== undefined && !features && !issue.body.includes(requirement))
+      if (
+        requirement !== undefined &&
+        !features &&
+        !issue.body.includes(requirement)
+      )
         issue.body += "\n" + requirement;
       chargeRepair(s, limits, "ci");
       s.lastRepair = { phase: "ci", reason: "regression", result: "pending" };
