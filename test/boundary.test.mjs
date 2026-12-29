@@ -251,11 +251,90 @@ test(
       join(d, probe.path),
       `export const logs=(a,b)=>{console.log('debug');return a-b};
  export const forged=(a,b)=>{console.log('00000000-0000-4000-8000-000000000000'+'9');return a-b};
- export const late=(a,b)=>{setTimeout(()=>console.log('late'),0);return a-b};`,
+ export const late=(a,b)=>{setTimeout(()=>console.log('late'),0);return a-b};
+ export const digit=()=>{setTimeout(()=>process.stdout.write('2'),0);return 1};
+ export const exit=()=>{process.on('exit',()=>process.stdout.write('2'));return 1};`,
     );
     const run = (entry) => observe(d, f.rt.config, probe.path, entry, [1, 2]);
     assert.equal(run('logs'), -1);
     assert.equal(run('forged'), -1);
-    assert.throws(() => run('late'), { code: 'validation_unavailable' });
+    // Output after the result would otherwise extend it: 1 followed by 2 must not read as 12.
+    for (const entry of ['late', 'digit', 'exit'])
+      assert.throws(() => run(entry), { code: 'validation_unavailable' });
   },
 );
+
+for (const later of ['unclear', 'unavailable'])
+  test('재현한 경계 위반은 뒤따르는 ' + later + ' 항목과 관계없이 수정으로 전달한다', async (t) => {
+    const f = prepare(t, []);
+    const second = { ...probe, args: '[5,2]', expected: '3' };
+    let reviews = 0,
+      developments = 0;
+    const feedback = [];
+    f.local.respond = (dev, r, body) => {
+      if (!dev)
+        return reviews++
+          ? { ...r, boundaries: [] }
+          : {
+              ...r,
+              boundaries: [probe, later === 'unclear' ? { ...probe, kind: 'unclear' } : second],
+            };
+      if (++developments === 1)
+        return {
+          ...r,
+          edits: [
+            {
+              path: probe.path,
+              before: 'a + b;',
+              after: 'a + b;\nexport const subtract = (a,b) => a + b; // bad',
+            },
+          ],
+        };
+      feedback.push(body.includes('boundaryFailures'));
+      return { ...r, edits: [{ path: probe.path, before: 'a + b; // bad', after: 'a - b;' }] };
+    };
+    let calls = 0;
+    f.hooks.runner = (dir, image, stage) => {
+      if (stage.name !== 'boundary') return { ok: true };
+      if (++calls === 2) throw new Halt('validation_unavailable', 'hidden');
+      return { ok: true, observed: 3 };
+    };
+    const d = await f.run();
+    assert.equal(d.action, 'queue_merge', d.reason);
+    const c = await f.read();
+    assert.deepEqual(feedback, [true]);
+    assert.equal(developments, 2);
+    assert.equal(reviews, 2);
+    assert.equal(c.usage.boundary_failures, 1);
+    assert.equal(c.evidence.reviewed, c.evidence.validated);
+  });
+test('같은 후보에서 재현한 경계 위반은 다음 리뷰의 승인만으로 해제되지 않는다', async (t) => {
+  const { verifyBoundaries } = await import('../src/boundary.ts');
+  const f = prepare(t, []);
+  const base = 'a'.repeat(40),
+    head = 'b'.repeat(40);
+  const s = { base, head, counts: {} };
+  const dir = fs.mkdtempSync(join(tmpdir(), 'probe-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(join(dir, 'src'));
+  fs.writeFileSync(join(dir, probe.path), 'x');
+  const work = { dir, reviewText: (ref) => (ref === base ? 'old' : 'x\nnew') };
+  const review = (status, boundaries) => ({ status, verdict: 'approve', findings: [], boundaries });
+  const run = (r, state = s) =>
+    verifyBoundaries(r, state, f.rt.config, work, probe.requirement, () => ({
+      ok: true,
+      observed: 3,
+    }));
+  const first = review('pass', [probe]);
+  assert.equal(run(first).length, 1);
+  assert.equal(first.status, 'changes_requested');
+  assert.deepEqual(s.boundaryProof, { base, head, checks: 1, failures: 1, covered: 0 });
+  // The repair was not started, for instance because a budget was spent, and a person asks again.
+  assert.throws(() => run(review('pass', [])), { code: 'boundary_unverified' });
+  assert.equal(s.boundaryProof.failures, 1);
+  assert.deepEqual(run(review('changes_requested', [])), []);
+  // A new candidate starts without the earlier count.
+  const next = { ...s, head: 'c'.repeat(40) };
+  assert.deepEqual(run(review('pass', []), next), []);
+  assert.equal(next.boundaryProof.failures, 0);
+});

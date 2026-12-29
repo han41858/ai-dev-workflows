@@ -303,3 +303,23 @@ test('리뷰 지적대로 테스트 기대값을 고친 후보는 회귀로 단�
   assert.equal(c.execution.lastRepair.result, 'repeated');
   assert(!JSON.stringify(c).includes('hidden-original'));
 });
+
+test('일반 검사 이름이 regression이어도 누적 검사 판정과 섞이지 않는다', async (t) => {
+  const f = fixture(t);
+  f.rt.config.modelProfile = 'balanced';
+  f.rt.config.checks = [{ ...f.rt.config.checks[0], name: 'regression' }];
+  let dev = 0;
+  f.local.respond = (isDev, r) =>
+    isDev && ++dev < 3
+      ? { ...r, edits: [{ ...r.edits[0], after: r.edits[0].after + ' // faulty ' + dev }] }
+      : r;
+  f.hooks.runner = (dir, img, stage) =>
+    stage.name === 'regression' && fs.readFileSync(join(dir, path), 'utf8').includes('// faulty')
+      ? { ok: false, diagnosis: 'x' }
+      : { ok: true };
+  const d = await f.run();
+  assert.equal(d.action, 'queue_merge', d.reason);
+  const c = await f.read();
+  assert.equal(dev, 3);
+  assert.equal(c.usage.check_regression, 2);
+});

@@ -91,9 +91,13 @@ export function replay(
         'regression_unclear',
         '변경된 기준·추가 승인과 기존 검사의 충돌을 확인하세요.',
       );
-    throw new Halt(
-      'check_regression',
-      '직전 통과 후보에서 기존 조건과 원래 지적을 함께 만족하도록 회귀를 수정하세요. 원래 지적이 기존 검사의 기대값 변경을 요구해 둘을 함께 만족할 수 없으면 needs_human으로 보류하세요.',
+    // A configured check may also be named regression. Only this origin marks a replayed suite.
+    throw Object.assign(
+      new Halt(
+        'check_regression',
+        '직전 통과 후보에서 기존 조건과 원래 지적을 함께 만족하도록 회귀를 수정하세요. 원래 지적이 기존 검사의 기대값 변경을 요구해 둘을 함께 만족할 수 없으면 needs_human으로 보류하세요.',
+      ),
+      { replayed: true },
     );
   }
   for (const entry of h.suites) {

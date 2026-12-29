@@ -449,6 +449,7 @@ export class Development {
     const { s, config: c } = ctx;
     let failed: unknown;
     let previous: string | undefined;
+    let replayedBefore = false;
     for (;;) {
       // A candidate the local checks refused is a separate task from the one that produced it.
       const step = failed ? 'validation_repair' : phase;
@@ -480,17 +481,15 @@ export class Development {
         )
           throw error;
         // The restored suite may assert what the review asked to change. One attempt, then a person decides.
-        if (
-          error.code === 'check_regression' &&
-          s.lastRepair?.reason === 'check_regression' &&
-          s.lastRepair.result === 'pending'
-        ) {
+        const replayed = 'replayed' in error && error.replayed === true;
+        if (replayed && replayedBefore && s.lastRepair?.result === 'pending') {
           s.lastRepair.result = 'repeated';
           throw new Halt(
             'regression_unclear',
             '보완 후에도 이전 검사와 새 후보가 충돌합니다. 계약 변경인지 확인하세요.',
           );
         }
+        replayedBefore = replayed;
         if (s.lastRepair?.result === 'pending') s.lastRepair.result = 'failed';
         // A generic exit status or a missing edit anchor alone cannot identify a defect.
         const signature =
