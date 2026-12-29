@@ -82,6 +82,32 @@ for (const [agent, mode, extra] of [
   ['claude', 'review', { verdict: 'hold', findings: [] }],
   ['codex', 'development', { title: '', edits: [] }],
 ]) {
+  test(agent + ' 재리뷰 요청에만 엄격한 수정분 조회 스키마를 한 번 포함한다', async () => {
+    const end = { ...hold, verdict: 'hold', findings: [] };
+    const first = scenario(agent, 'review', 100000, [end]);
+    const revision = scenario(agent, 'review', 100000, [end], inspect, true);
+    await first.go();
+    await revision.go();
+    const { tools } = JSON.parse(revision.bodies[0]);
+    const added = tools.filter((t) => t.name === 'read_revision_diff');
+    assert.equal(added.length, 1);
+    assert.deepEqual(
+      tools.filter((t) => t.name !== 'read_revision_diff'),
+      JSON.parse(first.bodies[0]).tools,
+    );
+    const [tool] = added;
+    assert.equal(tool.strict, true);
+    if (agent === 'codex') assert.equal(tool.type, 'function');
+    assert.deepEqual(agent === 'codex' ? tool.parameters : tool.input_schema, {
+      type: 'object',
+      properties: {
+        line: { type: 'integer' },
+        count: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+      },
+      required: ['line', 'count'],
+      additionalProperties: false,
+    });
+  });
   test(agent + ' 재리뷰 수정분은 전체 변경과 별도로 중복량과 예산을 계산한다', async () => {
     const lookup = explorer('examples/manual', policy, '가\n나\n라', {
       head: 'head',

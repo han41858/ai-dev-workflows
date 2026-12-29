@@ -78,7 +78,9 @@ Actions 로그에서 `model_usage_attempt`와 `model_input_blocked`를 검색합
 
 `read_diff`는 최초 기준부터 현재 HEAD까지 읽습니다. 같은 기준에서 차단 지적을 반영한 새 HEAD를 재리뷰할 때만 `read_revision_diff`로 직전 리뷰 후보 대비 수정분을 따로 읽을 수 있습니다. `previousBlockers.truncated`가 참이면 3,200자 미리보기 뒤의 변경도 확인합니다. 수정분은 서명 기록에 저장하지 않습니다.
 
-도구 스키마를 변경하면 전파 전이나 첫 도입 저장소에서 승인받은 OpenAI·Anthropic 실행을 각각 확인합니다. 첫 요청이 스키마 오류 없이 처리되고, 실제 조회 후 다음 요청의 `inputBudget.tools.read_file.calls` 또는 `inputBudget.tools.read_diff.calls`가 증가하는지 확인합니다. 모의 응답만으로는 공급자의 스키마 수락 여부를 확인할 수 없습니다.
+도구 스키마를 변경하면 전파 전이나 첫 도입 저장소에서 승인받은 OpenAI·Anthropic 실행을 각각 확인합니다. 첫 요청이 스키마 오류 없이 처리되고, 실제 조회 후 다음 요청의 `inputBudget.tools.read_file.calls` 또는 `inputBudget.tools.read_diff.calls`가 증가하는지 확인합니다.
+
+재리뷰 전용 도구를 변경한 경우에는 같은 기준에서 차단 지적을 반영해 HEAD가 바뀐 재리뷰로 두 공급자를 각각 확인합니다. 재리뷰 첫 요청의 스키마 수락 여부와 실제 수정분 조회 후 같은 대화의 다음 요청에서 `inputBudget.tools.read_revision_diff.calls`가 증가했는지를 구분해 기록합니다. 일반 리뷰나 `read_diff` 호출만으로는 수정분 조회를 검증할 수 없습니다. 모델이 도구를 사용하지 않았다면 조회 동작은 미확인으로 남깁니다. 모의 응답만으로는 공급자의 스키마 수락 여부를 확인할 수 없습니다.
 
 안내 문구의 영향을 살필 때는 같은 공급자·역할의 유사한 작업끼리 도입 전후의 실행당 턴 수와 마지막 기록의 도구별 `calls`를 비교합니다. 재시도는 같은 턴으로 세고, 조기 제출이나 조회 세분화 여부를 판단할 때는 완료·보류·한도 초과 결과도 함께 봅니다. 도입 전 기록에 없는 지표는 0으로 간주하지 않습니다.
 
