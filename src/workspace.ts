@@ -546,11 +546,20 @@ export class Snapshot {
 // Only JSON values cross this interface. Keep the expected result outside the container.
 // A module that cannot be loaded or called here is reported by a fixed code, never by its message:
 // the image, the syntax or a dependency may be unsupported without the candidate being wrong.
+// In the default environment no package is installed, so a call that looked for one says nothing
+// about the project: the function may have caught the failure and taken a path the project never
+// takes. Such a call is refused whatever it returned. The approved environment is authoritative.
 const harness = `
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
-const {path,entry,args}=JSON.parse(readFileSync('.probe.json','utf8'));
+import * as nodeModule from 'node:module';
+const {path,entry,args,strict}=JSON.parse(readFileSync('.probe.json','utf8'));
+let missing=false;
+const local=/^(?:[.]{0,2}[/]|file:|node:|data:|#)/;
+if(typeof nodeModule.registerHooks==='function')nodeModule.registerHooks({resolve(spec,context,next){
+ try{return next(spec,context)}catch(e){if(!local.test(spec))missing=true;throw e}
+}});
 const write=process.stdout.write.bind(process.stdout);
 const nonce=randomUUID();
 const stringify=JSON.stringify;
@@ -574,12 +583,67 @@ try{
  refuse(code??(e instanceof SyntaxError?'invalid_syntax':'load_failed'));
 }
 if(typeof fn!=='function')refuse('entry_missing');
-let result;
-try{result=await fn(...args)}catch{refuse('entry_threw')}
+let result,threw=false;
+try{result=await fn(...args)}catch{threw=true}
+if(strict&&missing)refuse('module_not_found');
+if(threw)refuse('entry_threw');
 write(nonce+stringify(result,(_,v)=>{
  if(v===undefined||typeof v==='function'||typeof v==='symbol'||(typeof v==='number'&&!Number.isFinite(v)))throw Error();
  return v;
 })+nonce);
+`;
+// Runs one test file with the built-in runner and reports only counts. A file that cannot be
+// loaded is refused by the same fixed codes, so another runner's tests are never counted.
+const witnessHarness = `
+import {readFileSync} from 'node:fs';
+import {run} from 'node:test';
+import {randomUUID} from 'node:crypto';
+import {pathToFileURL} from 'node:url';
+import {isDeepStrictEqual} from 'node:util';
+import * as nodeModule from 'node:module';
+const {path,specifier,module,sentinel,actual}=JSON.parse(readFileSync('.probe.json','utf8'));
+const write=process.stdout.write.bind(process.stdout);
+const exit=process.exit.bind(process);
+const nonce=randomUUID();
+const stringify=JSON.stringify;
+const parse=JSON.parse;
+const same=isDeepStrictEqual;
+const has=Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+const codes={
+ ERR_UNKNOWN_FILE_EXTENSION:'runtime_unsupported',
+ ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX:'unsupported_syntax',
+ ERR_INVALID_TYPESCRIPT_SYNTAX:'invalid_syntax',
+ ERR_MODULE_NOT_FOUND:'module_not_found',
+ MODULE_NOT_FOUND:'module_not_found',
+ ERR_UNSUPPORTED_DIR_IMPORT:'module_not_found',
+ ERR_PACKAGE_PATH_NOT_EXPORTED:'module_not_found',
+};
+const from=pathToFileURL(path).href,wanted=pathToFileURL(module).href;
+let loaded=false,other=false;
+if(typeof nodeModule.registerHooks==='function')nodeModule.registerHooks({resolve(spec,context,next){
+ const found=next(spec,context);
+ if(context.parentURL===from&&spec===specifier){if(found.url===wanted)loaded=true;else other=true}
+ return found;
+}});
+write(nonce+'\\n');
+let pass=0,fail=0,hit=0,refused;
+const stream=run({files:[path],isolation:'none',concurrency:1});
+stream.on('test:pass',(e)=>{if(e.details?.type!=='suite'&&e.skip===undefined&&e.todo===undefined)pass++});
+stream.on('test:fail',(e)=>{
+ const error=e.details?.error,code=error?.code;
+ if(e.todo===undefined)fail++;
+ if(typeof code==='string'&&has(codes,code))refused??=codes[code];
+ if(sentinel===undefined||e.todo!==undefined)return;
+ try{
+  const cause=error?.cause,seen=cause?.matcherResult??cause;
+  if(seen?.expected===sentinel&&same(parse(stringify(seen.actual)),actual))hit++;
+ }catch{}
+});
+stream.on('data',()=>{});
+stream.on('end',()=>{
+ write(refused?nonce+'!'+refused+nonce:nonce+stringify({pass,fail,hit,loaded:loaded&&!other})+nonce);
+ exit(0);
+});
 `;
 // Why an isolated call produced no value. None of these alone shows a defect in the candidate.
 export const probeRefusals = [
@@ -611,24 +675,93 @@ export function parseObservation(
   }
   return { observed: JSON.parse(value) };
 }
-export function observe(
+// Without a runtime of its own the default Node may be unable to load a module that the
+// project's approved environment can. A thrown exception or a missing export is not such a case.
+const retried: readonly ProbeRefusal[] = [
+  'runtime_unsupported',
+  'unsupported_syntax',
+  'invalid_syntax',
+  'module_not_found',
+  'load_failed',
+];
+export type ProbeEnvironment = 'node' | 'project';
+// The engine writes both commands. Nothing from the model or the candidate selects a runner.
+type ProbeJob = {
+  // The stage name tells a call of the function from a run of an existing test.
+  stage: 'boundary' | 'evidence';
+  harness: string;
+  input: Record<string, unknown>;
+  // Engine-written files beside the copied sources, such as a changed copy of a test.
+  replaced?: Record<string, string>;
+};
+function probeStage(c: Policy, environment: ProbeEnvironment, stage: ProbeJob['stage']) {
+  const runtime = c.boundaryRuntime;
+  return {
+    name: environment === 'node' ? stage : stage + '-project',
+    command:
+      environment === 'node' || !runtime
+        ? 'node --permission --allow-fs-read=/tmp/project .probe.mjs'
+        : // A missing dependency directory is an environment failure, not an unresolved package.
+          'test -d ' +
+          runtime.modules +
+          '/. && test -r ' +
+          runtime.modules +
+          ' && test -x ' +
+          runtime.modules +
+          ' && ln -s ' +
+          runtime.modules +
+          ' node_modules && exec node' +
+          (runtime.import ? ' --import ' + runtime.import : '') +
+          ' .probe.mjs',
+    timeoutSeconds: Math.min(15, ...c.checks.map((x) => x.timeoutSeconds)),
+  };
+}
+// Names a loader or Node itself discovers without being told. The candidate may add one anywhere.
+export function discoveredConfig(path: string) {
+  const name = path.slice(path.lastIndexOf('/') + 1);
+  return (
+    name.startsWith('.') ||
+    /^(package|[jt]sconfig(?:[.-][^/]*)?)[.]json[c5]?$/.test(name) ||
+    /[.]config[.][^./]+$/.test(name)
+  );
+}
+const moduleSource = /[.]([cm]?[jt]s|[jt]sx)$/;
+function observeIn(
+  environment: ProbeEnvironment,
   dir: string,
   c: Policy,
-  path: string,
-  entry: string,
-  args: unknown[],
-  runner: Runner = docker,
+  job: ProbeJob,
+  runner: Runner,
 ) {
   const temp = fs.mkdtempSync(join(tmpdir(), 'ai-boundary-'));
   try {
-    for (const p of files(dir).filter((p) => allowed(p, c))) {
+    const project = environment === 'project';
+    const extra = project ? (c.boundaryRuntime?.files ?? []) : [];
+    const editable = files(dir).filter((p) => allowed(p, c) && !extra.includes(p));
+    // The approved runner must resolve modules from approved files alone. A configuration the
+    // candidate can edit would let it choose which implementation the check loads.
+    if (project && editable.some(discoveredConfig)) throw { refused: 'config_unprotected' };
+    // Without a file the policy names, the runner would fall back to defaults of its own.
+    const present = files(dir);
+    if (extra.some((p) => !present.includes(p))) throw { refused: 'config_missing' };
+    const copied = project ? editable.filter((p) => moduleSource.test(p)) : editable;
+    for (const p of [...copied, ...extra]) {
       fs.mkdirSync(dirname(join(temp, p)), { recursive: true });
       fs.copyFileSync(join(dir, p), join(temp, p));
     }
-    fs.writeFileSync(join(temp, '.probe.mjs'), harness, { flag: 'wx' });
-    fs.writeFileSync(join(temp, '.probe.json'), JSON.stringify({ path, entry, args }), {
-      flag: 'wx',
-    });
+    // The dependency directory comes from the image, never from the candidate.
+    if (fs.lstatSync(join(temp, 'node_modules'), { throwIfNoEntry: false })) throw Error();
+    fs.writeFileSync(join(temp, '.probe.mjs'), job.harness, { flag: 'wx' });
+    fs.writeFileSync(
+      join(temp, '.probe.json'),
+      JSON.stringify({ ...job.input, strict: !project }),
+      { flag: 'wx' },
+    );
+    // A replacement keeps its path, so the file finds its fixtures and snapshots as before.
+    for (const [p, text] of Object.entries(job.replaced ?? {})) {
+      if (!fs.lstatSync(join(temp, p), { throwIfNoEntry: false })?.isFile()) throw Error();
+      fs.writeFileSync(join(temp, p), text);
+    }
     const digest = () =>
       JSON.stringify(
         files(temp)
@@ -636,27 +769,95 @@ export function observe(
           .map((p) => [p, fingerprint(join(temp, p))]),
       );
     const before = digest();
-    const r = runner(
-      temp,
-      c.image,
-      {
-        name: 'boundary',
-        command: 'node --permission --allow-fs-read=/tmp/project .probe.mjs',
-        timeoutSeconds: Math.min(15, ...c.checks.map((x) => x.timeoutSeconds)),
-      },
-      [],
-      false,
-      true,
-    );
-    if (!r.ok || digest() !== before) throw Error();
+    const r = runner(temp, c.image, probeStage(c, environment, job.stage), [], false, true);
+    if (digest() !== before) throw Error();
+    // The approved runner itself did not start, for instance because the image lacks it.
+    if (!r.ok) throw environment === 'project' ? { refused: 'environment_failed' } : Error();
     if ('refused' in r && probeRefusals.includes(r.refused as ProbeRefusal))
-      throw Object.assign(Error(), { refused: r.refused });
+      throw { refused: r.refused };
     if (!('observed' in r) || r.observed === undefined) throw Error();
     return r.observed;
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+}
+export function observe(
+  dir: string,
+  c: Policy,
+  path: string,
+  entry: string,
+  args: unknown[],
+  runner: Runner = docker,
+  trace: { environment?: ProbeEnvironment } = {},
+) {
+  return isolated(
+    dir,
+    c,
+    { stage: 'boundary', harness, input: { path, entry, args } },
+    runner,
+    trace,
+  );
+}
+// Runs one existing test file with the built-in runner. Besides the counts it reports whether
+// the file resolved the named import to the given module, and with a replacement whether a test
+// failed in an assertion that expected the replaced value and saw the declared one.
+export type Witnessed = { path: string; specifier: string; module: string };
+export function witness(
+  dir: string,
+  c: Policy,
+  test: Witnessed,
+  replaced: { text: string; sentinel: string; actual: unknown } | undefined,
+  runner: Runner = docker,
+  trace: { environment?: ProbeEnvironment } = {},
+): { pass: number; fail: number; hit: number; loaded: boolean } {
+  const counts = isolated(
+    dir,
+    c,
+    {
+      stage: 'evidence',
+      harness: witnessHarness,
+      input: replaced ? { ...test, sentinel: replaced.sentinel, actual: replaced.actual } : test,
+      replaced: replaced && { [test.path]: replaced.text },
+    },
+    runner,
+    trace,
+  ) as { pass?: unknown; fail?: unknown; hit?: unknown; loaded?: unknown };
+  const valid = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) >= 0;
+  if (!counts || !valid(counts.pass) || !valid(counts.fail))
+    throw new Halt('validation_unavailable', '격리 경계 검사를 완료할 수 없습니다.');
+  return {
+    pass: counts.pass,
+    fail: counts.fail,
+    hit: valid(counts.hit) ? counts.hit : 0,
+    loaded: counts.loaded === true,
+  };
+}
+function isolated(
+  dir: string,
+  c: Policy,
+  job: ProbeJob,
+  runner: Runner,
+  trace: { environment?: ProbeEnvironment },
+) {
+  let environment: ProbeEnvironment = 'node';
+  try {
+    trace.environment = environment;
+    try {
+      return observeIn(environment, dir, c, job, runner);
+    } catch (e) {
+      const refused = (e as { refused?: ProbeRefusal }).refused;
+      if (!c.boundaryRuntime || !refused || !retried.includes(refused)) throw e;
+    }
+    trace.environment = environment = 'project';
+    return observeIn(environment, dir, c, job, runner);
   } catch (e) {
     if (e instanceof Halt && e.code === 'validation_timeout')
       throw new Halt('validation_timeout', '경계 검사 시간 초과');
-    const detail = (e as { refused?: ProbeRefusal }).refused;
+    const detail = (
+      e as {
+        refused?: ProbeRefusal | 'environment_failed' | 'config_unprotected' | 'config_missing';
+      }
+    ).refused;
     throw Object.assign(
       new Halt(
         'validation_unavailable',
@@ -664,9 +865,7 @@ export function observe(
           ? '격리 경계 검사 대상을 이 환경에서 실행할 수 없습니다(' + detail + ').'
           : '격리 경계 검사를 완료할 수 없습니다.',
       ),
-      detail ? { detail } : {},
+      detail ? { detail, environment } : {},
     );
-  } finally {
-    fs.rmSync(temp, { recursive: true, force: true });
   }
 }
