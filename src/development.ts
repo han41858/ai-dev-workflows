@@ -519,6 +519,7 @@ export class Development {
           s.base &&
           s.head &&
           s.validated === proof(s.base, s.head) &&
+          (s.counts.repairs ?? 0) < c.limits.repairs &&
           modelTurnsLeft(s, c.limits, 'development') >= 1
             ? planEscalation(s, 'revision_evidence_hold')
             : undefined;

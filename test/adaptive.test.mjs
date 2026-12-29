@@ -118,18 +118,20 @@ test('같은 차단 근거 반복 시 1회 인계하고 Astra가 다시 검사',
   assert.equal(c.usage.repairs, 2);
   assert.ok(c.evidence.reviewed);
 });
-for (const [detail, profile, requests, again, recovers] of [
+for (const [detail, profile, requests, again, recovers, repairs] of [
   ['insufficient_evidence', 'adaptive', 20, false, true],
   ['insufficient_evidence', 'adaptive', 4, false, false],
+  ['insufficient_evidence', 'adaptive', 20, false, false, 1],
   ['insufficient_evidence', 'adaptive', 20, true, false],
   ['human_decision', 'adaptive', 20, false, false],
   ['edit_scope', 'adaptive', 20, false, false],
   ['insufficient_evidence', 'fast', 20, false, false],
 ]) {
-  test(`리뷰 반영 보류 후 인계 ${detail}/${profile}/${requests}/${again}`, async (t) => {
+  test(`리뷰 반영 보류 후 인계 ${detail}/${profile}/${requests}/${again}/${repairs ?? 'default'}`, async (t) => {
     const f = repeat(t, 'minor', 1);
     f.rt.config.modelProfile = profile;
     f.rt.config.limits.requests = requests;
+    if (repairs !== undefined) f.rt.config.limits.repairs = repairs;
     const respond = f.local.respond;
     let dev = 0;
     f.local.respond = (isDev, result) => {
