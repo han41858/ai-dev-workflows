@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { summarizeCycles } from "./cycle-summary.mjs";
 
 const profiles = ["fast", "balanced", "quality", "adaptive"];
 
@@ -59,7 +60,17 @@ const rows = after.profiles.map((next) => {
   };
 });
 const result = JSON.stringify(
-  { mode: "mock", comparable, before, after, rows },
+  {
+    mode: "mock",
+    comparable,
+    before,
+    after,
+    rows,
+    metrics: {
+      baseline: summarizeCycles(before.profiles),
+      candidate: summarizeCycles(after.profiles),
+    },
+  },
   null,
   2,
 );
