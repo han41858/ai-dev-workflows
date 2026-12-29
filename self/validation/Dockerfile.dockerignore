@@ -1,0 +1,6 @@
+**
+!package.json
+!package-lock.json
+!self/validation/check
+!self/validation/format
+!self/validation/docker

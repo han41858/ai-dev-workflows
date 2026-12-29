@@ -1,0 +1,49 @@
+name: 자기 개발 검증 이미지 게시
+on:
+  workflow_dispatch:
+    inputs:
+      approved_sha:
+        description: 검토와 CI를 통과한 main 전체 SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  image:
+    if: github.repository == 'han41858/ai-dev-workflows' && github.ref == 'refs/heads/main' && inputs.approved_sha == github.sha
+    environment: self-image-publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: 고정 의존성으로 빌드하고 격리 검사
+        run: sh self/build.sh
+      - name: 현재 실행의 게시 승인과 main의 필수 CI 재확인
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node self/publish.mjs
+      - name: 검증한 이미지 게시 및 digest 기록
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          DOCKER_CONFIG="$(mktemp -d)"
+          export DOCKER_CONFIG
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          image=ghcr.io/han41858/ai-dev-workflows-validation
+          docker tag self-validation:local "$image:$GITHUB_SHA"
+          docker push "$image:$GITHUB_SHA"
+          digest=$(docker buildx imagetools inspect "$image:$GITHUB_SHA" --format '{{.Manifest.Digest}}')
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "$image@$digest" >> "$GITHUB_STEP_SUMMARY"

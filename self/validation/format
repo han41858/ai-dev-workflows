@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+[ "$#" -gt 0 ] || exit 0
+exec /opt/self/node_modules/.bin/prettier --write --ignore-unknown -- "$@"
