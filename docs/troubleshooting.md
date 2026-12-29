@@ -44,7 +44,7 @@
 | `policy_version`                                                                            | 정책 파일의 설정 형식 `version: 2`를 확인합니다.                                                                                              |
 | `duplicate_summary`                                                                         | 상위 진행 댓글이 여러 개입니다. 담당자가 원본과 이력을 대조해 진행 표시를 하나만 남긴 뒤 다시 대조합니다.                                     |
 | `missing_model`, `missing_key`, `target_access`, `github_401`, `github_403`                 | 변수, Environment 범위와 역할별 권한 확인. 필요한 키와 변수는 [모델 프로필](configuration.md#모델-프로필)에 따라 다름                         |
-| `model_profile`                                                                             | 설정의 `modelProfile`을 `legacy`, `balanced`, `fast` 또는 `quality`로 지정하거나 삭제합니다.                                                  |
+| `model_profile`                                                                             | 설정의 `modelProfile`을 `legacy`, `balanced`, `fast`, `quality` 또는 `adaptive`로 지정하거나 삭제합니다.                                      |
 | `model_profile_changed`                                                                     | 승인 당시와 엔진의 모델 구성이 다릅니다. [모델 프로필 전환](updates.md#모델-프로필-전환)에 따라 이전 엔진 SHA를 복원하고 수동 재개합니다.     |
 | `self_review`                                                                               | 리뷰 응답의 모델이 후보를 작성하거나 보완한 모델과 같습니다. 승인으로 기록하지 않았으므로 공급자의 응답 모델을 확인하고 PR을 직접 검토합니다. |
 | `model_unconfirmed`                                                                         | 응답한 모델을 확인할 수 없어 독립 리뷰를 보장하지 못합니다. 공급자 응답을 확인하고 새 이슈로 승인합니다.                                      |

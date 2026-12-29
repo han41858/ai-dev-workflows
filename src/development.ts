@@ -6,6 +6,7 @@ import {
   resolvedBeforeNew,
   progressGuide,
 } from './review-comparison.ts';
+import { recordAdaptive } from './model/adaptive-metrics.ts';
 import { approved } from './repair-context.ts';
 import type { LimitInput } from './github/checkpoint-limit.ts';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
@@ -15,6 +16,7 @@ import { createModelUsageTracker, normalizeUsage, undated } from './model/model-
 import { estimate } from './model/pricing.mjs';
 import {
   assignment,
+  planEscalation,
   codexEffort,
   dependence,
   modelId,
@@ -44,7 +46,7 @@ import {
 import { Snapshot, edit, explorer, validate, type Edit, type Runner } from './workspace.ts';
 import { ParallelReview, type Attempt } from './model/parallel-review.ts';
 import { ModelHold } from './model/hold.ts';
-import { remember, replay } from './regression.ts';
+import { remember, replay, preservation } from './regression.ts';
 import { boundaryGuide, verifyBoundaries, type Probe } from './boundary.ts';
 import { publicModelText, recordReview } from './review-report.ts';
 import { formatGuide, describeFormat, type FormatRun } from './format-proof.ts';
@@ -144,6 +146,7 @@ export class Development {
         tools,
         attempts.length + attempts.filter((a) => a.tools).length,
       );
+      if (s.models?.profile === 'adaptive') s.counts.basic_started_ms ??= Date.now();
       for (const { step } of attempts) {
         if (!ctx.beforeModel) charge(s, 'requests', limits.requests);
         if (role === 'development' && ctx.rt.note)
@@ -167,6 +170,7 @@ export class Development {
       for (const row of rows) {
         const step = row.step as Step;
         const tokens = normalizeUsage(row.agent, row.usage ?? {});
+        recordAdaptive(s, row, tokens);
         if (row.complete && tokens.total !== undefined && !tokens.cacheMismatch) {
           const field = row.agent + '_observed_tokens';
           s.counts[field] = (s.counts[field] ?? 0) + tokens.total;
@@ -186,10 +190,10 @@ export class Development {
       else await ctx.save();
       requireIndependent(s, this.answers);
       if (
-        s.models?.profile === 'quality' &&
+        (s.models?.profile === 'quality' || s.models?.profile === 'adaptive') &&
         rows.some(
           (row) =>
-            row.mode === 'review' &&
+            (row.mode === 'review' || s.models?.profile === 'adaptive') &&
             row.complete &&
             undated(row.responseModel) !== row.requestedModel,
         )
@@ -270,7 +274,15 @@ export class Development {
     else await this.ctx.mark(status, phase);
     const file = join(this.work.dir, 'AGENTS.md');
     const rules = existsSync(file) ? readFileSync(file, 'utf8') : '';
-    const diff = s.head ? this.work.diff(s.base!, s.head) : '';
+    const strategy =
+      mode === 'development' &&
+      s.escalation &&
+      s.escalation.head === s.head &&
+      s.escalation.base === s.base
+        ? s.escalation
+        : undefined;
+    const rebuild = strategy?.mode === 'rebuild';
+    const diff = s.head && !rebuild ? this.work.diff(s.base!, s.head) : '';
     const candidate =
       mode === 'review' && s.head ? { work: this.work, head: s.head, revisionDiff } : undefined;
     const ask = async (step: Step) => {
@@ -293,10 +305,17 @@ export class Development {
               (revisionDiff !== undefined
                 ? '\n' +
                   comparisonGuide +
+                  (s.models?.profile === 'adaptive' && !s.escalation
+                    ? '\n이미 지적한 설계 결함이 반복되고 부분 수정으로 요구사항을 함께 만족할 수 없는 근거가 있을 때만 major 판정과 함께 summary 첫머리에 [design]과 그 근거를 쓰세요.'
+                    : '') +
                   (config.limits.progressRepairs ? '\n' + progressGuide : '')
                 : '')
             : build(config.limits.edits)) +
-          (phase === 'revision' ? '\n' + revisionGuide : ''),
+          (rebuild
+            ? '\n승인된 원본에서 독립적으로 다시 구현하세요. 직전 후보의 공개 검사와 경계 조건을 보존하고 계약과 충돌하면 needs_human으로 보류하세요.'
+            : phase === 'revision'
+              ? '\n' + revisionGuide
+              : ''),
         context: JSON.stringify({
           title: issue.title,
           body: issue.body,
@@ -309,6 +328,7 @@ export class Development {
           postSubmissionCI: mode === 'development' ? config.ci.jobs : undefined,
           approvedCI: approved(this.ctx.rt.key, s),
           developmentNote: !s.ciGrant && mode === 'development' ? this.ctx.rt.note : undefined,
+          strategyChange: strategy && { ...strategy, preserve: preservation(s, this.ctx.rt.key) },
           diffStart: diff.slice(0, 12000),
           diffTruncated: phase === 'revision' ? diff.length > 12000 : undefined,
           ...extra,
@@ -455,6 +475,13 @@ export class Development {
     for (;;) {
       // A candidate the local checks refused is a separate task from the one that produced it.
       const step = failed ? 'validation_repair' : phase;
+      // Change only the working tree. Publication remains a descendant of the PR head.
+      if (
+        s.escalation?.mode === 'rebuild' &&
+        s.escalation.head === s.head &&
+        s.escalation.base === s.base
+      )
+        work.checkout(s.escalation.base);
       const result = await this.ask(phase, { feedback, previousCandidate: failed }, step);
       if (result.status !== 'completed')
         throw new ModelHold('developer_blocked', result.reasonDetailCode);
@@ -487,7 +514,9 @@ export class Development {
           throw error;
         // The restored suite may assert what the review asked to change. One attempt, then a person decides.
         const replayed = 'replayed' in error && error.replayed === true;
-        if (replayed && replayedBefore && s.lastRepair?.result === 'pending') {
+        const regression = replayed && replayedBefore && s.lastRepair?.result === 'pending';
+        let next = regression ? planEscalation(s, 'repeated_regression') : undefined;
+        if (regression && !next && s.lastRepair) {
           s.lastRepair.result = 'repeated';
           throw new Halt(
             'regression_unclear',
@@ -509,7 +538,9 @@ export class Development {
                 ]),
               )
             : undefined;
-        if (signature && signature === previous && s.lastRepair) {
+        if (!regression && signature && signature === previous)
+          next = planEscalation(s, 'repeated_validation');
+        if (!next && signature && signature === previous && s.lastRepair) {
           s.lastRepair.result = 'repeated';
           throw new Halt(
             'repeated_validation',
@@ -518,8 +549,14 @@ export class Development {
         }
         previous = signature;
         chargeRepair(s, c.limits, error.code);
+        if (next) {
+          s.escalation = next;
+          s.counts.up_started_ms = Date.now();
+          previous = undefined;
+          replayedBefore = false;
+        }
         s.lastRepair = { phase: 'validation', reason: error.code, result: 'pending' };
-        failed = { edits, diagnosis: error.message };
+        failed = { edits: next?.mode === 'rebuild' ? undefined : edits, diagnosis: error.message };
         continue;
       }
       const tree = work.tree(final);
@@ -643,7 +680,17 @@ export class Development {
       const blockers = result.findings.filter((v: Json) => v.level === 'blocker');
       if (result.status !== 'changes_requested' || !blockers.length)
         throw new ModelHold('review_blocked', result.reasonDetailCode);
-      if (compareBlockers(s, ctx.rt.key, blockers, previousBlockers, old)) {
+      const repeated = compareBlockers(s, ctx.rt.key, blockers, previousBlockers, old);
+      const next =
+        repeated && s.comparison?.remaining && !s.comparison.states.includes('partial')
+          ? planEscalation(
+              s,
+              result.verdict === 'major' && /^\[design\]\s+\S/.test(result.summary)
+                ? 'repeated_design'
+                : 'repeated_review',
+            )
+          : undefined;
+      if (repeated && !next) {
         if (s.lastRepair?.phase === 'review') s.lastRepair.result = 'repeated';
         throw new Halt('repeated_review', '같은 차단 지적이 반복됐습니다.');
       }
@@ -662,6 +709,11 @@ export class Development {
         s.comparison.states = s.comparison.states.map(() => 'resolved');
       }
       chargeRepair(s, c.limits, undefined, progress);
+      if (next) {
+        s.escalation = next;
+        s.counts.up_started_ms = Date.now();
+        compareBlockers(s, ctx.rt.key, blockers);
+      }
       s.lastRepair = { phase: 'review', reason: 'changes_requested', result: 'pending' };
       await ctx.save('developing', 'revision');
       await this.develop(

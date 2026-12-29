@@ -38,7 +38,7 @@ export interface Policy {
         environment: string;
         vercel: { project: string; scope: string; publisher?: PreviewPublisher };
       };
-  modelProfile?: 'legacy' | 'balanced' | 'fast' | 'quality';
+  modelProfile?: 'legacy' | 'balanced' | 'fast' | 'quality' | 'adaptive';
   dependencies?: { body?: boolean; githubCompletion?: boolean; previousBases?: string[] };
   edits?: {
     extensions?: string[];
@@ -130,9 +130,9 @@ export function parsePolicy(raw: string): Policy {
   );
   requireThat(
     c.modelProfile === undefined ||
-      ['legacy', 'balanced', 'fast', 'quality'].includes(c.modelProfile),
+      ['legacy', 'balanced', 'fast', 'quality', 'adaptive'].includes(c.modelProfile),
     'model_profile',
-    'modelProfile에는 legacy, balanced, fast 또는 quality를 지정하세요.',
+    'modelProfile에는 legacy, balanced, fast, quality 또는 adaptive를 지정하세요.',
   );
   const deps = c.dependencies;
   if (deps !== undefined)
@@ -397,6 +397,7 @@ export interface State {
   developer: Agent;
   model?: string;
   models?: AppliedProfile;
+  escalation?: import('./model/profile.ts').Escalation;
   actors?: Partial<Record<Step, Actor>>;
   authors?: string[];
   base?: string;

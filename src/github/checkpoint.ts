@@ -1,3 +1,4 @@
+import { escalationModes } from '../model/profile.ts';
 import { matchesGrantBase } from '../repair-context.ts';
 import { RateLimitError } from '../github/rate-limit.ts';
 import { unconditional } from '../github/client.ts';
@@ -72,6 +73,7 @@ type Snapshot = {
     | 'pending'
     | 'model'
     | 'actors'
+    | 'escalation'
     | 'authors'
     | 'queueAt'
     | 'manualDevelopment'
@@ -181,9 +183,29 @@ function timestamp(value: string) {
   valid(typeof value === 'string' && Number.isFinite(Date.parse(value)) && value.endsWith('Z'));
   return value;
 }
+function transition(value: State['escalation'], models: State['models'], usage: State['counts']) {
+  if (value === undefined) return;
+  valid(
+    models?.profile === 'adaptive' &&
+      value &&
+      Object.hasOwn(escalationModes, value.reason) &&
+      escalationModes[value.reason] === value.mode &&
+      isSha(value.base) &&
+      (value.head === undefined || isSha(value.head)) &&
+      positive(value.requests) &&
+      value.requests <= usage.requests,
+  );
+  return {
+    reason: value.reason,
+    mode: value.mode,
+    base: value.base,
+    head: value.head,
+    requests: value.requests,
+  };
+}
 function models(value: State['models']) {
   if (value === undefined) return undefined;
-  valid(['balanced', 'fast', 'quality'].includes(value?.profile) && isSha(value.id));
+  valid(['balanced', 'fast', 'quality', 'adaptive'].includes(value?.profile) && isSha(value.id));
   return { profile: value.profile, id: value.id };
 }
 function actors(value: State['actors']) {
@@ -407,6 +429,7 @@ function project(s: State): Snapshot {
       comparison: s.comparison,
       model: s.model,
       actors: actors(s.actors),
+      escalation: transition(s.escalation, s.models, usage),
       authors: authors(s.authors),
       queueAt: s.queueAt === undefined ? undefined : timestamp(s.queueAt),
       manualDevelopment: manualDevelopment && {
@@ -459,6 +482,7 @@ function next(previous: Checkpoint | undefined, s: State): Checkpoint {
     e.receipts = old.receipts;
     e.abandoned = old.abandoned;
     if (old.pending) compatible(JSON.stringify(e.pending) === JSON.stringify(old.pending));
+    if (old.escalation) compatible(JSON.stringify(old.escalation) === JSON.stringify(e.escalation));
     if (old.ciGrant) compatible(JSON.stringify(old.ciGrant) === JSON.stringify(e.ciGrant));
     if (old.manualDevelopment)
       compatible(
@@ -530,6 +554,7 @@ export function parseCheckpoint(body: string, repo: string, issue: number, key: 
   valid(at === undefined || (Number.isSafeInteger(at) && at > 0 && at <= 8640000000000000));
   valid(signed.execution.refused === undefined || isSha(signed.execution.refused));
   models(signed.approval.models);
+  transition(signed.execution.escalation, signed.approval.models, signed.usage);
   return signed;
 }
 
