@@ -279,6 +279,9 @@ export function docker(
       ],
       {
         timeout: step.timeoutSeconds * 1000,
+        // Docker can proxy SIGTERM to a stuck probe and keep execFileSync waiting.
+        // Stop the client so the timeout handler can remove the named container.
+        killSignal: probe ? 'SIGKILL' : 'SIGTERM',
         stdio: ['ignore', 'pipe', 'pipe'],
         maxBuffer: 4 * 1024 * 1024,
       },
@@ -714,7 +717,7 @@ function probeStage(c: Policy, environment: ProbeEnvironment, stage: ProbeJob['s
           ' node_modules && exec node' +
           (runtime.import ? ' --import ' + runtime.import : '') +
           ' .probe.mjs',
-    timeoutSeconds: Math.min(15, ...c.checks.map((x) => x.timeoutSeconds)),
+    timeoutSeconds: Math.min(...c.checks.map((x) => x.timeoutSeconds)),
   };
 }
 // Names a loader or Node itself discovers without being told. The candidate may add one anywhere.
