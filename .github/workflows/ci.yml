@@ -49,14 +49,16 @@ jobs:
               git rev-parse HEAD > self/engine.sha
               node self/stage.mjs "ghcr.io/han41858/ai-dev-workflows-validation@sha256:$(printf '%064d' 1)"
             )
-            exit 0
           fi
           pin=$(cat self/engine.sha)
           [[ "$pin" =~ ^[0-9a-f]{64}$ ]]
           if ! git cat-file -e "$pin^{commit}" 2>/dev/null; then
             git fetch --no-tags --depth=1 https://github.com/han41858/ai-dev-workflows.git "$pin"
           fi
-          image=$(node -p "require('./.github/ai-development.json').image")
+          image=$(cat self/image.txt)
+          if [[ -f .github/ai-development.json ]]; then
+            test "$image" = "$(node -p "require('./.github/ai-development.json').image")"
+          fi
           node self/stage.mjs "$image"
       - name: 자기 개발 설치 시 main의 PR 및 필수 CI 규칙 확인
         if: hashFiles('.github/ai-development.json') != ''

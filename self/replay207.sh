@@ -27,15 +27,22 @@ fi
 [[ $# == 0 ]]
 fetch "$fixed" 2
 test "$(history rev-parse "$fixed^1")" = "$base"
-snapshot "$base" "$work/before"
+bash "$0" prepare "$work/before"
+# No answer or history may enter the model input. Grading gets its own copy.
+test ! -e "$work/before/.git"
+cp -R "$work/before" "$work/graded"
 snapshot "$fixed" "$work/after"
 suite=test/boundary-runtime.test.mjs
-cp "$work/after/$suite" "$work/before/$suite"
+if grep -Fq "끝나지 않는 경계 호출은 validation_timeout" "$work/before/$suite"; then
+  echo "입력에 정답 검사가 포함되어 있습니다." >&2
+  exit 1
+fi
+cp "$work/after/$suite" "$work/graded/$suite"
 limit='경계 호출과 기존 단언 확인은 환경마다 가장 짧은 프로젝트 검사 제한을 따른다'
 cleanup='끝나지 않는 경계 호출은 validation_timeout으로 중단하고 컨테이너를 제거한다'
 
 # A dependency failure or missing test is not evidence of the original defect.
-if (cd "$work/before" && TEST_DOCKER=0 node --test --test-reporter=tap \
+if (cd "$work/graded" && TEST_DOCKER=0 node --test --test-reporter=tap \
   --test-name-pattern="$limit" "$suite") > "$work/baseline"; then
   echo "수정 전 결함이 재현되지 않았습니다." >&2
   exit 1
