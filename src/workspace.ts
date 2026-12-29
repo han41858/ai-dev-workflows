@@ -343,6 +343,7 @@ export function validate(
   baseDir = dir,
   onFormat?: (run: FormatRun) => void,
   previous: string[] = [],
+  replay?: (candidate: string) => void,
 ) {
   for (const [path, value] of changes) {
     requireEditable(path, c);
@@ -395,6 +396,7 @@ export function validate(
         throw new Halt('baseline_failed', check.name + ' 기준 검사도 실패했습니다.');
       throw checkFailure(check.name, result);
     }
+    replay?.(candidate);
     if (evidence) onFormat!(evidence);
     return final;
   } finally {

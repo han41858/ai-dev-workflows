@@ -45,6 +45,7 @@ export function verifyBoundaries(
   work: Snapshot,
   body: string,
   runner?: Runner,
+  passed: Probe[] = [],
 ) {
   const failed: Probe[] = [];
   if (r.status === 'needs_human') return failed;
@@ -96,7 +97,8 @@ export function verifyBoundaries(
     seen.set(key, JSON.stringify(expected));
     const p = { path, line, entry, args, expected };
     proof.checks++;
-    if (!exercise(work.dir, c, s, p, runner)) {
+    if (exercise(work.dir, c, s, p, runner)) passed.push(p);
+    else {
       if (r.findings.filter((f: Json) => f.level === 'blocker').length >= 12) deny();
       proof.failures++;
       failed.push(p);

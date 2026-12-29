@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:cr
 import { Halt, hash, requireThat, type State } from './policy.ts';
 import { publicModelText } from './review-report.ts';
 
-type Purpose = 'ci' | 'review';
+type Purpose = 'ci' | 'review' | 'regression';
 function keyFor(key: string, s: State, kind: Purpose) {
   return Buffer.from(
     hkdfSync(

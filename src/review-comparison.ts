@@ -3,7 +3,7 @@ import type { Json } from './github/client.ts';
 import { open, seal } from './repair-context.ts';
 
 export const comparisonGuide =
-  'previousBlockers는 이전 판단을 검증할 참고 자료입니다. deltaStart는 직전 후보 대비 수정분의 앞부분입니다. truncated가 참이면 read_revision_diff로 1줄부터 line과 count를 지정해 나머지 수정분까지 확인하세요. 지적 범위 밖에서 기존 동작이나 정상 입력을 좁히거나 바꾼 회귀도 확인하세요. 현재 후보 전체와 검사 결과를 독립 평가하세요. 해결된 지적은 다시 요구하지 마세요. 같은 원인이 남으면 evidence 첫머리에 [R1:unchanged] 또는 [R1:partial]처럼 해당 번호와 진전 여부를 적고 현재 근거를 제시하세요. 새 결함은 번호 없이 독립적으로 기록하세요. 판단 불가는 승인하지 마세요.';
+  'previousBlockers는 이전 판단을 검증할 참고 자료입니다. 누적 검사를 통과해도 삭제·약화된 테스트와 승인 범위 변경 여부를 독립적으로 확인하세요. deltaStart는 직전 후보 대비 수정분의 앞부분입니다. truncated가 참이면 read_revision_diff로 1줄부터 line과 count를 지정해 나머지 수정분까지 확인하세요. 지적 범위 밖에서 기존 동작이나 정상 입력을 좁히거나 바꾼 회귀도 확인하세요. 현재 후보 전체와 검사 결과를 독립 평가하세요. 해결된 지적은 다시 요구하지 마세요. 같은 원인이 남으면 evidence 첫머리에 [R1:unchanged] 또는 [R1:partial]처럼 해당 번호와 진전 여부를 적고 현재 근거를 제시하세요. 새 결함은 번호 없이 독립적으로 기록하세요. 판단 불가는 승인하지 마세요.';
 function finding(f: Json) {
   const text = (v: string) => v.replace(/^\[R\d+:(unchanged|partial)\]\s*/, '').trim();
   const evidence = text(f.evidence).replaceAll(f.path + ':' + f.line, f.path + ':line');

@@ -37,7 +37,8 @@ import {
 import { Snapshot, edit, explorer, validate, type Edit, type Runner } from './workspace.ts';
 import { ParallelReview, type Attempt } from './model/parallel-review.ts';
 import { ModelHold } from './model/hold.ts';
-import { boundaryGuide, verifyBoundaries } from './boundary.ts';
+import { remember, replay } from './regression.ts';
+import { boundaryGuide, verifyBoundaries, type Probe } from './boundary.ts';
 import { publicModelText, recordReview } from './review-report.ts';
 import { formatGuide, describeFormat, type FormatRun } from './format-proof.ts';
 import type { Session } from './session.ts';
@@ -449,7 +450,16 @@ export class Development {
         const changes = edit(work.dir, edits, c);
         const previous = s.head ? checkedPaths(work, c, s.base!, s.head) : [];
         final = work.withBaseline(s.base!, (dir) =>
-          validate(work.dir, changes, c, this.hooks.runner, dir, this.captureFormat, previous),
+          validate(
+            work.dir,
+            changes,
+            c,
+            this.hooks.runner,
+            dir,
+            this.captureFormat,
+            previous,
+            (dir) => replay(s, ctx.rt.key, c, work, dir, this.hooks.runner),
+          ),
         );
       } catch (error) {
         if (
@@ -570,7 +580,17 @@ export class Development {
         true,
         result.status === 'pass' && reviewed.draft ? 'review' : undefined,
       );
-      const failures = verifyBoundaries(result, s, c, this.work, issue.body, this.hooks.runner);
+      const passed: Probe[] = [];
+      const failures = verifyBoundaries(
+        result,
+        s,
+        c,
+        this.work,
+        issue.body,
+        this.hooks.runner,
+        passed,
+      );
+      remember(s, ctx.rt.key, c, this.work, passed);
       recordReview(ctx, result, this.work);
       if (result.status === 'pass') {
         if (old)
@@ -632,7 +652,9 @@ export class Development {
       ]),
     );
     const final = work.withBaseline(s.base!, (dir) =>
-      validate(work.dir, changes, c, this.hooks.runner, dir, this.captureFormat),
+      validate(work.dir, changes, c, this.hooks.runner, dir, this.captureFormat, [], (dir) =>
+        replay(s, ctx.rt.key, c, work, dir, this.hooks.runner),
+      ),
     );
     requireThat(
       work.tree(final) === work.git(['rev-parse', s.head! + '^{tree}']).trim(),
@@ -660,7 +682,9 @@ export class Development {
       changes.set(p, existsSync(file) ? readFileSync(file, 'utf8') : null);
     }
     const final = work.withBaseline(newBase, (dir) =>
-      validate(work.dir, changes, c, this.hooks.runner, dir, this.captureFormat),
+      validate(work.dir, changes, c, this.hooks.runner, dir, this.captureFormat, [], (dir) =>
+        replay(s, ctx.rt.key, c, work, dir, this.hooks.runner, newBase),
+      ),
     );
     const updated = work.tree(final);
     await this.publish(
