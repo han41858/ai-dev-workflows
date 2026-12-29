@@ -22,10 +22,19 @@ const boundary = {
   expected: '-4',
   check: '',
 };
-for (const scenario of ['weaken', 'delete', 'probe', 'unstable', 'unavailable', 'limit']) {
+for (const scenario of [
+  'targeted',
+  'weaken',
+  'delete',
+  'probe',
+  'unstable',
+  'unavailable',
+  'limit',
+]) {
   test('직전 후보의 7건 중 2건 회귀 차단 ' + scenario, async (t) => {
     const f = fixture(t);
     f.rt.config.modelProfile = 'balanced';
+    if (scenario === 'targeted') f.rt.config.checks[0].command = 'node check.mjs "$@"';
     if (scenario === 'limit') f.rt.config.limits.repairs = 1;
     let dev = 0,
       rev = 0,
@@ -64,7 +73,7 @@ for (const scenario of ['weaken', 'delete', 'probe', 'unstable', 'unavailable', 
             before: 'a - b;',
             after: dev === 2 ? 'Number(a) - b; // faulty' : 'Number(a) - b;',
           },
-          ...(dev === 2 && scenario !== 'probe'
+          ...(dev === 2 && !['probe', 'targeted'].includes(scenario)
             ? [
                 {
                   path: suite,
@@ -76,7 +85,7 @@ for (const scenario of ['weaken', 'delete', 'probe', 'unstable', 'unavailable', 
         ],
       };
     };
-    f.hooks.runner = (dir, img, stage) => {
+    f.hooks.runner = (dir, img, stage, paths) => {
       const faulty = fs.readFileSync(join(dir, path), 'utf8').includes('// faulty');
       if (stage.name === 'boundary') {
         replay++;
@@ -84,6 +93,7 @@ for (const scenario of ['weaken', 'delete', 'probe', 'unstable', 'unavailable', 
       }
       if (
         stage.name === 'test' &&
+        (scenario !== 'targeted' || paths.includes(suite)) &&
         fs.existsSync(join(dir, suite)) &&
         fs.readFileSync(join(dir, suite), 'utf8') === evidence
       ) {

@@ -97,7 +97,12 @@ export function replay(
     );
   }
   for (const entry of h.suites) {
-    if (entry.digest === current.digest) continue;
+    // With positional arguments, identical files can still mean a different test selection.
+    const stages =
+      entry.digest === current.digest
+        ? c.checks.filter((stage) => /\$(?:\{)?[@*#1-9]/.test(stage.command))
+        : c.checks;
+    if (!stages.length) continue;
     work.withBaseline(entry.head, (old) => {
       const previous = suite(old, c);
       requireThat(
@@ -112,7 +117,7 @@ export function replay(
           fs.mkdirSync(dirname(join(overlay, p)), { recursive: true });
           fs.copyFileSync(join(old, p), join(overlay, p));
         }
-        for (const stage of c.checks) {
+        for (const stage of stages) {
           s.counts.regression_checks = (s.counts.regression_checks ?? 0) + 1;
           if (!runner(overlay, c.image, stage, previous.paths).ok) {
             // A broken or flaky historical suite cannot establish a new regression.
