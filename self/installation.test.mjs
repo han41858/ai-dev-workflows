@@ -1,3 +1,4 @@
+import { configuration, authenticated, packageName } from './config.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -24,6 +25,9 @@ const repo = 'han41858/ai-dev-workflows';
 function verify(root) {
   const result = check(root);
   assert.equal(result.pin, pin);
+  assert.deepEqual(JSON.parse(read(join(root, config))), configuration(result.config.image));
+  const development = read(join(root, files[0]));
+  assert.equal(development.match(/private-ghcr: 'true'/g)?.length, 2);
   assert.equal(result.config.repository, repo);
   assert.equal(result.config.base, 'main');
   assert.deepEqual(result.config.ci, { workflow: 'ci.yml', jobs: ['엔진 및 회귀 테스트'] });
@@ -35,14 +39,12 @@ test('현재 CI 계약과 전체 SHA를 사용한 임시 설치 및 변조 거�
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, '.github/workflows'), { recursive: true });
   copyFileSync('.github/workflows/ci.yml', join(dir, '.github/workflows/ci.yml'));
-  const policy = JSON.parse(read('examples/automatic/ai-development.json'));
-  delete policy.preview;
-  policy.repository = repo;
-  policy.ci.jobs = ['엔진 및 회귀 테스트'];
+  const policy = configuration(packageName + '@sha256:' + '1'.repeat(64));
   writeFileSync(join(dir, config), JSON.stringify(policy));
   install(dir, pin);
-  verify(dir);
   const path = join(dir, files[0]);
+  writeFileSync(path, authenticated(read(path)));
+  verify(dir);
   const valid = read(path);
   for (const bad of [
     valid.replace(pin, 'main'),

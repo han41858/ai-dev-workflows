@@ -34,6 +34,13 @@ jobs:
           bash self/lint.sh "$RUNNER_TEMP/actionlint"
       - name: 자기 개발 호출부 계약 확인
         run: node --test self/*.test.mjs
+      - name: 자기 개발 설치 시 main의 수동 승인 규칙 확인
+        if: hashFiles('.github/ai-development.json') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/han41858/ai-dev-workflows/rules/branches/main | env -u GH_TOKEN node self/guard.mjs
       - name: 형식과 두 구성의 격리 검사
         env:
           TEST_DOCKER: '1'
