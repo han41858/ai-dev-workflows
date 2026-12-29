@@ -1,4 +1,4 @@
-import { contract, grant } from '../repair-context.ts';
+import { ciScopeId, contract, grant } from '../repair-context.ts';
 import { RateLimitError, requireRest } from '../github/rate-limit.ts';
 import { unconditional } from '../github/client.ts';
 import { CheckpointJournal, type Checkpoint } from '../github/checkpoint.ts';
@@ -221,6 +221,12 @@ async function work(ctx: IssueSession, live: Live, hooks: Hooks) {
   } else if (action === 'repair') {
     const v = contract(rt.note);
     requireThat(v !== false, 'ci_candidate', '추가 승인 입력을 확인하세요.');
+    if (live.decision.reason === 'manual_ci_scope')
+      requireThat(
+        v && s.ciScopeHold === ciScopeId(v, s.confirmedStop),
+        'ci_candidate',
+        '보류된 CI 대상을 확인하세요.',
+      );
     if (v) {
       const actor = rt.actor;
       requireThat(
@@ -237,7 +243,10 @@ async function work(ctx: IssueSession, live: Live, hooks: Hooks) {
       );
       s.ciGrant = grant(rt.key, s, actor, v);
     }
-    charge(s, 'manual_ci', 1);
+    if (live.decision.reason === 'manual_ci_scope') {
+      charge(s, 'manual_ci_scope', 1);
+      delete s.ciScopeHold;
+    } else charge(s, 'manual_ci', 1);
   } else if (action === 'review' && rt.reviewHead) charge(s, 'manual_review', 1);
   else if (action === 'develop' || action === 'review')
     charge(s, 'development_runs', c.limits.attempts);
@@ -262,7 +271,33 @@ async function work(ctx: IssueSession, live: Live, hooks: Hooks) {
     }
     if (failure) {
       s.lastRepair = { phase: 'ci_repair', reason: 'required_ci_failed', result: 'pending' };
-      await dev.develop('ci_repair', { failedCI: failure });
+      try {
+        await dev.develop('ci_repair', { failedCI: failure });
+      } catch (error) {
+        if (
+          error instanceof ModelHold &&
+          error.code === 'developer_blocked' &&
+          (error.reasonDetailCode === 'edit_scope' ||
+            error.reasonDetailCode === 'human_decision') &&
+          !s.ciGrant &&
+          s.phase === 'ci_repair' &&
+          s.head === failure.head &&
+          s.base &&
+          s.pullNumber
+        ) {
+          s.ciScopeHold = ciScopeId(
+            {
+              issue: s.issue,
+              pr: s.pullNumber,
+              head: failure.head,
+              base: s.base,
+              source: failure.runId + '/' + failure.attempt,
+            },
+            s.confirmedStop,
+          );
+        }
+        throw error;
+      }
     } else if (action === 'develop') await dev.develop('development');
     await dev.draft();
     await dev.review();

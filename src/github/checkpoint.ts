@@ -53,6 +53,7 @@ type Snapshot = {
     | 'failureKind'
     | 'lastRepair'
     | 'lastFinding'
+    | 'ciScopeHold'
     | 'ciGrant'
     | 'priorReview'
     | 'comparison'
@@ -301,6 +302,8 @@ function project(s: State): Snapshot {
       : undefined;
   if (s.failureKind !== undefined) valid(failureKinds.has(s.failureKind));
   const lastRepair = validRepair(s.lastRepair);
+  if (s.ciScopeHold !== undefined)
+    valid(typeof s.ciScopeHold === 'string' && /^[a-f0-9]{64}$/.test(s.ciScopeHold));
   const grant = s.ciGrant;
   if (grant) {
     valid(
@@ -372,6 +375,7 @@ function project(s: State): Snapshot {
       failureKind: interrupted(status) ? s.failureKind : undefined,
       lastRepair,
       lastFinding: s.lastFinding,
+      ciScopeHold: s.ciScopeHold,
       ciGrant: s.ciGrant,
       priorReview: s.priorReview,
       comparison: s.comparison,

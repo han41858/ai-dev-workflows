@@ -1,4 +1,4 @@
-import { matchesGrantBase } from '../repair-context.ts';
+import { ciScopeId, matchesGrantBase } from '../repair-context.ts';
 import type { observe } from './observe.ts';
 import { identify } from '../github/operation.ts';
 import type { Checkpoint } from '../github/checkpoint.ts';
@@ -433,18 +433,27 @@ export function decide(x: Input) {
           v.source !== manual.source))
     )
       return human('ci_candidate');
+    const afterHold =
+      v &&
+      e.status === 'needs_human' &&
+      e.phase === 'ci_repair' &&
+      e.reasonCode === 'developer_blocked' &&
+      (e.reasonDetailCode === 'edit_scope' || e.reasonDetailCode === 'human_decision') &&
+      usage.manual_ci === 1 &&
+      !usage.manual_ci_scope &&
+      !ciGrant &&
+      e.ciScopeHold === ciScopeId(v, target.stop);
     if (
-      e.status !== 'ci_failed' ||
+      (!afterHold && (e.status !== 'ci_failed' || usage.manual_ci)) ||
       !reviewed ||
       checks !== 'failure' ||
       manual.head !== head ||
       !manual.failureVerified ||
-      manual.source !== candidate.run!.id + '/' + candidate.run!.run_attempt ||
-      usage.manual_ci
+      manual.source !== candidate.run!.id + '/' + candidate.run!.run_attempt
     )
       return human('ci_candidate');
     return left >= requiredRepairRequests(a?.models)
-      ? result('repair', 'manual_ci', 'result')
+      ? result('repair', afterHold ? 'manual_ci_scope' : 'manual_ci', 'result')
       : human('budget_exhausted');
   }
   // A retired response is never a verdict. Only its verified candidate may be reviewed again.
