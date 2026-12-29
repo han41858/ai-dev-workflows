@@ -69,6 +69,7 @@ export interface Policy {
     requestTimeout: number;
     requests: number;
     repairs: number;
+    progressRepairs?: number;
     stageRepairs: number;
     refreshes: number;
     attempts: number;
@@ -280,6 +281,7 @@ export function parsePolicy(raw: string): Policy {
   ];
   requireThat(
     c.limits &&
+      [undefined, 0, 1, 2].includes(c.limits.progressRepairs) &&
       fields.every((k) => positive(c.limits[k])) &&
       c.limits.minutes <= 85 &&
       c.limits.idleTimeout <= c.limits.requestTimeout &&
@@ -478,6 +480,9 @@ const budgetLabels: Record<string, string> = {
   requests: '모델 요청',
   development_runs: '기본 개발 실행',
   repairs: '전체 보완',
+  progress_repairs: '진전 추가 보완',
+  progress_unconfirmed: '이전 차단 해결·신규 결함 근거 부족',
+  ci: 'CI 보완',
   base_refresh: '기준 갱신',
   manual_ci: 'CI 보완 추가 승인',
   manual_review: '독립 리뷰 재요청',
@@ -582,14 +587,14 @@ function repairLedger(counts: State['counts']) {
     .filter(([k, n]) => n > 0 && k.startsWith('check_'))
     .sort(([a], [b]) => a.localeCompare(b));
   const local = entries.reduce((n, [, v]) => n + v, 0);
-  const review = total - local - legacy;
+  const review = total - local - legacy - (counts.ci ?? 0);
   const known =
     !counts.unknown_repairs &&
     legacy >= 0 &&
     review >= 0 &&
     (counts.review_repairs !== undefined
       ? counts.review_repairs === review
-      : local + legacy > 0 || total === 0);
+      : local + legacy + (counts.ci ?? 0) > 0 || total === 0);
   return { entries, total, local, review, known, anchors, legacy, excluded };
 }
 export function repairSummary(counts: State['counts'], limits?: Policy['limits']) {
@@ -604,8 +609,20 @@ export function repairSummary(counts: State['counts'], limits?: Policy['limits']
   return (
     '전체 보완 ' +
     total +
-    (limits ? '/' + limits.repairs : '') +
+    (limits ? '/' + (limits.repairs + (limits.progressRepairs ?? 0)) : '') +
     '회' +
+    (limits?.progressRepairs || counts.progress_repairs
+      ? ' (기본 ' +
+        (total - (counts.progress_repairs ?? 0)) +
+        '/' +
+        (limits?.repairs ?? '?') +
+        '회 · 진전 추가 ' +
+        (counts.progress_repairs ?? 0) +
+        '/' +
+        (limits?.progressRepairs ?? 0) +
+        '회)'
+      : '') +
+    (counts.ci ? ' · CI 보완 ' + counts.ci + '/' + (limits?.stageRepairs ?? '?') + '회' : '') +
     (limits && stage ? ' · 단계별 보완 최대 ' + stage + '/' + limits.stageRepairs + '회' : '') +
     ' · 리뷰 반영 ' +
     (known ? review + '회' : '미확인') +
@@ -630,10 +647,24 @@ export function repairSummary(counts: State['counts'], limits?: Policy['limits']
 }
 
 // Check every counter before charging any, so a refused repair leaves all of them unchanged.
-export function chargeRepair(s: State, limits: Policy['limits'], stage?: string) {
+export function chargeRepair(s: State, limits: Policy['limits'], stage?: string, progress = false) {
   const items: [string, number][] = [];
   if (stage) items.push([stage, limits.stageRepairs]);
-  if (stage !== 'anchor') items.push(['repairs', limits.repairs]);
+  const extra = limits.progressRepairs ?? 0;
+  const exhaustedBase = used(s, 'repairs') >= limits.repairs;
+  const atReviewLimit = extra > 0 && exhaustedBase && !stage;
+  const extend = atReviewLimit && progress && repairLedger(s.counts).known;
+  if (atReviewLimit && !extend && used(s, 'progress_repairs') < extra)
+    throw exhausted(
+      s,
+      'progress_unconfirmed',
+      extra,
+      '이전 차단 해결과 새 결함을 모두 확인할 수 없어 추가 보완을 허용하지 않았습니다. ' +
+        repairSummary(s.counts, limits),
+    );
+  if (atReviewLimit) items.push(['progress_repairs', extra]);
+  if (stage !== 'anchor')
+    items.push(['repairs', limits.repairs + (atReviewLimit ? extra : used(s, 'progress_repairs'))]);
   const spent = items.filter(([key, max]) => !within(used(s, key), max));
   const left = requestsLeft(s, limits);
   if (spent.length || left < requiredRepairRequests(s.models)) {
