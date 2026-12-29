@@ -575,3 +575,52 @@ test('편집 진단에는 허용된 규칙과 검증한 수만 남긴다', async
     assert.equal(editDiagnostics([{ ...rejected, ...item }]), undefined);
   assert.equal(editDiagnostics([empty, empty, empty]), undefined);
 });
+
+for (const agent of ['codex', 'claude']) {
+  const meta = { title: '✨ 계산: 기능 추가', summary: '결과 요약' };
+  const five = Array.from({ length: 5 }, (_, i) => ({ ...edit, path: 'src/' + i + '.mjs' }));
+  const bad = { ...done(five), title: '@bad' };
+  test(agent + ' 제목만 교정하고 제출된 다섯 편집과 중간 제출을 보존한다', async () => {
+    for (const replies of [
+      [bad, meta],
+      [partial(five.slice(0, 2)), { ...done(five.slice(2)), summary: ' ' }, meta],
+    ]) {
+      const run = develop(agent, replies, { edits: 5 });
+      assert.deepEqual((await run.go()).edits, five);
+      const body = run.bodies.at(-1);
+      assert.deepEqual((body.text?.format ?? body.output_config.format).schema.required, [
+        'title',
+        'summary',
+      ]);
+      assert.equal(body.tool_choice.type ?? body.tool_choice, 'none');
+    }
+  });
+  test(agent + ' 명확한 제목 기호만 정규화하고 실제 편집 미제출은 별도 교정한다', async () => {
+    const run = develop(agent, [{ ...done([edit]), title: ':sparkles: 계산：기능 추가' }]);
+    assert.equal((await run.go()).title, meta.title);
+    assert.equal(run.bodies.length, 1);
+    const empty = develop(agent, [{ ...bad, edits: [] }, done([edit])]);
+    assert.deepEqual((await empty.go()).edits, [edit]);
+    assert.match(feedback(agent, empty.bodies[1]), /적용할 편집/);
+  });
+  test(agent + ' 메타데이터 교정에 편집·상태를 섞거나 다시 실패하면 제출하지 않는다', async () => {
+    for (const patch of [
+      { edits: [noop] },
+      { status: 'needs_human' },
+      { summary: '' },
+      { title: '✨ 수정: @금지' },
+      { title: 'bad' },
+    ]) {
+      const run = develop(agent, [bad, { ...meta, ...patch }], { edits: 5 });
+      await assert.rejects(
+        run.go(),
+        (e) => e.code === 'invalid_result' && !JSON.stringify(e.editDiagnostics).includes(secret),
+      );
+      assert.equal(run.bodies.length, 2);
+    }
+    await assert.rejects(develop(agent, [bad], { edits: 5, turns: 1 }).go(), {
+      code: 'invalid_result',
+      resultError: 'invalid_title',
+    });
+  });
+}
