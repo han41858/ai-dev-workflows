@@ -82,7 +82,11 @@ for (const limit of [2, 3]) {
   test('형식 교정 전 리뷰 예산 확인 · ' + limit + '회', async (t) => {
     const f = fixture(t, limit);
     f.local.respond = (_, result) =>
-      f.local.modelCalls === 1 ? { ...result, summary: '' } : result;
+      f.local.modelCalls === 1
+        ? { ...result, summary: '' }
+        : f.local.modelCalls === 2
+          ? { title: result.title, summary: result.summary }
+          : result;
     const s = await f.start();
     if (limit === 2) stopped(f, 1);
     else {
@@ -155,7 +159,7 @@ test('중간 제출과 교정을 이어도 실제 요청과 관측 토큰을 모
     if (!dev) return result;
     if (f.local.modelCalls === 1) return { ...result, status: 'in_progress' };
     if (f.local.modelCalls === 2) return { ...result, summary: '', edits: [] };
-    return { ...result, edits: [] };
+    return { title: result.title, summary: result.summary };
   };
   const request = f.hooks.request;
   f.hooks.request = async (...args) => {

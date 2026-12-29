@@ -163,7 +163,7 @@ test('중간 제출과 형식 교정은 시작한 모델이 이어간다', async
     block,
     (r) => ({ ...edit(r, 'orbit'), status: 'in_progress' }),
     (r) => ({ ...edit(r, 'lunar'), title: '' }),
-    (r) => edit(r, 'lunar'),
+    ({ title, summary }) => ({ title, summary }),
   ]);
   assert.equal((await f.run()).action, 'queue_merge');
   assert.deepEqual(f.models(), [terra, sol, luna, luna, luna, sol]);
@@ -1319,3 +1319,15 @@ for (const scenario of [
     assert.equal(f.sent.length, count);
     assert.equal((await f.read()).usage.manual_ci_scope ?? 0, repeat ? 1 : 0);
   });
+
+test('제목 교정 뒤 원래 편집을 검사하고 독립 리뷰한다', async (t) => {
+  const f = balanced(t, [
+    (r) => ({ ...r, title: '@bad' }),
+    () => ({ title: '✨ 계산: 수정 반영', summary: '수정 완료' }),
+  ]);
+  await f.run();
+  const c = await f.read();
+  assert.deepEqual(f.models(), [terra, terra, sol]);
+  assert.ok(c.evidence.validated);
+  assert.equal(c.evidence.validated, c.evidence.reviewed);
+});
