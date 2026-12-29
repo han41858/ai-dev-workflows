@@ -332,3 +332,74 @@ test('편집 위치 한도 중단과 재개 시 서명 기록의 전체 보완�
     assert.equal(f.local.prCount, 0);
   }
 });
+
+test('진전 추가분은 리뷰에만 1회 사용하고 재개·병렬 요청 부족 시 중복 차감하지 않는다', () => {
+  const cap = { ...limits, progressRepairs: 1 };
+  const s = {
+    models: { profile: 'quality' },
+    counts: { requests: 8, repairs: 3, review_repairs: 3 },
+  };
+  for (const [stage, progress] of [
+    [undefined, false],
+    ['check_test', true],
+    [undefined, true],
+  ]) {
+    assert.throws(() => chargeRepair(s, cap, stage, progress), { code: 'budget_exhausted' });
+    assert.equal(s.counts.repairs, 3);
+  }
+  const enough = { ...cap, requests: 11 };
+  chargeRepair(s, enough, undefined, true);
+  assert.equal(s.counts.progress_repairs, 1);
+  assert.equal(s.counts.repairs, 4);
+  const resumed = structuredClone(s);
+  assert.throws(() => chargeRepair(resumed, enough, undefined, true), { code: 'budget_exhausted' });
+  assert.deepEqual(resumed, s);
+  chargeRepair(resumed, enough, 'anchor');
+  assert.equal(resumed.counts.repairs, 4);
+});
+
+test('인증된 이전 지적 행 변경과 구체적 해결 설명이 모두 필요하다', async () => {
+  const { resolvedBeforeNew } = await import('../src/review-comparison.ts');
+  const old = { head: 'old', items: [{ path: 'file', line: 1, defect: '결함' }] };
+  const read = (ref) => (ref === 'old' ? 'broken\nother' : 'fixed\nother');
+  const fresh = {
+    impact: '결과',
+    fix: '교정',
+    path: 'file',
+    line: 2,
+    evidence: 'other',
+    defect: '새 결함',
+  };
+  const summary = '[R1:resolved] 음수 검사를 추가해 잘못된 값이 거절됩니다.';
+  const check = (notes, patch = {}, lookup = read) =>
+    resolvedBeforeNew(old, 'new', [{ ...fresh, ...patch }], notes, lookup);
+  assert.equal(check([summary]), true);
+  for (const notes of [[''], [summary, '설명 없음'], ['[R1:partial] 일부 해결'], ['[R1:resolved]']])
+    assert.equal(check(notes), false);
+  assert.equal(check([summary], { line: 1, defect: '표현 변경' }), false);
+  assert.equal(check([summary], { evidence: '[R1:partial] 부분 해결' }), false);
+  assert.equal(
+    check([summary], {}, () => read('old')),
+    false,
+  );
+});
+
+test('선택 추가 한도의 설정 범위와 CI·로컬·리뷰 집계', async () => {
+  const c = JSON.parse(readConfig('manual'));
+  delete c.limits.progressRepairs;
+  assert.equal(parsePolicy(JSON.stringify(c)).limits.progressRepairs, undefined);
+  for (const n of [-1, 3, 1.5, '1', null]) {
+    c.limits.progressRepairs = n;
+    assert.throws(() => parsePolicy(JSON.stringify(c)), { code: 'budget' });
+  }
+  const { repairSummary } = await import('../src/policy.ts');
+  const s = { counts: {} },
+    cap = { ...limits, progressRepairs: 1 };
+  for (const stage of ['ci', 'check_authored', undefined]) chargeRepair(s, cap, stage);
+  assert.throws(() => chargeRepair(s, cap), { budget: 'progress_unconfirmed' });
+  chargeRepair(s, cap, undefined, true);
+  assert.match(
+    repairSummary(s.counts, cap),
+    /기본 3\/3회.*진전 추가 1\/1회.*CI 보완 1\/2회.*리뷰 반영 2회.*로컬 검사 보완 1회/,
+  );
+});

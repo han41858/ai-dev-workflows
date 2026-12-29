@@ -90,3 +90,63 @@ export function compareBlockers(
   }
   return repeated;
 }
+
+export const progressGuide =
+  '모든 이전 차단이 해결되고 별개의 새 차단만 남았다면 summary에 이전 항목마다 [R1:resolved] 뒤에 변경과 해결 근거를 한 줄로 명시하세요. 부분 해결이나 판단 불가에는 사용하지 마세요.';
+
+// Only grant a new attempt when the old code was actually replaced and the new
+// location is independently identifiable. Missing blobs and ambiguous moves abstain.
+export function resolvedBeforeNew(
+  old: Prior | undefined,
+  head: string,
+  blockers: Json[],
+  notes: string[],
+  read: (ref: string, path: string) => string | undefined,
+) {
+  if (!old?.items.length || old.head === head || !notes.length || !blockers.length) return false;
+  const cache = new Map<string, string[]>();
+  function lines(ref: string, p: string) {
+    const k = ref + ':' + p;
+    if (!cache.has(k))
+      cache.set(
+        k,
+        read(ref, p)
+          ?.split('\n')
+          .map((l) => l.trim()) ?? [],
+      );
+    return cache.get(k)!;
+  }
+  const changed = new Set<string>();
+  for (const [i, f] of old.items.entries()) {
+    const tag = '[R' + (i + 1) + ':resolved]';
+    if (
+      !notes.every(
+        (note) =>
+          note.split(tag).length === 2 &&
+          note
+            .split(tag)[1]
+            .split(/[\r\n\[]/)[0]
+            .trim().length >= 8 &&
+          !/\[R\d+:(partial|unchanged)\]/.test(note),
+      )
+    )
+      return false;
+    const before = lines(old.head, f.path)?.[f.line - 1],
+      after = lines(head, f.path);
+    if (!before || !after?.[f.line - 1] || after.includes(before)) return false;
+    changed.add(f.path + ':' + f.line);
+  }
+  return blockers.every((f) => {
+    if (
+      changed.has(f.path + ':' + f.line) ||
+      /\[R\d+:/.test(f.evidence) ||
+      old.items.some((v) => v.defect === f.defect.slice(0, 110) || v.cause === finding(f).cause)
+    )
+      return false;
+    const code = lines(head, f.path)?.[f.line - 1];
+    return (
+      !!code &&
+      (!old.items.some((v) => v.path === f.path) || lines(old.head, f.path)?.[f.line - 1] === code)
+    );
+  });
+}

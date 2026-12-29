@@ -82,6 +82,7 @@ function combineReviews(a: Json, b: Json) {
   return {
     status: verdict === 'approve' ? 'pass' : 'changes_requested',
     verdict,
+    reviewNotes: both.map((r) => r.summary),
     summary: both
       .map(
         (r, i) =>
