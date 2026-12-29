@@ -569,27 +569,35 @@ export function requireModelBudget(
   );
 }
 
-// Local stage charges and review revisions partition repairs. Manual CI is independent.
+// Old checkpoints charged anchors to both counters. Preserve those charges on resume.
 function repairLedger(counts: State['counts']) {
   const total = counts.repairs ?? 0;
+  const anchors = counts.anchor ?? 0;
+  const excluded = counts.stage_only_anchor ?? 0;
+  const legacy = anchors - excluded;
   const entries = Object.entries(counts)
-    .filter(([k, n]) => n > 0 && (k === 'anchor' || k.startsWith('check_')))
+    .filter(([k, n]) => n > 0 && k.startsWith('check_'))
     .sort(([a], [b]) => a.localeCompare(b));
   const local = entries.reduce((n, [, v]) => n + v, 0);
+  const review = total - local - legacy;
   const known =
     !counts.unknown_repairs &&
-    total >= local &&
+    legacy >= 0 &&
+    review >= 0 &&
     (counts.review_repairs !== undefined
-      ? counts.review_repairs === total - local
-      : local > 0 || total === 0);
-  return { entries, total, local, known };
+      ? counts.review_repairs === review
+      : local + legacy > 0 || total === 0);
+  return { entries, total, local, review, known, anchors, legacy, excluded };
 }
 export function repairSummary(counts: State['counts'], limits?: Policy['limits']) {
-  const { entries, total, local, known } = repairLedger(counts);
-  const stage = entries.reduce((max, [, n]) => Math.max(max, n), 0);
-  const byStage = entries
-    .map(([k, v]) => (k === 'anchor' ? 'anchor' : stageName(k)) + ' ' + v + '회')
-    .join(', ');
+  const { entries, total, local, review, known, anchors, legacy, excluded } = repairLedger(counts);
+  const stage = entries.reduce((max, [, n]) => Math.max(max, n), anchors);
+  const byStage = entries.map(([k, v]) => stageName(k) + ' ' + v + '회').join(', ');
+  const anchorDetails = known
+    ? [legacy && '기존 전체 차감 ' + legacy + '회', excluded && '전체 제외 ' + excluded + '회']
+        .filter(Boolean)
+        .join(', ')
+    : '차감 미확인';
   return (
     '전체 보완 ' +
     total +
@@ -597,10 +605,11 @@ export function repairSummary(counts: State['counts'], limits?: Policy['limits']
     '회' +
     (limits && stage ? ' · 단계별 보완 최대 ' + stage + '/' + limits.stageRepairs + '회' : '') +
     ' · 리뷰 반영 ' +
-    (known ? total - local + '회' : '미확인') +
+    (known ? review + '회' : '미확인') +
     ' · 로컬 검사 보완 ' +
     (known ? local + '회' : '미확인') +
     (byStage ? ' (' + byStage + ')' : '') +
+    (anchors ? ' · 편집 위치 anchor ' + anchors + '회 (' + anchorDetails + ')' : '') +
     ' · 수동 CI 보완 ' +
     (counts.manual_ci ?? 0) +
     '/1회 (별도)'
@@ -609,10 +618,9 @@ export function repairSummary(counts: State['counts'], limits?: Policy['limits']
 
 // Check every counter before charging any, so a refused repair leaves all of them unchanged.
 export function chargeRepair(s: State, limits: Policy['limits'], stage?: string) {
-  const items: [string, number][] = [
-    ...(stage ? [[stage, limits.stageRepairs] as [string, number]] : []),
-    ['repairs', limits.repairs],
-  ];
+  const items: [string, number][] = [];
+  if (stage) items.push([stage, limits.stageRepairs]);
+  if (stage !== 'anchor') items.push(['repairs', limits.repairs]);
   const spent = items.filter(([key, max]) => !within(used(s, key), max));
   const left = requestsLeft(s, limits);
   if (spent.length || left < requiredRepairRequests(s.models)) {
@@ -646,8 +654,9 @@ export function chargeRepair(s: State, limits: Policy['limits'], stage?: string)
   }
   const old = repairLedger(s.counts);
   for (const [key, max] of items) charge(s, key, max);
+  if (stage === 'anchor') s.counts.stage_only_anchor = old.excluded + 1;
   if (!old.known) s.counts.unknown_repairs = 1;
-  else if (!stage) s.counts.review_repairs = old.total - old.local + 1;
+  else if (!stage) s.counts.review_repairs = old.review + 1;
 }
 
 export type Ci = 'pass' | 'waiting' | 'failed' | 'cancelled' | 'unknown';
