@@ -36,10 +36,21 @@ jobs:
         run: |
           node --test self/*.test.mjs
           node self/pilot.mjs .
-      - name: 설치된 고정 엔진의 표준 설치와 수동 머지 보류 재검증
-        if: hashFiles('.github/ai-development.json') != ''
+      - name: 표준 설치와 수동 머지 보류 재검증
         run: |
           set -euo pipefail
+          if [[ ! -f .github/ai-development.json ]]; then
+            # Exercise the installer in a disposable checkout before adoption.
+            fixture="$RUNNER_TEMP/self-install"
+            git worktree add --detach "$fixture" HEAD
+            trap 'git worktree remove --force "$fixture"' EXIT
+            (
+              cd "$fixture"
+              git rev-parse HEAD > self/engine.sha
+              node self/stage.mjs "ghcr.io/han41858/ai-dev-workflows-validation@sha256:$(printf '%064d' 1)"
+            )
+            exit 0
+          fi
           pin=$(cat self/engine.sha)
           [[ "$pin" =~ ^[0-9a-f]{64}$ ]]
           if ! git cat-file -e "$pin^{commit}" 2>/dev/null; then
