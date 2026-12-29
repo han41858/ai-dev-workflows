@@ -40,12 +40,6 @@ jobs:
         run: node --input-type=module -e "import './src/pipeline.ts'"
       - name: 개발 도구 설치
         run: npm ci --ignore-scripts
-      - name: 벤치마크 변경 파일 포맷 출력
-        run: |
-          echo FORMAT_CYCLE_BEGIN
-          node_modules/.bin/prettier benchmarks/cycle-summary.mjs
-          echo FORMAT_CYCLE_END
-          exit 1
       - name: 워크플로 문법 검사
         run: |
           curl -fsSL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o "$RUNNER_TEMP/actionlint.tgz"

@@ -17,14 +17,20 @@ export function summarizeCycles(rows) {
   const totalMs = rows.reduce((total, row) => total + row.ms, 0);
   return {
     cases: rows.length,
-    firstSuccess: rate(count((row) => row.first === true), firstKnown),
+    firstSuccess: rate(
+      count((row) => row.first === true),
+      firstKnown,
+    ),
     firstUnevaluated: rows.length - firstKnown,
     finalSuccess: rate(success, evaluated),
     finalFailureOrHold: evaluated - success,
     finalUnevaluated: rows.length - evaluated,
     mockTimeMs: rows.length ? totalMs : null,
     paidCostPerSuccess: null,
-    independentReview: rate(count((row) => row.reviewed === true), rows.length),
+    independentReview: rate(
+      count((row) => row.reviewed === true),
+      rows.length,
+    ),
     reviewDetection: null,
     reviewFalsePositive: null,
     escalated: rate(escalated, adaptive),
