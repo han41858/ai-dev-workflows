@@ -51,6 +51,8 @@ try {
     const file = join(workflows, 'ai-development.yml');
     writeFileSync(file, authenticated(readFileSync(file, 'utf8')));
     run(process.execPath, ['scripts/adopt.ts', target, '--check'], engine);
+    // Old versions accept the same policy but may auto-merge when the hold label is absent.
+    run(process.execPath, ['self/pilot.mjs', engine]);
   } finally {
     run('git', ['worktree', 'remove', engine]);
   }

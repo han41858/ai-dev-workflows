@@ -416,3 +416,31 @@ test('사람 확인과 실패 뒤 새 중단은 검증을 마친 후보의 명�
     assert.equal(decide(x).reason, 'resume_required');
   }
 });
+
+test('자기 저장소는 라벨 누락·해제 후에도 자동 머지를 예약하거나 실행하지 않는다', () => {
+  for (const repo of [
+    'han41858/ai-dev-workflows',
+    'han41858/AI-DEV-WORKFLOWS',
+    'example/automatic',
+  ]) {
+    for (const removed of [false, true]) {
+      const x = structuredClone(fixture(true));
+      const o = x.observation;
+      x.config.repository = x.checkpoint.request.repo = repo;
+      o.issue.repository_url = 'https://api.github.com/repos/' + repo;
+      const { pr, run } = o.candidate;
+      pr.head.repo.full_name = pr.base.repo.full_name = run.head_repository.full_name = repo;
+      pr.body = '<!-- ai-dev-workflows ' + repo + ' issue 17 -->';
+      if (removed)
+        o.events.push(event(2, 'ai:manual-merge'), event(3, 'ai:manual-merge', 'unlabeled'));
+      for (const turn of [false, true]) {
+        x.turn = turn;
+        if (repo === 'example/automatic') action(x, turn ? 'merge' : 'queue_merge');
+        else {
+          assert.equal(decide(x).reason, 'manual_merge');
+          action(x, 'hold');
+        }
+      }
+    }
+  }
+});
