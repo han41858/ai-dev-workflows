@@ -510,8 +510,26 @@ export class Development {
       )
         work.checkout(s.escalation.base);
       const result = await this.ask(phase, { feedback, previousCandidate: failed }, step);
-      if (result.status !== 'completed')
-        throw new ModelHold('developer_blocked', result.reasonDetailCode);
+      if (result.status !== 'completed') {
+        const next =
+          step === 'revision' &&
+          result.reasonDetailCode === 'insufficient_evidence' &&
+          s.lastRepair?.phase === 'review' &&
+          s.lastRepair.result === 'pending' &&
+          s.base &&
+          s.head &&
+          s.validated === proof(s.base, s.head) &&
+          modelTurnsLeft(s, c.limits, 'development') >= 1
+            ? planEscalation(s, 'revision_evidence_hold')
+            : undefined;
+        if (!next) throw new ModelHold('developer_blocked', result.reasonDetailCode);
+
+        // Retry the same review contract with the elevated model and retain the candidate.
+        chargeRepair(s, c.limits);
+        s.escalation = next;
+        s.counts.up_started_ms = Date.now();
+        continue;
+      }
       const edits: Edit[] = result.edits;
       await ctx.save('developing', 'validation');
       let final;

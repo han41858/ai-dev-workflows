@@ -33,6 +33,7 @@ const elevated: Routes = {
 };
 export const escalationModes = {
   repeated_review: 'handoff',
+  revision_evidence_hold: 'handoff',
   repeated_validation: 'handoff',
   repeated_regression: 'rebuild',
   repeated_design: 'rebuild',
@@ -84,7 +85,7 @@ export function profileFor(
   const id = hash(
     JSON.stringify([
       codexEffort,
-      ...(profile === 'adaptive' ? ['adaptive-v1', elevated, escalationModes, 1] : []),
+      ...(profile === 'adaptive' ? ['adaptive-v2', elevated, escalationModes, 1] : []),
       ...steps.filter((step) => models[step]).map((step) => [step, 'codex', models[step]]),
     ]),
   );
