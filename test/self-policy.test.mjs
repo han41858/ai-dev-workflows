@@ -1,0 +1,87 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { allowed, parsePolicy } from '../src/policy.ts';
+import { configuration, packageName } from '../self/config.mjs';
+import { fixture } from './v3-fixture.mjs';
+
+const image = packageName + '@sha256:' + 'b'.repeat(64);
+const c = parsePolicy(JSON.stringify(configuration(image)));
+test('자기 개발은 고정 GHCR 이미지와 한정된 구현·테스트만 허용한다', () => {
+  for (const ref of [
+    packageName + ':latest',
+    image.replace('han41858', 'untrusted'),
+    image.slice(0, -1),
+  ])
+    assert.throws(() => configuration(ref));
+  for (const p of [
+    'src/check-diagnosis.ts',
+    'src/github/http-counts.ts',
+    'src/model/input-budget.mjs',
+    'test/self-report.test.mjs',
+    'examples/manual/src/sum.mjs',
+  ])
+    assert(allowed(p, c), p);
+  for (const p of [
+    '.github/ai-development.json',
+    'AGENTS.md',
+    'action.yml',
+    'src/policy.ts',
+    'src/model/profile.ts',
+    'src/github/checkpoint.ts',
+    'src/github/client.ts',
+    'src/workspace.ts',
+    'src/v3/execute.ts',
+    'scripts/adopt.ts',
+    'scripts/sync/plan.ts',
+    'templates/ai-development.yml',
+    'self/engine.sha',
+    'self/validation/check',
+    'package-lock.json',
+    'test/self-policy.test.mjs',
+    'test/safety.test.mjs',
+    'test/adoption.test.mjs',
+    'test/self-../unsafe.test.mjs',
+    'test/self-x.test.mjs/../policy.ts',
+    ...c.developmentReadOnly,
+    ...c.reviewReadOnly,
+  ])
+    assert(!allowed(p, c), p);
+  assert.equal(c.modelProfile, 'adaptive');
+  assert(c.sequential && !c.preview && !c.boundaryChecks);
+  assert.deepEqual(
+    [c.limits.requests, c.limits.repairs, c.limits.stageRepairs, c.limits.progressRepairs],
+    [160, 6, 3, 1],
+  );
+});
+test('자기 개발 시범 모의 실행은 독립 리뷰 후 재개해도 수동 머지를 유지한다', async (t) => {
+  const f = fixture(t);
+  Object.assign(f.rt.config, {
+    modelProfile: c.modelProfile,
+    limits: c.limits,
+    sequential: c.sequential,
+  });
+  const hold = { name: 'ai:manual-merge' };
+  f.local.issue.labels.unshift(hold);
+  f.events[0].id = 2;
+  f.events.unshift({ ...f.events[0], label: hold, id: 1 });
+  assert.equal((await f.run()).reason, 'manual_merge');
+  const state = await f.read();
+  assert.equal(state.approval.models.profile, 'adaptive');
+  assert.ok(state.evidence.reviewed);
+  assert.equal((await f.run()).reason, 'manual_merge');
+  assert.deepEqual([f.local.modelCalls, f.local.prCount, f.local.mergeCount], [2, 1, 0]);
+  // Simulate a maintainer's squash merge outside the engine, leaving the hold label in place.
+  const { git, pr } = f.local;
+  git('merge', '--squash', pr.head.sha);
+  git('commit', '-qm', 'manual pilot fixture');
+  Object.assign(pr, {
+    merged: true,
+    merged_at: new Date().toISOString(),
+    merge_commit_sha: git('rev-parse', 'HEAD'),
+    state: 'closed',
+  });
+  await f.run('followup');
+  await f.run('followup');
+  assert.equal((await f.read()).execution.status, 'completed');
+  assert.deepEqual([f.local.modelCalls, f.local.mergeCount, f.local.closeCount], [2, 0, 1]);
+});
