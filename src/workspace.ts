@@ -569,11 +569,20 @@ export class Snapshot {
 // Only JSON values cross this interface. Keep the expected result outside the container.
 // A module that cannot be loaded or called here is reported by a fixed code, never by its message:
 // the image, the syntax or a dependency may be unsupported without the candidate being wrong.
+// In the default environment no package is installed, so a call that looked for one says nothing
+// about the project: the function may have caught the failure and taken a path the project never
+// takes. Such a call is refused whatever it returned. The approved environment is authoritative.
 const harness = `
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
-const {path,entry,args}=JSON.parse(readFileSync('.probe.json','utf8'));
+import * as nodeModule from 'node:module';
+const {path,entry,args,strict}=JSON.parse(readFileSync('.probe.json','utf8'));
+let missing=false;
+const local=/^(?:[.]{0,2}[/]|file:|node:|data:|#)/;
+if(typeof nodeModule.registerHooks==='function')nodeModule.registerHooks({resolve(spec,context,next){
+ try{return next(spec,context)}catch(e){if(!local.test(spec))missing=true;throw e}
+}});
 const write=process.stdout.write.bind(process.stdout);
 const nonce=randomUUID();
 const stringify=JSON.stringify;
@@ -597,8 +606,10 @@ try{
  refuse(code??(e instanceof SyntaxError?'invalid_syntax':'load_failed'));
 }
 if(typeof fn!=='function')refuse('entry_missing');
-let result;
-try{result=await fn(...args)}catch{refuse('entry_threw')}
+let result,threw=false;
+try{result=await fn(...args)}catch{threw=true}
+if(strict&&missing)refuse('module_not_found');
+if(threw)refuse('entry_threw');
 write(nonce+stringify(result,(_,v)=>{
  if(v===undefined||typeof v==='function'||typeof v==='symbol'||(typeof v==='number'&&!Number.isFinite(v)))throw Error();
  return v;
@@ -694,17 +705,24 @@ function observeIn(
     // The approved runner must resolve modules from approved files alone. A configuration the
     // candidate can edit would let it choose which implementation the check loads.
     if (project && editable.some(discoveredConfig)) throw { refused: 'config_unprotected' };
+    // Without a file the policy names, the runner would fall back to defaults of its own.
+    const present = files(dir);
+    if (extra.some((p) => !present.includes(p))) throw { refused: 'config_missing' };
     const copied = project ? editable.filter((p) => moduleSource.test(p)) : editable;
-    for (const p of [...copied, ...files(dir).filter((p) => extra.includes(p))]) {
+    for (const p of [...copied, ...extra]) {
       fs.mkdirSync(dirname(join(temp, p)), { recursive: true });
       fs.copyFileSync(join(dir, p), join(temp, p));
     }
     // The dependency directory comes from the image, never from the candidate.
     if (fs.lstatSync(join(temp, 'node_modules'), { throwIfNoEntry: false })) throw Error();
     fs.writeFileSync(join(temp, '.probe.mjs'), harness, { flag: 'wx' });
-    fs.writeFileSync(join(temp, '.probe.json'), JSON.stringify({ path, entry, args }), {
-      flag: 'wx',
-    });
+    fs.writeFileSync(
+      join(temp, '.probe.json'),
+      JSON.stringify({ path, entry, args, strict: !project }),
+      {
+        flag: 'wx',
+      },
+    );
     const digest = () =>
       JSON.stringify(
         files(temp)
@@ -747,8 +765,11 @@ export function observe(
   } catch (e) {
     if (e instanceof Halt && e.code === 'validation_timeout')
       throw new Halt('validation_timeout', '경계 검사 시간 초과');
-    const detail = (e as { refused?: ProbeRefusal | 'environment_failed' | 'config_unprotected' })
-      .refused;
+    const detail = (
+      e as {
+        refused?: ProbeRefusal | 'environment_failed' | 'config_unprotected' | 'config_missing';
+      }
+    ).refused;
     throw Object.assign(
       new Halt(
         'validation_unavailable',
