@@ -109,7 +109,7 @@ export function explorer(
   dir: string,
   policy: Policy,
   diff: string,
-  review?: { work: Snapshot; head: string },
+  review?: { work: Snapshot; head: string; revisionDiff?: string },
 ) {
   // A filename allowlist for writes must not hide dependencies from the reviewer.
   const readPolicy = { ...policy, edits: { ...policy.edits, patterns: undefined } };
@@ -127,6 +127,10 @@ export function explorer(
     }: { count?: number | null; path: string; line: number; query: string; offset: number },
   ) => {
     if (name === 'read_diff') return segment(diff, line, count);
+    if (name === 'read_revision_diff')
+      return review?.revisionDiff === undefined
+        ? '조회할 수 없습니다.'
+        : segment(review.revisionDiff, line, count);
     if (name === 'read_file') {
       if (paths.includes(path)) return segment(read(dir, path), line, count);
       if (review && policy.reviewReadOnly?.includes(path)) {

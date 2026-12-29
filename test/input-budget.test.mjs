@@ -26,7 +26,7 @@ test('파일과 diff의 선택 범위, 기본값, 끝과 잘림', () => {
   assert.equal(many('read_diff', { line: 1 }).split('\n').length, 150);
 });
 
-function scenario(agent, mode, inputBytes, replies, lookup = inspect) {
+function scenario(agent, mode, inputBytes, replies, lookup = inspect, revision = false) {
   const logs = [],
     bodies = [];
   const tracker = createModelUsageTracker({ log: (s) => logs.push(JSON.parse(s)) });
@@ -73,7 +73,8 @@ function scenario(agent, mode, inputBytes, replies, lookup = inspect) {
     logs,
     bodies,
     tracker,
-    go: () => m.run({ agent, mode, instructions: '규칙', context: privateText, inspect: lookup }),
+    go: () =>
+      m.run({ agent, mode, instructions: '규칙', context: privateText, inspect: lookup, revision }),
   };
 }
 const hold = { status: 'needs_human', summary: privateText, reasonDetailCode: 'none' };
@@ -81,6 +82,57 @@ for (const [agent, mode, extra] of [
   ['claude', 'review', { verdict: 'hold', findings: [] }],
   ['codex', 'development', { title: '', edits: [] }],
 ]) {
+  test(agent + ' 재리뷰 요청에만 엄격한 수정분 조회 스키마를 한 번 포함한다', async () => {
+    const end = { ...hold, verdict: 'hold', findings: [] };
+    const first = scenario(agent, 'review', 100000, [end]);
+    const revision = scenario(agent, 'review', 100000, [end], inspect, true);
+    await first.go();
+    await revision.go();
+    const { tools } = JSON.parse(revision.bodies[0]);
+    const added = tools.filter((t) => t.name === 'read_revision_diff');
+    assert.equal(added.length, 1);
+    assert.deepEqual(
+      tools.filter((t) => t.name !== 'read_revision_diff'),
+      JSON.parse(first.bodies[0]).tools,
+    );
+    const [tool] = added;
+    assert.equal(tool.strict, true);
+    if (agent === 'codex') assert.equal(tool.type, 'function');
+    assert.deepEqual(agent === 'codex' ? tool.parameters : tool.input_schema, {
+      type: 'object',
+      properties: {
+        line: { type: 'integer' },
+        count: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+      },
+      required: ['line', 'count'],
+      additionalProperties: false,
+    });
+  });
+  test(agent + ' 재리뷰 수정분은 전체 변경과 별도로 중복량과 예산을 계산한다', async () => {
+    const lookup = explorer('examples/manual', policy, '가\n나\n라', {
+      head: 'head',
+      revisionDiff: '가\n나\n다',
+    });
+    assert.throws(() => lookup('read_revision_diff', { line: 1, count: 151 }), RangeError);
+    assert.equal(inspect('read_revision_diff', { line: 1 }), '조회할 수 없습니다.');
+    const reads = [
+      ['read_diff', { line: 1, count: 2 }],
+      ['read_revision_diff', { line: 1, count: 2 }],
+      ['read_revision_diff', { line: 2, count: 2 }],
+    ];
+    const end = { ...hold, verdict: 'hold', findings: [] };
+    const run = scenario(agent, 'review', 100000, [reads, end], lookup, true);
+    await run.go();
+    const b = run.logs[1].inputBudget;
+    assert.equal(b.size, Buffer.byteLength(run.bodies[1]));
+    assert.equal(b.tools.read_revision_diff.calls, 2);
+    assert.equal(b.tools.read_revision_diff.overlapBytes, Buffer.byteLength('2 나'));
+    assert.equal(b.tools.read_revision_diff.repeatCalls, 0);
+    const first = scenario(agent, 'review', 100000, [reads, end], lookup);
+    await first.go();
+    assert.equal(first.logs[1].inputBudget.tools.read_revision_diff, undefined);
+    assert.match(first.bodies[1], /알 수 없는 도구/);
+  });
   test(agent + ' 입력 경계와 형식 교정', async () => {
     const end = { ...hold, ...extra };
     const near = scenario(agent, mode, 12000, [{ ...end, summary: '' }, end]);
