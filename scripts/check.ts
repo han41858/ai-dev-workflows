@@ -13,6 +13,12 @@ for (const path of config.reviewReadOnly ?? []) {
 }
 for (const path of config.developmentReadOnly ?? [])
   console.log('개발 조회 전용 파일 · ' + JSON.stringify(path).replaceAll('##[', '##%5B'));
+if (config.boundaryRuntime)
+  console.log(
+    '경계 검사 프로젝트 환경 · ' +
+      JSON.stringify(config.boundaryRuntime).replaceAll('##[', '##%5B') +
+      ' · 이미지에 의존성 디렉터리와 실행기가 있는지 확인하세요.',
+  );
 const api = new GitHub(config.repository, process.env.GH_TOKEN ?? '');
 api.deadline = Date.now() + 7 * 60000;
 const registered = new Set((await api.list('/labels')).map((l) => l.name));

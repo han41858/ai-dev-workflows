@@ -55,6 +55,7 @@ export interface Policy {
   reviewReadOnly?: string[];
   developmentReadOnly?: string[];
   boundaryChecks?: boolean;
+  boundaryRuntime?: { modules: string; import?: string; files?: string[] };
   image: string;
   format: Stage;
   checks: Stage[];
@@ -236,6 +237,38 @@ export function parsePolicy(raw: string): Policy {
     c.boundaryChecks === undefined || typeof c.boundaryChecks === 'boolean',
     'boundary_checks',
     'boundaryChecks에는 true 또는 false를 지정하세요.',
+  );
+  const runtime = c.boundaryRuntime;
+  // The approved policy alone names the dependency directory, the preloaded package and the
+  // project files. Each value is later placed in a fixed command, so its characters are restricted.
+  requireThat(
+    runtime === undefined ||
+      (!!runtime &&
+        typeof runtime === 'object' &&
+        !Array.isArray(runtime) &&
+        Object.keys(runtime).every((k) => ['modules', 'import', 'files'].includes(k)) &&
+        typeof runtime.modules === 'string' &&
+        runtime.modules.length <= 200 &&
+        /^(\/[A-Za-z0-9_][A-Za-z0-9._-]*)+\/node_modules$/.test(runtime.modules) &&
+        (runtime.import === undefined ||
+          (typeof runtime.import === 'string' &&
+            runtime.import.length <= 100 &&
+            /^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(\/[A-Za-z0-9_][A-Za-z0-9._-]*)*$/.test(
+              runtime.import,
+            ))) &&
+        (runtime.files === undefined ||
+          (validList(runtime.files, 0) &&
+            runtime.files.length <= 20 &&
+            runtime.files.every(
+              (p: string) =>
+                safeSource(p) &&
+                !/[*?]/.test(p) &&
+                !p.startsWith('.probe.') &&
+                // A file the model may edit could redirect the loader or an alias.
+                !!editDenial(p, c),
+            )))),
+    'boundary_runtime',
+    'boundaryRuntime의 modules, import, files를 확인하세요.',
   );
   requireThat(
     c.reviewReadOnly === undefined ||
@@ -663,6 +696,7 @@ export function repairSummary(counts: State['counts'], limits?: Policy['limits']
         (counts.boundary_failures ?? 0) +
         '회 / ' +
         (counts.boundary_unsupported ? '실행 불가 ' + counts.boundary_unsupported + '회 / ' : '') +
+        (counts.boundary_project ? '프로젝트 환경 ' + counts.boundary_project + '회 / ' : '') +
         counts.boundary_ms +
         'ms / 추가 모델 호출 0회'
       : '') +

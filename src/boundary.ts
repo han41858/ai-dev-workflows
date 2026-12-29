@@ -1,10 +1,30 @@
 import { isDeepStrictEqual } from 'node:util';
 import { allowed, Halt, type State, type Policy } from './policy.ts';
-import { observe, type Snapshot, type Runner } from './workspace.ts';
+import { observe, type Snapshot, type Runner, type ProbeEnvironment } from './workspace.ts';
 import type { Json } from './github/client.ts';
 
-export const boundaryGuide =
-  '시간 전환·비동기·상태 전이·데이터 변환 등 변경분의 필수 고위험 경계를 이슈 본문과 대조해 boundaries에 최대 3건 쓰세요. 저위험이면 []입니다. requirement는 본문의 정확한 연속 인용, entry는 공개 함수 이름, args는 JSON 인수 배열 문자열, expected는 반환값의 JSON 문자열입니다. 기존 검사에서 확인한 경우 kind=covered, check는 통과한 검사 이름, path와 line은 단일 행의 test 또는 it에서 직접 호출하는 단언 위치입니다. 실행 여부가 불명확하면 covered를 쓰지 마세요. 미검증이면 kind=probe, check는 빈 문자열, path와 line은 변경된 JS·TS 모듈(.js·.mjs·.cjs·.ts·.mts·.cts) 위치입니다. 엔진은 외부 의존성 없는 함수(비동기 포함)만 격리 호출합니다. TS는 타입 제거만으로 실행되고 상대 import에 확장자를 쓴 모듈만 가능하며 enum·namespace·매개변수 프로퍼티·경로 별칭·TSX는 unclear입니다. 계약·근거가 불명확하거나 지원 불가·상한 초과면 unclear로 보류하고 미사용 필드는 빈 문자열 또는 0으로 두세요. 명령·코드·비밀을 넣지 마세요.\n';
+// One instruction per approved environment, so that it never names a case as both
+// unsupported and allowed.
+export function boundaryGuideFor(c: Pick<Policy, 'boundaryRuntime'>) {
+  const runtime = c.boundaryRuntime;
+  const strip =
+    'TS는 타입 제거만으로 실행되고 상대 import에 확장자를 쓴 모듈만 가능하며 enum·namespace·매개변수 프로퍼티·경로 별칭·TSX는 unclear입니다. ';
+  const scope = !runtime
+    ? '엔진은 외부 의존성 없는 함수(비동기 포함)만 격리 호출합니다. ' + strip
+    : !runtime.import
+      ? '엔진은 함수(비동기 포함)를 격리 호출하며 검사 이미지에 미리 설치된 패키지를 import하는 모듈도 가능합니다. ' +
+        strip +
+        'DOM·가상 시계·네트워크가 필요한 동작도 unclear입니다. '
+      : '엔진은 함수(비동기 포함)를 격리 호출하며 기본 Node가 불러오지 못한 모듈은 승인된 프로젝트 실행기로 다시 실행합니다. 미리 설치된 패키지, 경로 별칭, 확장자 없는 import, enum처럼 타입 제거로 실행되지 않는 문법, TSX·JSX 모듈도 probe로 선언할 수 있습니다. DOM·가상 시계·네트워크가 필요한 동작은 unclear입니다. ';
+  return (
+    '시간 전환·비동기·상태 전이·데이터 변환 등 변경분의 필수 고위험 경계를 이슈 본문과 대조해 boundaries에 최대 3건 쓰세요. 저위험이면 []입니다. requirement는 본문의 정확한 연속 인용, entry는 공개 함수 이름, args는 JSON 인수 배열 문자열, expected는 반환값의 JSON 문자열입니다. 기존 검사에서 확인한 경우 kind=covered, check는 통과한 검사 이름, path와 line은 단일 행의 test 또는 it에서 직접 호출하는 단언 위치입니다. 실행 여부가 불명확하면 covered를 쓰지 마세요. ' +
+    '미검증이면 kind=probe, check는 빈 문자열, path와 line은 변경된 JS·TS 모듈(.js·.mjs·.cjs·.ts·.mts·.cts' +
+    (runtime?.import ? '·.tsx·.jsx' : '') +
+    ') 위치입니다. ' +
+    scope +
+    '계약·근거가 불명확하거나 지원 불가·상한 초과면 unclear로 보류하고 미사용 필드는 빈 문자열 또는 0으로 두세요. 명령·코드·비밀을 넣지 마세요.\n'
+  );
+}
 // Modules the isolated call can load. A TypeScript declaration file has no implementation,
 // while a JavaScript file may be named anything, including a.d.js.
 export function probeTarget(path: string, jsx = false) {
@@ -44,7 +64,15 @@ export function exercise(dir: string, c: Policy, s: State, p: Probe, runner?: Ru
   n.boundary_calls = 0;
   const start = Date.now();
   try {
-    const ok = isDeepStrictEqual(observe(dir, c, p.path, p.entry, p.args, runner), p.expected);
+    const trace: { environment?: ProbeEnvironment } = {};
+    let observed;
+    try {
+      observed = observe(dir, c, p.path, p.entry, p.args, runner, trace);
+    } finally {
+      // The default Node could not load the module, so the approved project environment ran it.
+      if (trace.environment === 'project') n.boundary_project = (n.boundary_project ?? 0) + 1;
+    }
+    const ok = isDeepStrictEqual(observed, p.expected);
     if (!ok) n.boundary_failures = (n.boundary_failures ?? 0) + 1;
     return ok;
   } catch (error) {
@@ -117,7 +145,7 @@ export function verifyBoundaries(
       if (
         kind !== 'probe' ||
         check ||
-        !probeTarget(path) ||
+        !probeTarget(path, !!c.boundaryRuntime?.import) ||
         work.reviewText(base, path) === work.reviewText(head, path)
       )
         deny();
