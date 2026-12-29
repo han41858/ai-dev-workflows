@@ -60,6 +60,16 @@ function recovery(s: State, limits?: Limits) {
       s.validated === proof(s.base, s.head) &&
       s.reviewed === s.validated
     ) {
+      if (
+        s.status === 'needs_human' &&
+        s.reasonCode === 'developer_blocked' &&
+        s.ciScopeHold &&
+        requestsLeft(s, limits) >= requiredRepairRequests(s.models)
+      )
+        return {
+          resumable: true,
+          text: '같은 CI 실패에 추가 조건을 승인하려면 resume과 동일한 manual_ci_attempt, development_note의 approve-ci: 입력을 사용하세요. 명시 승인은 한 번만 가능합니다.',
+        };
       if (s.status === 'ci_failed')
         return {
           resumable: true,

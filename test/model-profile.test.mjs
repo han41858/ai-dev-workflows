@@ -1145,3 +1145,106 @@ test('CI 보완 게시 후 재리뷰 도중 기준이 전진해도 새 후보를
   assert.equal(c.evidence.validated, c.evidence.reviewed);
   assert.equal(f.sent.length, 5);
 });
+
+const scopeHold = (reasonDetailCode) => (r) => ({
+  ...r,
+  status: 'needs_human',
+  edits: [],
+  reasonDetailCode,
+});
+const manualCI = { ...resume, ciAttempt: '91/1', runId: 124, note: '호환 조건 확인' };
+for (const detail of ['edit_scope', 'human_decision'])
+  test(
+    'CI 일반 메모로 ' + detail + ' 보류 후 동일 실패에만 명시 승인을 한 번 적용한다',
+    async (t) => {
+      const f = balanced(t, [
+        undefined,
+        undefined,
+        scopeHold(detail),
+        (r) => edit(r, 'excel'),
+        (r) => {
+          f.local.ci = 'pass';
+          return r;
+        },
+      ]);
+      const c = await failed(f);
+      await f.run('issue', manualCI);
+      const held = await f.read();
+      assert.equal(held.execution.reasonCode, 'developer_blocked');
+      assert.equal(held.execution.reasonDetailCode, detail);
+      assert.equal(held.usage.manual_ci, 1);
+      const approved = { ...manualCI, runId: 125, note: ciNote(f, c) };
+      for (const patch of [
+        { note: manualCI.note },
+        { actor: 'reader' },
+        { note: ciNote(f, c, { pr: 99 }) },
+        { note: ciNote(f, c, { head: c.evidence.base }) },
+        { note: ciNote(f, c, { base: c.evidence.head }) },
+      ]) {
+        const result = await f.run('issue', { ...approved, ...patch });
+        assert.notEqual(result.action, 'repair');
+        assert.equal(f.sent.length, 3);
+      }
+      const d = await f.run('issue', approved);
+      assert.equal(d.action, 'queue_merge', d.reason);
+      const end = await f.read();
+      assert.equal(end.usage.manual_ci, 1);
+      assert.equal(end.usage.manual_ci_scope, 1);
+      assert.notEqual(end.evidence.head, c.evidence.head);
+      assert.equal(end.evidence.reviewed, end.evidence.validated);
+      assert.deepEqual(f.models(), [terra, sol, terra, terra, sol]);
+      for (const call of f.sent.slice(3))
+        assert.equal(JSON.parse(JSON.parse(call.body).input[1].content).approvedCI.source, '91/1');
+      await f.run('issue', { ...approved, runId: 126 });
+      assert.equal(f.sent.length, 5);
+    },
+  );
+for (const scenario of [
+  '다른 실패 실행',
+  '중단 후 해제',
+  '수정 게시 후',
+  '승인 후 재보류',
+  '다른 보류 사유',
+])
+  test('CI 범위 추가 승인 차단 · ' + scenario, async (t) => {
+    const published = scenario === '수정 게시 후';
+    const f = balanced(t, [
+      undefined,
+      undefined,
+      published
+        ? (r) => edit(r, 'excel')
+        : scopeHold(scenario === '다른 보류 사유' ? 'missing_context' : 'edit_scope'),
+      published ? reviewHold : scopeHold('human_decision'),
+    ]);
+    const c = await failed(f);
+    await f.run('issue', manualCI);
+    const held = await f.read();
+    assert.equal(held.usage.manual_ci, 1);
+    if (published) assert.notEqual(held.evidence.head, c.evidence.head);
+    let source = '91/1';
+    if (scenario === '다른 실패 실행') {
+      const call = f.rt.repo.call;
+      f.rt.repo.call = async (...args) => {
+        const reply = await call(...args);
+        if (reply?.workflow_runs) reply.workflow_runs[0].id = 92;
+        return reply;
+      };
+      source = '92/1';
+    }
+    if (scenario === '중단 후 해제')
+      f.events.push(
+        { ...f.events[0], id: 2, label: { name: 'ai:stop' }, event: 'labeled' },
+        { ...f.events[0], id: 3, label: { name: 'ai:stop' }, event: 'unlabeled' },
+      );
+    const input = { ...manualCI, ciAttempt: source, note: ciNote(f, held, { source }) };
+    const repeat = scenario === '승인 후 재보류';
+    if (repeat) {
+      await f.run('issue', { ...input, runId: 125 });
+      assert.equal((await f.read()).usage.manual_ci_scope, 1);
+    }
+    const count = f.sent.length;
+    const result = await f.run('issue', { ...input, runId: 126 });
+    assert.notEqual(result.action, 'repair');
+    assert.equal(f.sent.length, count);
+    assert.equal((await f.read()).usage.manual_ci_scope ?? 0, repeat ? 1 : 0);
+  });

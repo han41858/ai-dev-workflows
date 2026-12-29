@@ -403,6 +403,7 @@ export interface State {
   summary?: string;
   counts: Record<string, number>;
   lastFinding?: string;
+  ciScopeHold?: string;
   ciGrant?: ReturnType<typeof import('./repair-context.ts').grant>;
   priorReview?: string;
   comparison?: {
@@ -612,7 +613,8 @@ export function repairSummary(counts: State['counts'], limits?: Policy['limits']
     (anchors ? ' · 편집 위치 anchor ' + anchors + '회 (' + anchorDetails + ')' : '') +
     ' · 수동 CI 보완 ' +
     (counts.manual_ci ?? 0) +
-    '/1회 (별도)'
+    '/1회 (별도)' +
+    (counts.manual_ci_scope ? ' · 범위 보류 후 명시 승인 1/1회' : '')
   );
 }
 

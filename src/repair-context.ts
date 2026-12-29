@@ -61,6 +61,10 @@ export function contract(note?: string): Contract | false | undefined {
   }
   return false;
 }
+// Bind a scope hold to the failed candidate without retaining the free-form note.
+export function ciScopeId(v: Omit<Contract, 'requirement'>, stop?: number) {
+  return hash(JSON.stringify([v.issue, v.pr, v.base, v.head, v.source, stop]));
+}
 export function grant(key: string, s: State, actor: string, v: Contract) {
   return {
     actor,
