@@ -28,6 +28,13 @@ const files = (d: string) =>
     });
 const read = (d: string, p: string) =>
   new TextDecoder('utf8', { fatal: true, ignoreBOM: true }).decode(fs.readFileSync(join(d, p)));
+// Text for a lookup only. Binary or undecodable content is withheld instead of failing the turn.
+function plain(d: string, p: string) {
+  try {
+    const text = read(d, p);
+    if (!text.includes('\0')) return text;
+  } catch {}
+}
 export function edit(d: string, edits: Edit[], c: Policy): Changes {
   const result: Changes = new Map(),
     errors: string[] = [];
@@ -110,12 +117,22 @@ export function explorer(
   policy: Policy,
   diff: string,
   review?: { work: Snapshot; head: string; revisionDiff?: string },
+  development = false,
 ) {
   // A filename allowlist for writes must not hide dependencies from the reviewer.
-  const readPolicy = { ...policy, edits: { ...policy.edits, patterns: undefined } };
-  const paths = files(dir)
-    .filter((p) => allowed(p, readPolicy) || p === 'AGENTS.md')
-    .sort();
+  // The development-only registration must not shrink what a reviewer already browses.
+  const readPolicy = {
+    ...policy,
+    developmentReadOnly: undefined,
+    edits: { ...policy.edits, patterns: undefined },
+  };
+  const all = files(dir);
+  const browse = all.filter((p) => allowed(p, readPolicy) || p === 'AGENTS.md');
+  // files() admits regular files only, so a registered path is never a link or reached through one.
+  const readOnly = development
+    ? all.filter((p) => policy.developmentReadOnly?.includes(p) && !browse.includes(p))
+    : [];
+  const paths = [...browse, ...readOnly].sort();
   return (
     name: string,
     {
@@ -132,6 +149,10 @@ export function explorer(
         ? '조회할 수 없습니다.'
         : segment(review.revisionDiff, line, count);
     if (name === 'read_file') {
+      if (readOnly.includes(path)) {
+        const text = plain(dir, path);
+        return text === undefined ? '조회할 수 없습니다.' : segment(text, line, count);
+      }
       if (paths.includes(path)) return segment(read(dir, path), line, count);
       if (review && policy.reviewReadOnly?.includes(path)) {
         const text = review.work.reviewText(review.head, path);
@@ -142,7 +163,11 @@ export function explorer(
     const hits: string[] = [];
     for (const p of paths) {
       if (name === 'list_files') {
-        if (p.toLowerCase().includes(query.toLowerCase())) hits.push(p);
+        if (
+          p.toLowerCase().includes(query.toLowerCase()) &&
+          (!readOnly.includes(p) || plain(dir, p) !== undefined)
+        )
+          hits.push(p);
       } else {
         try {
           const source = read(dir, p);

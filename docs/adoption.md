@@ -90,6 +90,10 @@ node scripts/adopt.ts ../project --check
 
 [독립 리뷰어에게만 조회 허용](configuration.md#리뷰-전용-보호-파일)
 
+### 개발 조회 전용 파일
+
+[개발·보완 모델에만 편집 불가 설정 조회 허용](configuration.md#개발-조회-전용-파일)
+
 ### 편집 제한
 
 [파일 패턴과 기존 파일 수정 제한](configuration.md#편집-제한)
