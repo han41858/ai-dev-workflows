@@ -20,6 +20,7 @@ export async function simulateCycle(testContext, profile) {
   const start = performance.now();
   const outcome = await run.run();
   const state = await run.read();
+  const repairs = state?.usage.repairs ?? 0;
   return {
     mode: "mock",
     profile,
@@ -27,12 +28,11 @@ export async function simulateCycle(testContext, profile) {
     requests: models.length,
     calls: models,
     ms: Math.round(performance.now() - start),
-    first:
-      state?.evidence.validated !== undefined && (state.usage.repairs ?? 0) === 0,
+    first: Boolean(state?.evidence.validated) && repairs === 0,
     reviewed: Boolean(state?.evidence.reviewed),
     validated: Boolean(state?.evidence.validated),
     escalation: state?.execution.escalation?.reason ?? null,
-    repairs: state?.usage.repairs ?? 0,
+    repairs,
     cost: null,
     merged: run.local.mergeCount > 0,
   };
