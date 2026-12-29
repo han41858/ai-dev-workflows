@@ -6,6 +6,7 @@ import {
   resolvedBeforeNew,
   progressGuide,
 } from './review-comparison.ts';
+import { recordAdaptive } from './model/adaptive-metrics.ts';
 import { approved } from './repair-context.ts';
 import type { LimitInput } from './github/checkpoint-limit.ts';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
@@ -145,6 +146,7 @@ export class Development {
         tools,
         attempts.length + attempts.filter((a) => a.tools).length,
       );
+      if (s.models?.profile === 'adaptive') s.counts.basic_started_ms ??= Date.now();
       for (const { step } of attempts) {
         if (!ctx.beforeModel) charge(s, 'requests', limits.requests);
         if (role === 'development' && ctx.rt.note)
@@ -168,6 +170,7 @@ export class Development {
       for (const row of rows) {
         const step = row.step as Step;
         const tokens = normalizeUsage(row.agent, row.usage ?? {});
+        recordAdaptive(s, row, tokens);
         if (row.complete && tokens.total !== undefined && !tokens.cacheMismatch) {
           const field = row.agent + '_observed_tokens';
           s.counts[field] = (s.counts[field] ?? 0) + tokens.total;
@@ -302,6 +305,9 @@ export class Development {
               (revisionDiff !== undefined
                 ? '\n' +
                   comparisonGuide +
+                  (s.models?.profile === 'adaptive' && !s.escalation
+                    ? '\n이미 지적한 설계 결함이 반복되고 부분 수정으로 요구사항을 함께 만족할 수 없는 근거가 있을 때만 major 판정과 함께 summary 첫머리에 [design]과 그 근거를 쓰세요.'
+                    : '') +
                   (config.limits.progressRepairs ? '\n' + progressGuide : '')
                 : '')
             : build(config.limits.edits)) +
@@ -545,6 +551,7 @@ export class Development {
         chargeRepair(s, c.limits, error.code);
         if (next) {
           s.escalation = next;
+          s.counts.up_started_ms = Date.now();
           previous = undefined;
           replayedBefore = false;
         }
@@ -676,7 +683,12 @@ export class Development {
       const repeated = compareBlockers(s, ctx.rt.key, blockers, previousBlockers, old);
       const next =
         repeated && s.comparison?.remaining && !s.comparison.states.includes('partial')
-          ? planEscalation(s, result.verdict === 'major' ? 'repeated_design' : 'repeated_review')
+          ? planEscalation(
+              s,
+              result.verdict === 'major' && /^\[design\]\s+\S/.test(result.summary)
+                ? 'repeated_design'
+                : 'repeated_review',
+            )
           : undefined;
       if (repeated && !next) {
         if (s.lastRepair?.phase === 'review') s.lastRepair.result = 'repeated';
@@ -699,6 +711,7 @@ export class Development {
       chargeRepair(s, c.limits, undefined, progress);
       if (next) {
         s.escalation = next;
+        s.counts.up_started_ms = Date.now();
         compareBlockers(s, ctx.rt.key, blockers);
       }
       s.lastRepair = { phase: 'review', reason: 'changes_requested', result: 'pending' };

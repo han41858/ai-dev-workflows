@@ -74,6 +74,9 @@ function repeat(t, verdict = 'minor', limit = 2) {
         ...r,
         status: 'changes_requested',
         verdict,
+        ...(verdict === 'major'
+          ? { summary: '[design] 부분 수정으로 두 요구를 함께 보장할 수 없음' }
+          : {}),
         findings: [
           {
             level: 'blocker',
@@ -209,4 +212,155 @@ test('이전 공개 테스트를 깨는 수정이 반복되면 실패 편집 없
   assert.equal(c.execution.escalation?.reason, 'repeated_regression');
   assert.ok(replayed && c.evidence.reviewed);
   assert.doesNotMatch(JSON.stringify(f.sent.at(-2)), /faulty|weakened/);
+});
+import { aggregateAdaptive, adaptiveSummary } from '../src/model/adaptive-metrics.ts';
+test('전환 전후 사용량과 복구 성과는 승인당 최신 기록만 집계', async (t) => {
+  const f = repeat(t);
+  const call = f.hooks.request;
+  f.hooks.request = async (...args) =>
+    Response.json({
+      ...(await (await call(...args)).json()),
+      usage: {
+        input_tokens: 100,
+        input_tokens_details: { cached_tokens: 10, cache_write_tokens: 0 },
+        output_tokens: 20,
+      },
+    });
+  await f.run();
+  const c = await f.read();
+  assert.match(f.local.comment.body, /결함 잔존율 미측정/);
+  assert.ok(
+    f.local.comment.body.includes(adaptiveSummary(c.approval.models, c.execution, c.usage)),
+  );
+  const make = (issue, status, mode) => ({
+    ...c,
+    request: { ...c.request, issue },
+    execution: {
+      ...c.execution,
+      status,
+      escalation: mode ? { ...c.execution.escalation, mode } : undefined,
+    },
+  });
+  const done = make(7, 'completed', 'handoff');
+  done.execution.updatedAt = '2099-01-01T00:00:00.000Z';
+  const a = aggregateAdaptive([
+    done,
+    c,
+    done,
+    make(8, 'failed', 'rebuild'),
+    make(9, 'needs_human', 'handoff'),
+  ]);
+  assert.equal(a.jobs, 3);
+  assert.equal(a.recovery, 1 / 3);
+  assert.equal(a.handoff.success, 1);
+  assert.equal(a.handoff.held, 1);
+  assert.equal(a.rebuild.failed, 1);
+  assert.equal(a.basic.requests, 12);
+  assert.ok(a.basic.elapsedMs >= 0);
+  assert.ok(a.handoff.elapsedMs > 0);
+  assert.equal(a.handoff.input, 400);
+  assert.equal(a.handoff.read, 40);
+  assert.equal(a.handoff.output, 80);
+  assert.equal(a.costPerSuccess, (3 * (7811 + 17145)) / 1e7);
+  assert.equal(aggregateAdaptive([]).baseSuccess, undefined);
+});
+test('미확인 요청과 재개 중인 작업은 무료 또는 성공으로 집계하지 않는다', async (t) => {
+  const f = setup(t);
+  await f.run();
+  const c = await f.read();
+  assert.equal(aggregateAdaptive([c]).pending, 1);
+  c.execution.status = 'completed';
+  const a = aggregateAdaptive([c]);
+  assert.equal(a.baseSuccess, 1);
+  assert.equal(a.costPerSuccess, undefined);
+  assert.equal(a.basic.priced, 0);
+  assert.equal(a.recovery, undefined);
+});
+test('상향 후 CI 보완 재개는 같은 PR에서 Terra와 Astra를 유지하고 최종 CI 뒤 한 번만 완료', async (t) => {
+  const f = repeat(t);
+  f.rt.config.limits.repairs = 6;
+  await f.run();
+  const before = await f.read();
+  f.local.ci = 'fail';
+  await f.run('followup');
+  assert.equal(f.local.mergeCount, 0);
+  f.local.respond = (dev, r) => {
+    if (!dev) {
+      f.local.ci = 'pass';
+      return r;
+    }
+    return {
+      ...r,
+      edits: [
+        {
+          path: 'src/sum.mjs',
+          before: 'Number(a) - Number(b);',
+          after: 'Number(a) - Number(b); // CI',
+        },
+      ],
+    };
+  };
+  const d = await f.run('issue', {
+    resume: true,
+    actor: 'maintainer',
+    ciAttempt: '91/1',
+    runId: 124,
+    note: '호환 조건 확인',
+  });
+  assert.equal(d.action, 'queue_merge', d.reason);
+  assert.deepEqual(f.models().slice(6), [terra, astra]);
+  const after = await f.read();
+  assert.deepEqual(after.execution.escalation, before.execution.escalation);
+  assert.notEqual(after.evidence.head, before.evidence.head);
+  assert.equal(after.evidence.validated, after.evidence.reviewed);
+  await f.run('merge', { runId: 125 });
+  await f.run('followup', { runId: 126 });
+  assert.equal(f.local.prCount, 1);
+  assert.equal(f.local.mergeCount, 1);
+  assert.equal(aggregateAdaptive([before, after, await f.read()]).recovery, 1);
+});
+test('major 단독으로 설계 실패를 추정하지 않고 부분 결함은 인계', async (t) => {
+  const f = repeat(t);
+  const respond = f.local.respond;
+  f.local.respond = (dev, r, ...rest) => {
+    const result = respond(dev, r, ...rest);
+    return result.status === 'changes_requested' ? { ...result, verdict: 'major' } : result;
+  };
+  await f.run();
+  const c = await f.read();
+  assert.equal(c.execution.escalation.mode, 'handoff');
+  assert.match(JSON.stringify(f.sent[4]), /Number\(a\) - b/);
+  assert.ok(c.evidence.reviewed);
+});
+test('별개 결함으로 진전하면 기본 전략으로 계속 보완', async (t) => {
+  const f = repeat(t);
+  const respond = f.local.respond;
+  let reviews = 0;
+  f.local.respond = (dev, r, ...rest) => {
+    const result = respond(dev, r, ...rest);
+    if (!dev && ++reviews === 2)
+      Object.assign(result.findings[0], {
+        defect: '다른 입력 누락',
+        evidence: '별개 조건',
+        fix: '우항 변환',
+      });
+    return result;
+  };
+  await f.run();
+  assert.deepEqual(f.models(), [sol, terra, luna, terra, luna, terra]);
+  assert.equal((await f.read()).execution.escalation, undefined);
+});
+test('응답 시간 초과 예약은 미상 비용으로 보존하고 전환하지 않는다', async (t) => {
+  const f = setup(t);
+  f.hooks.request = async () => {
+    throw new DOMException('timeout', 'TimeoutError');
+  };
+  await f.run();
+  const c = await f.read();
+  const a = aggregateAdaptive([c, c]);
+  assert.ok(a.basic.requests > 0);
+  assert.equal(a.basic.priced, 0);
+  assert.equal(a.switched, 0);
+  assert.equal(a.costPerSuccess, undefined);
+  assert.match(f.local.comment.body, /추정 미상/);
 });

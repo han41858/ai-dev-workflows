@@ -1,3 +1,4 @@
+import { adaptiveSummary } from '../model/adaptive-metrics.ts';
 import { limitMessage } from './checkpoint-limit.ts';
 import { repairSummary, type Policy, interrupted, isSha, positive } from '../policy.ts';
 import { editMessage } from '../model/result-error.ts';
@@ -65,6 +66,9 @@ export class EngineTrace {
       );
     return (
       engineLines(this.project(this.record, false)) +
+      (this.record
+        ? adaptiveSummary(this.record.approval?.models, this.record.execution, this.record.usage)
+        : '') +
       (stop ? '  \n' + stop : '') +
       (edits ? '  \n' + edits : '') +
       (usage && this.limits

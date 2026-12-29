@@ -1,3 +1,4 @@
+import { adaptiveSummary } from '../model/adaptive-metrics.ts';
 import { RateLimitError, primaryLimit } from './rate-limit.ts';
 import { engineLines } from './engine-trace.ts';
 import type { Checkpoint } from './checkpoint.ts';
@@ -190,6 +191,7 @@ export function display(s: State, limits?: Limits) {
     counts +
     '\n\n' +
     repairSummary(s.counts, limits) +
+    adaptiveSummary(s.models, s, s.counts) +
     (actors.length
       ? '\n\n모델 구성 ' + (s.models?.profile ?? 'legacy') + ' · ' + actors.join(' · ')
       : '') +
