@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import * as fs from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -36,7 +37,7 @@ function suite(dir: string, c: Policy) {
   );
   return { paths, digest };
 }
-export function remember(s: State, key: string, c: Policy, work: Snapshot, passed: Probe[]) {
+export function remember(s: State, key: string, c: Policy, work: Snapshot, required: Probe[]) {
   requireThat(
     s.head && s.base && s.validated === proof(s.base, s.head),
     'candidate_changed',
@@ -46,7 +47,7 @@ export function remember(s: State, key: string, c: Policy, work: Snapshot, passe
   const { paths, digest } = suite(work.dir, c);
   if (paths.length && !h.suites.some((x) => x.digest === digest))
     h.suites.push({ head: s.head, digest });
-  for (const probe of passed) {
+  for (const probe of required) {
     const old = h.probes.find(
       (p) =>
         p.path === probe.path &&
@@ -55,7 +56,7 @@ export function remember(s: State, key: string, c: Policy, work: Snapshot, passe
     );
     if (old)
       requireThat(
-        JSON.stringify(old.expected) === JSON.stringify(probe.expected),
+        isDeepStrictEqual(old.expected, probe.expected),
         'regression_unclear',
         '기대값이 바뀌어 계약 확인이 필요합니다.',
       );
@@ -81,7 +82,7 @@ export function replay(
   runner: Runner = docker,
   base = s.base,
 ) {
-  if (!s.regressions) return;
+  if (!s.regressions) return [];
   const h = history(s, key);
   const grant = approved(key, s);
   const current = suite(candidate, c);
@@ -142,4 +143,5 @@ export function replay(
   for (const p of h.probes) {
     if (!exercise(candidate, c, s, p, runner)) failed();
   }
+  return h.probes;
 }

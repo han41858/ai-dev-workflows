@@ -112,6 +112,8 @@ export class Development {
   ctx: Session;
   work: Snapshot;
   private formatRun?: FormatRun;
+  // Only reuse executions from the exact tree just validated and successfully published.
+  private replayed?: { scope: string; probes: Probe[] };
   private captureFormat = (run: FormatRun) => {
     this.formatRun = run;
   };
@@ -459,6 +461,7 @@ export class Development {
       const edits: Edit[] = result.edits;
       await ctx.save('developing', 'validation');
       let final;
+      let probes: Probe[] = [];
       try {
         const changes = edit(work.dir, edits, c);
         const previous = s.head ? checkedPaths(work, c, s.base!, s.head) : [];
@@ -471,7 +474,9 @@ export class Development {
             dir,
             this.captureFormat,
             previous,
-            (dir) => replay(s, ctx.rt.key, c, work, dir, this.hooks.runner),
+            (dir) => {
+              probes = replay(s, ctx.rt.key, c, work, dir, this.hooks.runner);
+            },
           ),
         );
       } catch (error) {
@@ -531,6 +536,7 @@ export class Development {
       s.summary = safeText(result.summary);
       requireThat(s.title && s.summary, 'invalid_title', '제목과 요약을 확인하세요.');
       await this.publish(tree, [prior], s.base!, s.title, step);
+      this.replayed = { scope: proof(s.base!, s.head!), probes };
       work.checkout(s.head!);
       return;
     }
@@ -603,12 +609,21 @@ export class Development {
         true,
         result.status === 'pass' && reviewed.draft ? 'review' : undefined,
       );
-      const passed: Probe[] = [];
+      const required: Probe[] = [];
       const failures =
         c.boundaryChecks === true
-          ? verifyBoundaries(result, s, c, this.work, issue.body, this.hooks.runner, passed)
+          ? verifyBoundaries(
+              result,
+              s,
+              c,
+              this.work,
+              issue.body,
+              this.hooks.runner,
+              required,
+              this.replayed?.scope === s.validated ? this.replayed?.probes : undefined,
+            )
           : [];
-      remember(s, ctx.rt.key, c, this.work, passed);
+      remember(s, ctx.rt.key, c, this.work, required);
       recordReview(ctx, result, this.work);
       if (result.status === 'pass') {
         if (old)

@@ -264,7 +264,7 @@ test(
   },
 );
 
-for (const later of ['unclear', 'unavailable'])
+for (const later of ['unclear', 'unavailable', 'unavailable-first'])
   test('재현한 경계 위반은 뒤따르는 ' + later + ' 항목과 관계없이 수정으로 전달한다', async (t) => {
     const f = prepare(t, []);
     const second = { ...probe, args: '[5,2]', expected: '3' };
@@ -277,7 +277,10 @@ for (const later of ['unclear', 'unavailable'])
           ? { ...r, boundaries: [] }
           : {
               ...r,
-              boundaries: [probe, later === 'unclear' ? { ...probe, kind: 'unclear' } : second],
+              boundaries:
+                later === 'unavailable-first'
+                  ? [second, probe]
+                  : [probe, later === 'unclear' ? { ...probe, kind: 'unclear' } : second],
             };
       if (++developments === 1)
         return {
@@ -296,13 +299,20 @@ for (const later of ['unclear', 'unavailable'])
     let calls = 0;
     f.hooks.runner = (dir, image, stage) => {
       if (stage.name !== 'boundary') return { ok: true };
-      if (++calls === 2) throw new Halt('validation_unavailable', 'hidden');
-      return { ok: true, observed: 3 };
+      calls++;
+      const firstInput =
+        JSON.parse(fs.readFileSync(join(dir, '.probe.json'), 'utf8')).args[0] === 1;
+      if (fs.readFileSync(join(dir, probe.path), 'utf8').includes('// bad')) {
+        if (!firstInput) throw new Halt('validation_unavailable', 'hidden');
+        return { ok: true, observed: 3 };
+      }
+      return { ok: true, observed: firstInput ? -1 : 3 };
     };
     const d = await f.run();
     assert.equal(d.action, 'queue_merge', d.reason);
     const c = await f.read();
     assert.deepEqual(feedback, [true]);
+    assert.equal(calls, later === 'unclear' ? 2 : 4);
     assert.equal(developments, 2);
     assert.equal(reviews, 2);
     assert.equal(c.usage.boundary_failures, 1);
@@ -337,4 +347,90 @@ test('같은 후보에서 재현한 경계 위반은 다음 리뷰의 승인만�
   const next = { ...s, head: 'c'.repeat(40) };
   assert.deepEqual(run(review('pass', []), next), []);
   assert.equal(next.boundaryProof.failures, 0);
+});
+
+for (const fixed of [false, true])
+  test(
+    '위반한 입력을 보완 후보에서 재검사한다 · ' + (fixed ? '실제 수정' : '주석만 수정'),
+    { skip: process.env.TEST_DOCKER !== '1' },
+    async (t) => {
+      const f = prepare(t, []);
+      f.hooks.runner = undefined;
+      let dev = 0,
+        rev = 0;
+      f.local.respond = (isDev, r) => {
+        if (!isDev)
+          return { ...r, boundaries: rev++ ? [] : [probe, { ...probe, kind: 'unclear' }] };
+        if (++dev === 1)
+          return {
+            ...r,
+            edits: [{ ...r.edits[0], after: r.edits[0].after.replace('a - b;', 'a + b;') }],
+          };
+        return {
+          ...r,
+          edits: [
+            {
+              path: probe.path,
+              before: 'export const subtract = (a, b) => a + b;',
+              after: fixed
+                ? 'export const subtract = (a, b) => a - b;'
+                : '// comment only\nexport const subtract = (a, b) => a + b;',
+            },
+          ],
+        };
+      };
+      const result = await f.run();
+      const c = await f.read();
+      assert.equal(c.usage.boundary_checks, fixed ? 2 : 3);
+      assert.equal(c.usage.boundary_failures, fixed ? 1 : 3);
+      assert.equal(rev, fixed ? 2 : 1);
+      if (fixed) {
+        assert.equal(c.execution.boundaryProof.checks, 1);
+        assert.equal(result.action, 'queue_merge');
+        assert.equal(c.evidence.reviewed, c.evidence.validated);
+      } else {
+        assert.equal(c.execution.reasonCode, 'regression_unclear');
+        assert(!c.evidence.reviewed);
+      }
+    },
+  );
+for (const reverse of [false, true]) {
+  test('상충하는 기대값은 실행 전에 보류 · ' + reverse, async (t) => {
+    const cases = [probe, { ...probe, expected: '3' }];
+    const f = prepare(t, reverse ? cases.reverse() : cases);
+    let runs = 0;
+    f.hooks.runner = (_d, _i, stage) => {
+      if (stage.name === 'boundary') runs++;
+      return { ok: true, observed: -1 };
+    };
+    await f.run();
+    const c = await f.read();
+    assert.equal(runs, 0);
+    assert.equal(c.execution.reasonCode, 'boundary_unverified');
+    assert.equal(c.usage.requests, 2);
+    assert(!c.evidence.reviewed);
+  });
+}
+test('이전 위반을 보완 후보에서 실행할 수 없으면 게시를 막는다', async (t) => {
+  const f = prepare(t, []);
+  let dev = 0,
+    rev = 0,
+    calls = 0;
+  f.local.respond = (isDev, r) => {
+    if (!isDev) return { ...r, boundaries: rev++ ? [] : [probe] };
+    if (++dev === 1) return r;
+    return { ...r, edits: [{ path: probe.path, before: 'a - b;', after: 'Number(a) - b;' }] };
+  };
+  f.hooks.runner = (_d, _i, stage) => {
+    if (stage.name !== 'boundary') return { ok: true };
+    if (++calls === 1) return { ok: true, observed: 3 };
+    throw new Halt('validation_timeout', 'not-public');
+  };
+  await f.run();
+  const c = await f.read();
+  assert.equal(c.execution.reasonCode, 'validation_timeout');
+  assert.equal(c.evidence.head, c.execution.boundaryProof.head);
+  assert.equal(rev, 1);
+  assert(!c.evidence.reviewed);
+  assert(!JSON.stringify(c).includes('not-public'));
 });

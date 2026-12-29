@@ -51,7 +51,8 @@ export function verifyBoundaries(
   work: Snapshot,
   body: string,
   runner?: Runner,
-  passed: Probe[] = [],
+  required: Probe[] = [],
+  replayed: readonly Probe[] = [],
 ) {
   const failed: Probe[] = [];
   if (r.status === 'needs_human') return failed;
@@ -61,15 +62,19 @@ export function verifyBoundaries(
   const earlier = s.boundaryProof;
   const same = !!earlier && earlier.base === base && earlier.head === head;
   const carried = same ? earlier.failures : 0;
-  const proof = same ? { ...earlier } : { base, head, checks: 0, failures: 0, covered: 0 };
+  const proof = same
+    ? { ...earlier }
+    : { base, head, checks: replayed.length, failures: 0, covered: 0 };
   s.boundaryProof = proof;
-  const seen = new Map<string, string>();
+  // Resolve inconsistent reviewer expectations before any code runs.
+  const checked = new Map(replayed.map((p) => [JSON.stringify([p.path, p.entry, p.args]), p]));
+  const probes = new Map<string, Probe>();
+  const conflicts = new Set<string>();
   // Run every usable probe first. A reproduced violation must reach the repair even when
   // another declaration is unusable or a later probe cannot run.
   let unusable = false;
   let unavailable: unknown;
   for (const b of r.boundaries) {
-    let p: Probe;
     try {
       const { path, line, entry, requirement, kind, check } = b;
       if (
@@ -105,31 +110,35 @@ export function verifyBoundaries(
       )
         deny();
       const key = JSON.stringify([path, entry, args]);
-      if (seen.has(key)) {
-        if (seen.get(key) !== JSON.stringify(expected)) deny();
-        continue;
-      }
-      seen.set(key, JSON.stringify(expected));
-      p = { path, line, entry, args, expected };
+      const prior = checked.get(key) ?? probes.get(key);
+      if (prior && !isDeepStrictEqual(prior.expected, expected)) conflicts.add(key);
+      else if (!prior) probes.set(key, { path, line, entry, args, expected });
     } catch (error) {
       if (!(error instanceof Halt) || error.code !== 'boundary_unverified') throw error;
       unusable = true;
       continue;
     }
-    if (unavailable) continue;
+  }
+  if (conflicts.size) unusable = true;
+  for (const [key, p] of probes) {
+    if (conflicts.has(key)) continue;
+    // A repair must satisfy every unambiguous case, including the one it broke.
+    required.push(p);
     proof.checks++;
     let ok;
     try {
       ok = exercise(work.dir, c, s, p, runner);
     } catch (error) {
       proof.checks--;
-      unavailable = error;
+      if (
+        !(error instanceof Halt) ||
+        !['validation_timeout', 'validation_unavailable'].includes(error.code)
+      )
+        throw error;
+      unavailable ??= error;
       continue;
     }
-    if (ok) {
-      passed.push(p);
-      continue;
-    }
+    if (ok) continue;
     proof.failures++;
     failed.push(p);
     r.status = 'changes_requested';
