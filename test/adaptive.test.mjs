@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture, resign } from './v3-fixture.mjs';
@@ -145,4 +145,68 @@ test('동일 편집과 진단이 함께 반복될 때만 검사 보완을 상향
   await f.run();
   assert.deepEqual(f.models(), [sol, sol, terra, astra]);
   assert.equal((await f.read()).execution.escalation.reason, 'repeated_validation');
+});
+test('중대 차단 반복 시 원본으로 독립 재개발하고 기존 HEAD를 부모로 유지', async (t) => {
+  const f = repeat(t, 'major');
+  await f.run();
+  const c = await f.read();
+  assert.deepEqual(f.models(), [sol, terra, luna, terra, terra, astra]);
+  assert.equal(c.execution.escalation.mode, 'rebuild');
+  assert.equal(f.local.git('rev-parse', c.evidence.head + '^'), c.execution.escalation.head);
+  assert.ok(c.evidence.reviewed);
+  const body = JSON.stringify(f.sent[4]);
+  assert.match(body, /repeated_design/);
+  assert.match(body, /숫자 변환 누락/);
+  assert.doesNotMatch(body, /Number\(a\) - b/);
+});
+test('이전 공개 테스트를 깨는 수정이 반복되면 실패 편집 없이 원본부터 다시 검사', async (t) => {
+  const f = repeat(t, 'minor', 1);
+  const respond = f.local.respond;
+  let dev = 0;
+  f.rt.config.limits.repairs = 5;
+  f.rt.config.limits.stageRepairs = 3;
+  f.local.respond = (isDev, r, ...rest) => {
+    if (!isDev) return respond(isDev, r, ...rest);
+    if (++dev === 1)
+      return {
+        ...r,
+        edits: [...r.edits, { path: 'test/public.test.mjs', before: null, after: '// old' }],
+      };
+    if (dev === 4)
+      return {
+        ...r,
+        edits: [
+          {
+            path: 'src/sum.mjs',
+            before: 'a + b;',
+            after: 'a + b;\nexport const subtract = (a,b) => Number(a)-b;',
+          },
+        ],
+      };
+    return {
+      ...r,
+      edits: [
+        { path: 'src/sum.mjs', before: 'a - b;', after: 'a - b; // faulty' },
+        { path: 'test/public.test.mjs', before: '// old', after: '// weakened' },
+      ],
+    };
+  };
+  let replayed = false;
+  f.hooks.runner = (dir, img, stage) => {
+    if (
+      stage.name === 'test' &&
+      existsSync(dir + '/test/public.test.mjs') &&
+      readFileSync(dir + '/test/public.test.mjs', 'utf8') === '// old'
+    ) {
+      if (dev === 4) replayed = true;
+      if (readFileSync(dir + '/src/sum.mjs', 'utf8').includes('faulty'))
+        return { ok: false, diagnosis: 'hidden' };
+    }
+    return { ok: true };
+  };
+  await f.run();
+  const c = await f.read();
+  assert.equal(c.execution.escalation?.reason, 'repeated_regression');
+  assert.ok(replayed && c.evidence.reviewed);
+  assert.doesNotMatch(JSON.stringify(f.sent.at(-2)), /faulty|weakened/);
 });

@@ -45,7 +45,7 @@ import {
 import { Snapshot, edit, explorer, validate, type Edit, type Runner } from './workspace.ts';
 import { ParallelReview, type Attempt } from './model/parallel-review.ts';
 import { ModelHold } from './model/hold.ts';
-import { remember, replay } from './regression.ts';
+import { remember, replay, preservation } from './regression.ts';
 import { boundaryGuide, verifyBoundaries, type Probe } from './boundary.ts';
 import { publicModelText, recordReview } from './review-report.ts';
 import { formatGuide, describeFormat, type FormatRun } from './format-proof.ts';
@@ -271,7 +271,15 @@ export class Development {
     else await this.ctx.mark(status, phase);
     const file = join(this.work.dir, 'AGENTS.md');
     const rules = existsSync(file) ? readFileSync(file, 'utf8') : '';
-    const diff = s.head ? this.work.diff(s.base!, s.head) : '';
+    const strategy =
+      mode === 'development' &&
+      s.escalation &&
+      s.escalation.head === s.head &&
+      s.escalation.base === s.base
+        ? s.escalation
+        : undefined;
+    const rebuild = strategy?.mode === 'rebuild';
+    const diff = s.head && !rebuild ? this.work.diff(s.base!, s.head) : '';
     const candidate =
       mode === 'review' && s.head ? { work: this.work, head: s.head, revisionDiff } : undefined;
     const ask = async (step: Step) => {
@@ -297,7 +305,11 @@ export class Development {
                   (config.limits.progressRepairs ? '\n' + progressGuide : '')
                 : '')
             : build(config.limits.edits)) +
-          (phase === 'revision' ? '\n' + revisionGuide : ''),
+          (rebuild
+            ? '\n승인된 원본에서 독립적으로 다시 구현하세요. 직전 후보의 공개 검사와 경계 조건을 보존하고 계약과 충돌하면 needs_human으로 보류하세요.'
+            : phase === 'revision'
+              ? '\n' + revisionGuide
+              : ''),
         context: JSON.stringify({
           title: issue.title,
           body: issue.body,
@@ -310,6 +322,7 @@ export class Development {
           postSubmissionCI: mode === 'development' ? config.ci.jobs : undefined,
           approvedCI: approved(this.ctx.rt.key, s),
           developmentNote: !s.ciGrant && mode === 'development' ? this.ctx.rt.note : undefined,
+          strategyChange: strategy && { ...strategy, preserve: preservation(s, this.ctx.rt.key) },
           diffStart: diff.slice(0, 12000),
           diffTruncated: phase === 'revision' ? diff.length > 12000 : undefined,
           ...extra,
@@ -456,6 +469,13 @@ export class Development {
     for (;;) {
       // A candidate the local checks refused is a separate task from the one that produced it.
       const step = failed ? 'validation_repair' : phase;
+      // Change only the working tree. Publication remains a descendant of the PR head.
+      if (
+        s.escalation?.mode === 'rebuild' &&
+        s.escalation.head === s.head &&
+        s.escalation.base === s.base
+      )
+        work.checkout(s.escalation.base);
       const result = await this.ask(phase, { feedback, previousCandidate: failed }, step);
       if (result.status !== 'completed')
         throw new ModelHold('developer_blocked', result.reasonDetailCode);
@@ -529,7 +549,7 @@ export class Development {
           replayedBefore = false;
         }
         s.lastRepair = { phase: 'validation', reason: error.code, result: 'pending' };
-        failed = { edits, diagnosis: error.message };
+        failed = { edits: next?.mode === 'rebuild' ? undefined : edits, diagnosis: error.message };
         continue;
       }
       const tree = work.tree(final);

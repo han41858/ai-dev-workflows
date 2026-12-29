@@ -145,3 +145,14 @@ export function replay(
   }
   return h.probes;
 }
+
+// Keep the sealed test history out of model prompts. Replay is authoritative even
+// if only a subset of the public entry points fits into the handoff.
+export function preservation(s: State, key: string) {
+  const h = history(s, key);
+  return {
+    publicSuites: h.suites.length,
+    probes: h.probes.length,
+    entries: [...new Set(h.probes.map((p) => p.path + '#' + p.entry))].slice(0, 12),
+  };
+}
