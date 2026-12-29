@@ -264,7 +264,7 @@ test(
   },
 );
 
-for (const later of ['unclear', 'unavailable', 'unavailable-first'])
+for (const later of ['unclear', 'unavailable', 'unavailable-first', 'redeclared'])
   test('재현한 경계 위반은 뒤따르는 ' + later + ' 항목과 관계없이 수정으로 전달한다', async (t) => {
     const f = prepare(t, []);
     const second = { ...probe, args: '[5,2]', expected: '3' };
@@ -274,7 +274,7 @@ for (const later of ['unclear', 'unavailable', 'unavailable-first'])
     f.local.respond = (dev, r, body) => {
       if (!dev)
         return reviews++
-          ? { ...r, boundaries: [] }
+          ? { ...r, boundaries: later === 'redeclared' ? [second] : [] }
           : {
               ...r,
               boundaries:
@@ -302,21 +302,26 @@ for (const later of ['unclear', 'unavailable', 'unavailable-first'])
       calls++;
       const firstInput =
         JSON.parse(fs.readFileSync(join(dir, '.probe.json'), 'utf8')).args[0] === 1;
+      if (!firstInput) throw new Halt('validation_unavailable', 'hidden');
       if (fs.readFileSync(join(dir, probe.path), 'utf8').includes('// bad')) {
-        if (!firstInput) throw new Halt('validation_unavailable', 'hidden');
         return { ok: true, observed: 3 };
       }
-      return { ok: true, observed: firstInput ? -1 : 3 };
+      return { ok: true, observed: -1 };
     };
     const d = await f.run();
-    assert.equal(d.action, 'queue_merge', d.reason);
     const c = await f.read();
     assert.deepEqual(feedback, [true]);
-    assert.equal(calls, later === 'unclear' ? 2 : 4);
+    assert.equal(calls, later === 'unclear' ? 2 : later === 'redeclared' ? 4 : 3);
     assert.equal(developments, 2);
     assert.equal(reviews, 2);
     assert.equal(c.usage.boundary_failures, 1);
-    assert.equal(c.evidence.reviewed, c.evidence.validated);
+    if (later === 'redeclared') {
+      assert.equal(c.execution.reasonCode, 'validation_unavailable');
+      assert(!c.evidence.reviewed);
+    } else {
+      assert.equal(d.action, 'queue_merge', d.reason);
+      assert.equal(c.evidence.reviewed, c.evidence.validated);
+    }
   });
 test('같은 후보에서 재현한 경계 위반은 다음 리뷰의 승인만으로 해제되지 않는다', async (t) => {
   const { verifyBoundaries } = await import('../src/boundary.ts');

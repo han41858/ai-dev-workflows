@@ -122,8 +122,6 @@ export function verifyBoundaries(
   if (conflicts.size) unusable = true;
   for (const [key, p] of probes) {
     if (conflicts.has(key)) continue;
-    // A repair must satisfy every unambiguous case, including the one it broke.
-    required.push(p);
     proof.checks++;
     let ok;
     try {
@@ -138,6 +136,8 @@ export function verifyBoundaries(
       unavailable ??= error;
       continue;
     }
+    // Only completed observations establish a replay obligation, including mismatches.
+    required.push(p);
     if (ok) continue;
     proof.failures++;
     failed.push(p);
