@@ -118,6 +118,60 @@ test('같은 차단 근거 반복 시 1회 인계하고 Astra가 다시 검사',
   assert.equal(c.usage.repairs, 2);
   assert.ok(c.evidence.reviewed);
 });
+for (const [detail, profile, requests, again, recovers, repairs] of [
+  ['insufficient_evidence', 'adaptive', 20, false, true],
+  ['insufficient_evidence', 'adaptive', 4, false, false],
+  ['insufficient_evidence', 'adaptive', 20, false, false, 1],
+  ['insufficient_evidence', 'adaptive', 20, true, false],
+  ['human_decision', 'adaptive', 20, false, false],
+  ['edit_scope', 'adaptive', 20, false, false],
+  ['insufficient_evidence', 'fast', 20, false, false],
+]) {
+  test(`리뷰 반영 보류 후 인계 ${detail}/${profile}/${requests}/${again}/${repairs ?? 'default'}`, async (t) => {
+    const f = repeat(t, 'minor', 1);
+    f.rt.config.modelProfile = profile;
+    f.rt.config.limits.requests = requests;
+    if (repairs !== undefined) f.rt.config.limits.repairs = repairs;
+    const respond = f.local.respond;
+    let dev = 0;
+    f.local.respond = (isDev, result) => {
+      if (!isDev || ++dev === 1) return respond(isDev, result);
+      if (dev === 2 || again) {
+        return {
+          ...result,
+          status: 'needs_human',
+          reasonDetailCode: detail,
+          summary: '확인 필요',
+          edits: [],
+        };
+      }
+      return {
+        ...result,
+        edits: [{ path: 'src/sum.mjs', before: 'a - b;', after: 'Number(a) - b;' }],
+      };
+    };
+    await f.run();
+    const c = await f.read();
+    const switched = recovers || again;
+    assert.deepEqual(f.models(), [
+      sol,
+      terra,
+      luna,
+      ...(switched ? [terra] : []),
+      ...(recovers ? [astra] : []),
+    ]);
+    assert.equal(c.execution.escalation?.reason, switched ? 'revision_evidence_hold' : undefined);
+    assert.equal(c.usage.repairs, switched ? 2 : 1);
+    if (recovers) {
+      assert.ok(c.evidence.reviewed);
+      assert.equal(f.local.git('rev-parse', c.evidence.head + '^'), c.execution.escalation.head);
+    } else {
+      assert.equal(c.execution.reasonCode, 'developer_blocked');
+      assert.equal(c.execution.reasonDetailCode, detail);
+      assert.ok(!c.evidence.reviewed);
+    }
+  });
+}
 test('최소 독립 리뷰 여력 미달이면 전환 전 중단', async (t) => {
   const f = repeat(t);
   f.rt.config.limits.requests = 5;
