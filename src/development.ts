@@ -533,7 +533,8 @@ export class Development {
             ? hash(
                 JSON.stringify([
                   error.code,
-                  error.message,
+                  // The identifier ignores volatile values. Older runners only give the text.
+                  ('failureId' in error && error.failureId) || error.message,
                   edits.map(({ path, before, after }) => [path, before, after]),
                 ]),
               )
