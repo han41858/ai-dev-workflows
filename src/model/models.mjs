@@ -40,6 +40,22 @@ export const developmentSchema = object({
   },
 });
 
+const metadataSchema = object({ title: string, summary: string });
+const gitmoji = new Map([
+  [':sparkles:', '✨'],
+  [':bug:', '🐛'],
+  [':memo:', '📝'],
+  [':recycle:', '♻️'],
+  [':white_check_mark:', '✅'],
+]);
+function normalizeTitle(title) {
+  if (typeof title !== 'string') return '';
+  if (/^\p{Extended_Pictographic}.*? [^\n:]+: .*[가-힣]/u.test(title)) return title;
+  return title
+    .replace(/^:[a-z_]+:(?= )/, (token) => gitmoji.get(token) ?? token)
+    .replace(/^(\p{Extended_Pictographic}\uFE0F? [^:：\r\n]+?)[ ]*[:：][ ]*(?=\S)/u, '$1: ');
+}
+
 export const maxReviewFindings = 6;
 export const reviewSchema = object({
   status: {
@@ -389,7 +405,8 @@ export function createModels({
       if (mode === 'review')
         instructions +=
           '\n형식 교정 시 모든 경계 선언도 그대로 유지하세요. 리뷰 지적의 각 문자열 필드는 350자, 요약은 900자(UTF-16 코드 단위) 이내로 작성하세요.';
-      const schema = mode === 'development' ? developmentSchema : reviewSchema;
+      let pendingMetadata;
+      let schema = mode === 'development' ? developmentSchema : reviewSchema;
       const verifyResult =
         mode === 'development'
           ? (value) => validateDevelopment(value, limits.edits)
@@ -446,10 +463,13 @@ export function createModels({
           // When possible, leave the last call available for one format correction.
           const available = turnsLeft(mode);
           const room = Math.min(available, turnLimit - turn + 1);
-          let finalOutput = room <= 1 || (turnLimit > 2 && turn === turnLimit - 1);
-          let turnGuidance = finalOutput
-            ? '지금 최종 구조화 결과를 반환하세요. 근거가 부족하면 needs_human을 반환하고 reasonDetailCode를 선택하세요.'
-            : `이번 요청을 포함해 남은 API 요청 횟수는 ${room}회입니다. 근거가 충분해지면 최종 구조화 결과를 반환하세요.`;
+          let finalOutput =
+            !!pendingMetadata || room <= 1 || (turnLimit > 2 && turn === turnLimit - 1);
+          let turnGuidance = pendingMetadata
+            ? '제목과 요약 두 필드만 반환하세요. 편집과 상태는 변경할 수 없습니다.'
+            : finalOutput
+              ? '지금 최종 구조화 결과를 반환하세요. 근거가 부족하면 needs_human을 반환하고 reasonDetailCode를 선택하세요.'
+              : `이번 요청을 포함해 남은 API 요청 횟수는 ${room}회입니다. 근거가 충분해지면 최종 구조화 결과를 반환하세요.`;
           const build = (hint = '') => {
             const outputSchema = boundaryReview && mode === 'review' ? boundarySchema : schema;
             const guidance = turnGuidance + hint;
@@ -685,6 +705,25 @@ export function createModels({
           let value;
           try {
             value = parseJSON(text);
+            if (pendingMetadata) {
+              validate(value, metadataSchema, 'metadata');
+              value = {
+                ...pendingMetadata,
+                title: normalizeTitle(value.title),
+                summary: value.summary,
+              };
+            } else if (mode === 'development' && value?.status === 'completed') {
+              // A malformed edit must always take the full correction path.
+              const candidate = {
+                ...value,
+                title: normalizeTitle(value.title),
+                summary: typeof value.summary === 'string' ? value.summary : '',
+              };
+              validateResult(candidate, developmentSchema, 'development');
+              const edits = [...submitted, ...candidate.edits];
+              requireChange(edits);
+              value = candidate;
+            }
             const result = verifyResult(value);
             if (
               (requiredStatus && result.status !== requiredStatus) ||
@@ -752,9 +791,22 @@ export function createModels({
             )
               requiredStatus = 'changes_requested';
             const correction = requiredStatus ? ` 상태는 ${requiredStatus}로 유지하세요.` : '';
-            nextMessage = ['empty_edits', 'no_effective_change'].includes(error.type)
-              ? `${error.message} 이 응답은 적용되지 않았습니다. previousCandidate가 있으면 이전 후보의 편집도 적용되지 않았습니다. 실제로 내용을 바꾸는 편집을 제출하세요. 변경이 필요 없다고 판단하거나 근거가 부족하면 needs_human을 반환하고 reasonDetailCode를 선택하세요.`
-              : `출력 형식만 수정하세요. ${error.message}${correction} 기존 리뷰 지적은 모두 유지하세요.`;
+            if (
+              mode === 'development' &&
+              value?.status === 'completed' &&
+              ['invalid_title', 'empty_summary', 'summary_limit'].includes(error.type) &&
+              submitted.length + value.edits.length <= limits.edits
+            ) {
+              pendingMetadata = value;
+              schema = metadataSchema;
+            }
+            nextMessage = pendingMetadata
+              ? '편집은 보존했습니다. 제목과 요약만 교정하세요. ' +
+                error.message +
+                ' 제목은 GitMoji 영역: 한국어 요약 형식의 100자 이내, 요약은 공백 외 1~1200자입니다.'
+              : ['empty_edits', 'no_effective_change'].includes(error.type)
+                ? `${error.message} 이 응답은 적용되지 않았습니다. previousCandidate가 있으면 이전 후보의 편집도 적용되지 않았습니다. 실제로 내용을 바꾸는 편집을 제출하세요. 변경이 필요 없다고 판단하거나 근거가 부족하면 needs_human을 반환하고 reasonDetailCode를 선택하세요.`
+                : `출력 형식만 수정하세요. ${error.message}${correction} 기존 리뷰 지적은 모두 유지하세요.`;
             meter.correction(nextMessage);
             remember();
             continue;
