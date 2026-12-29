@@ -262,7 +262,8 @@ export function validateReview(value, boundaryReview = false) {
   for (const { line, ...fields } of value.findings) {
     if (Object.values(fields).some((field) => field.length > 350))
       throw new FormatError(
-        '형식 교정 시 모든 경계 선언도 그대로 유지하세요. 리뷰 지적의 각 문자열 필드는 350자(UTF-16 코드 단위) 이하여야 합니다.',
+        (boundaryReview ? '형식 교정 시 모든 경계 선언도 그대로 유지하세요. ' : '') +
+          '리뷰 지적의 각 문자열 필드는 350자(UTF-16 코드 단위) 이하여야 합니다.',
         'finding_limit',
       );
     if (line < 1 || Object.values(fields).some((field) => !field.trim()))
@@ -404,7 +405,9 @@ export function createModels({
       const tools = mode === 'review' && revision ? revisionTools : baseTools;
       if (mode === 'review')
         instructions +=
-          '\n형식 교정 시 모든 경계 선언도 그대로 유지하세요. 리뷰 지적의 각 문자열 필드는 350자, 요약은 900자(UTF-16 코드 단위) 이내로 작성하세요.';
+          '\n' +
+          (boundaryReview ? '형식 교정 시 모든 경계 선언도 그대로 유지하세요. ' : '') +
+          '리뷰 지적의 각 문자열 필드는 350자, 요약은 900자(UTF-16 코드 단위) 이내로 작성하세요.';
       let pendingMetadata;
       let schema = mode === 'development' ? developmentSchema : reviewSchema;
       const verifyResult =

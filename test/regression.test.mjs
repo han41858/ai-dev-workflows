@@ -34,6 +34,7 @@ for (const scenario of [
   test('직전 후보의 7건 중 2건 회귀 차단 ' + scenario, async (t) => {
     const f = fixture(t);
     f.rt.config.modelProfile = 'balanced';
+    f.rt.config.boundaryChecks = true;
     if (scenario === 'targeted') f.rt.config.checks[0].command = 'node check.mjs "$@"';
     if (scenario === 'limit') f.rt.config.limits.repairs = 1;
     let dev = 0,
@@ -134,6 +135,7 @@ for (const mode of ['ci', 'base', 'grant']) {
   test('저장한 경계 검사를 재개 후 새 후보에 적용 ' + mode, async (t) => {
     const f = fixture(t);
     f.rt.config.modelProfile = 'balanced';
+    f.rt.config.boundaryChecks = true;
     let dev = 0,
       rev = 0,
       n = 0;
@@ -204,6 +206,7 @@ test(
   async (t) => {
     const f = fixture(t);
     f.rt.config.modelProfile = 'balanced';
+    f.rt.config.boundaryChecks = true;
     f.hooks.runner = undefined;
     let dev = 0,
       rev = 0;
@@ -247,3 +250,56 @@ test(
     assert.ok(c.evidence.reviewed && c.evidence.reviewed === c.evidence.validated);
   },
 );
+
+test('리뷰 지적대로 테스트 기대값을 고친 후보는 회귀로 단정하지 않고 보류한다', async (t) => {
+  const f = fixture(t);
+  f.rt.config.modelProfile = 'balanced';
+  let dev = 0,
+    rev = 0;
+  f.local.respond = (isDev, r) => {
+    if (!isDev) {
+      rev++;
+      return {
+        ...r,
+        status: 'changes_requested',
+        verdict: 'minor',
+        findings: [
+          {
+            level: 'blocker',
+            path,
+            line: 2,
+            defect: '요구와 다른 결과이며 테스트 기대값도 잘못됨',
+            impact: '오류',
+            fix: '구현과 테스트 기대값 수정',
+            evidence: '요구사항',
+          },
+        ],
+      };
+    }
+    if (++dev === 1)
+      return { ...r, edits: [...r.edits, { path: suite, before: null, after: '// EXPECT_V1\n' }] };
+    return {
+      ...r,
+      edits: [
+        { path, before: 'a - b;', after: 'a - b; // V2' },
+        { path: suite, before: '// EXPECT_V1\n', after: '// EXPECT_V2\n' },
+      ],
+    };
+  };
+  f.hooks.runner = (dir, img, stage) => {
+    if (stage.name !== 'test' || !fs.existsSync(join(dir, suite))) return { ok: true };
+    const v2 = fs.readFileSync(join(dir, path), 'utf8').includes('// V2');
+    return v2 === fs.readFileSync(join(dir, suite), 'utf8').includes('V2')
+      ? { ok: true }
+      : { ok: false, diagnosis: 'hidden-original' };
+  };
+  await f.run();
+  const c = await f.read();
+  assert.equal(c.execution.reasonCode, 'regression_unclear');
+  assert.equal(c.usage.check_regression, 1);
+  assert.equal(c.usage.repairs, 2);
+  assert.equal(dev, 3);
+  assert.equal(rev, 1);
+  assert.equal(c.execution.lastRepair.result, 'repeated');
+  assert(!JSON.stringify(c).includes('hidden-original'));
+});

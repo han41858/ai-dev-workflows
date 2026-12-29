@@ -458,7 +458,9 @@ export function decide(x: Input) {
   }
   // A retired response is never a verdict. Only its verified candidate may be reviewed again.
   const retryReview =
-    ['review_blocked', 'model_profile_changed'].includes(e.reasonCode ?? '') ||
+    ['review_blocked', 'model_profile_changed', 'boundary_unverified'].includes(
+      e.reasonCode ?? '',
+    ) ||
     (e.reasonCode === 'operation_abandoned' &&
       e.phase === 'review' &&
       record &&

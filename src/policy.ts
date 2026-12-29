@@ -53,6 +53,7 @@ export interface Policy {
   allow: string[];
   protect: string[];
   reviewReadOnly?: string[];
+  boundaryChecks?: boolean;
   image: string;
   format: Stage;
   checks: Stage[];
@@ -229,6 +230,11 @@ export function parsePolicy(raw: string): Policy {
       [...c.allow, ...c.protect].every((x) => safePath(x.replace(/\/$/, ''))),
     'paths',
     '허용·보호 경로를 확인하세요.',
+  );
+  requireThat(
+    c.boundaryChecks === undefined || typeof c.boundaryChecks === 'boolean',
+    'boundary_checks',
+    'boundaryChecks에는 true 또는 false를 지정하세요.',
   );
   requireThat(
     c.reviewReadOnly === undefined ||
@@ -459,6 +465,7 @@ export function canRetryReview(s: State & { abandoned?: string[] }, limits: Poli
     s.status === 'needs_human' &&
     // An unpublished candidate cannot authorize another review of the old HEAD.
     (s.reasonCode === 'review_blocked' ||
+      s.reasonCode === 'boundary_unverified' ||
       (s.reasonCode === 'operation_abandoned' && s.phase === 'review' && !!s.abandoned?.length) ||
       (s.reasonCode === 'budget_exhausted' &&
         !['development', 'ci_repair', 'revision', 'validation'].includes(s.phase))),

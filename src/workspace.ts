@@ -564,8 +564,12 @@ write(nonce+stringify(result,(_,v)=>{
 `;
 function parseObservation(output: Buffer): unknown {
   const text = output.toString();
-  if (output.length > 16384 || !/^([0-9a-f-]{36})\n\1/.test(text)) throw Error();
-  return JSON.parse(text.slice(73));
+  const nonce = /^([0-9a-f-]{36})\n/.exec(text)?.[1];
+  if (output.length > 16384 || !nonce) throw Error();
+  // The module may log before returning. Only the text after the last marker is the result.
+  const at = text.lastIndexOf(nonce);
+  if (at < 37) throw Error();
+  return JSON.parse(text.slice(at + 36));
 }
 export function observe(
   dir: string,

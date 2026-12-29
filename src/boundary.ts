@@ -12,6 +12,12 @@ export type Probe = {
   args: unknown[];
   expected: unknown;
 };
+// Line wrapping and repeated spaces do not change which sentence was quoted.
+function quoted(body: string | undefined, requirement: string) {
+  const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
+  const wanted = flat(requirement);
+  return !!wanted && !!body && flat(body).includes(wanted);
+}
 function deny(): never {
   throw new Halt('boundary_unverified', '필수 경계 조건이나 검사 근거가 불명확합니다.');
 }
@@ -59,8 +65,7 @@ export function verifyBoundaries(
     if (
       kind === 'unclear' ||
       JSON.stringify(b).length > 2048 ||
-      !requirement.trim() ||
-      !body?.includes(requirement) ||
+      !quoted(body, requirement) ||
       !allowed(path, c) ||
       !/^[$a-zA-Z_][$\w]*$/.test(entry) ||
       !Number.isSafeInteger(line) ||
