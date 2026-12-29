@@ -110,11 +110,26 @@ test('기존 검사 근거가 충분하면 추가 실행과 모델 요청을 생
       expected: '5',
     },
   ]);
+  // The engine runs the test as written and once more with the expected value replaced.
+  const runs = [];
+  f.hooks.runner = (dir, image, stage) => {
+    if (stage.name !== 'evidence') return { ok: true };
+    const { path } = JSON.parse(fs.readFileSync(join(dir, '.probe.json'), 'utf8'));
+    runs.push(path);
+    return {
+      ok: true,
+      observed: path.includes('.probe.') ? { pass: 0, fail: 1 } : { pass: 1, fail: 0 },
+    };
+  };
   await f.run();
   const c = await f.read();
   assert.ok(c.evidence.reviewed);
   assert.equal(c.usage.requests, 2);
   assert.equal(c.usage.boundary_checks ?? 0, 0);
+  assert.deepEqual(runs, ['test/sum.test.mjs', 'test/.probe.sum.test.mjs']);
+  assert.equal(c.usage.boundary_evidence, 2);
+  assert.equal(c.usage.boundary_covered, 1);
+  assert.equal(c.execution.boundaryProof.covered, 1);
 });
 import { observe } from '../src/workspace.ts';
 import { tmpdir } from 'node:os';

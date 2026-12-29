@@ -1,6 +1,15 @@
 import { isDeepStrictEqual } from 'node:util';
 import { allowed, Halt, type State, type Policy } from './policy.ts';
-import { observe, type Snapshot, type Runner, type ProbeEnvironment } from './workspace.ts';
+import { randomUUID } from 'node:crypto';
+import { posix } from 'node:path';
+import {
+  observe,
+  witness,
+  type Snapshot,
+  type Runner,
+  type ProbeEnvironment,
+} from './workspace.ts';
+import { assertion, candidates, imported } from './boundary-evidence.ts';
 import type { Json } from './github/client.ts';
 
 // One instruction per approved environment, so that it never names a case as both
@@ -17,7 +26,7 @@ export function boundaryGuideFor(c: Pick<Policy, 'boundaryRuntime'>) {
         'DOM·가상 시계·네트워크가 필요한 동작도 unclear입니다. '
       : '엔진은 함수(비동기 포함)를 격리 호출하며 기본 Node가 불러오지 못한 모듈은 승인된 프로젝트 실행기로 다시 실행합니다. 미리 설치된 패키지, 경로 별칭, 확장자 없는 import, enum처럼 타입 제거로 실행되지 않는 문법, TSX·JSX 모듈도 probe로 선언할 수 있습니다. DOM·가상 시계·네트워크가 필요한 동작은 unclear입니다. ';
   return (
-    '시간 전환·비동기·상태 전이·데이터 변환 등 변경분의 필수 고위험 경계를 이슈 본문과 대조해 boundaries에 최대 3건 쓰세요. 저위험이면 []입니다. requirement는 본문의 정확한 연속 인용, entry는 공개 함수 이름, args는 JSON 인수 배열 문자열, expected는 반환값의 JSON 문자열입니다. 기존 검사에서 확인한 경우 kind=covered, check는 통과한 검사 이름, path와 line은 단일 행의 test 또는 it에서 직접 호출하는 단언 위치입니다. 실행 여부가 불명확하면 covered를 쓰지 마세요. ' +
+    '시간 전환·비동기·상태 전이·데이터 변환 등 변경분의 필수 고위험 경계를 이슈 본문과 대조해 boundaries에 최대 3건 쓰세요. 저위험이면 []입니다. requirement는 본문의 정확한 연속 인용, entry는 공개 함수 이름, args는 JSON 인수 배열 문자열, expected는 반환값의 JSON 문자열입니다. 기존 검사에서 확인한 경우 kind=covered, check는 통과한 검사 이름, path와 line은 Node 내장 테스트(node:test) 파일에서 entry(args)를 직접 호출해 expected와 비교하는 단언문의 첫 줄입니다. entry는 그 파일이 변경된 모듈에서 상대 경로로 가져온 이름이어야 하고, 단언은 assert의 equal·strictEqual·deepEqual·deepStrictEqual 또는 expect의 toBe·toEqual·toStrictEqual이며 여러 줄과 await를 쓸 수 있습니다. 엔진이 그 테스트를 격리 실행해 단언이 실제로 실행되어 판정에 반영되는지 확인하고, 확인되지 않으면 같은 입력을 직접 호출합니다. Jest·Vitest 테스트와 실행 여부가 불명확한 단언에는 covered를 쓰지 마세요. ' +
     '미검증이면 kind=probe, check는 빈 문자열, path와 line은 변경된 JS·TS 모듈(.js·.mjs·.cjs·.ts·.mts·.cts' +
     (runtime?.import ? '·.tsx·.jsx' : '') +
     ') 위치입니다. ' +
@@ -84,6 +93,55 @@ export function exercise(dir: string, c: Policy, s: State, p: Probe, runner?: Ru
     n.boundary_ms = (n.boundary_ms ?? 0) + Date.now() - start;
   }
 }
+// An existing assertion counts only when the engine sees it decide the test: the test passes as
+// written and fails once the expected value in a copy is replaced. A comment, a skipped test,
+// a branch not taken, a swallowed failure and an assertion nobody awaits all leave the copy passing.
+export function witnessed(
+  dir: string,
+  c: Policy,
+  s: State,
+  path: string,
+  text: string,
+  expected: [number, number],
+  runner?: Runner,
+) {
+  const n = s.counts;
+  const start = Date.now();
+  const run = (changed?: { path: string; text: string }) => {
+    n.boundary_evidence = (n.boundary_evidence ?? 0) + 1;
+    const trace: { environment?: ProbeEnvironment } = {};
+    try {
+      return witness(dir, c, path, changed, runner, trace);
+    } finally {
+      if (trace.environment === 'project') n.boundary_project = (n.boundary_project ?? 0) + 1;
+    }
+  };
+  try {
+    const original = run();
+    if (original.fail || !original.pass) return false;
+    const name = posix.basename(path);
+    const copy = posix.join(posix.dirname(path), '.probe.' + name);
+    const changed = run({
+      path: copy,
+      text:
+        text.slice(0, expected[0]) +
+        ' ' +
+        JSON.stringify('boundary-' + randomUUID()) +
+        text.slice(expected[1]),
+    });
+    return changed.fail > 0;
+  } catch (error) {
+    // Without a completed run there is no evidence. The caller then calls the function itself.
+    if (
+      error instanceof Halt &&
+      ['validation_timeout', 'validation_unavailable'].includes(error.code)
+    )
+      return false;
+    throw error;
+  } finally {
+    n.boundary_ms = (n.boundary_ms ?? 0) + Date.now() - start;
+  }
+}
 export function verifyBoundaries(
   r: Json,
   s: State,
@@ -109,6 +167,7 @@ export function verifyBoundaries(
   // Resolve inconsistent reviewer expectations before any code runs.
   const checked = new Map(replayed.map((p) => [JSON.stringify([p.path, p.entry, p.args]), p]));
   const probes = new Map<string, Probe>();
+  const evidence = new Map<string, boolean>();
   const conflicts = new Set<string>();
   // Run every usable probe first. A reproduced violation must reach the repair even when
   // another declaration is unusable or a later probe cannot run.
@@ -127,32 +186,50 @@ export function verifyBoundaries(
         line < 1
       )
         deny();
-      const source = work.reviewText(head, path)?.split('\n')[line - 1];
-      if (!source?.trim()) deny();
+      const text = work.reviewText(head, path);
+      if (!text?.split('\n')[line - 1]?.trim()) deny();
       const args = parse(b.args),
         expected = parse(b.expected);
       if (!Array.isArray(args)) deny();
+      const jsx = !!c.boundaryRuntime?.import;
+      let target = { path, line, entry };
       if (kind === 'covered') {
         if (
           !c.checks.some((x) => x.name === check) ||
-          !/(^|\/)(__tests__|tests?)\/|\.(test|spec)\./.test(path) ||
-          !matchesAssertion(source, entry, args, expected)
+          !/(^|\/)(__tests__|tests?)\/|\.(test|spec)\./.test(path)
         )
           deny();
-        proof.covered++;
-        continue;
-      }
+        // The name must come from a module this candidate changed, not from a namesake.
+        const source = imported(text, entry);
+        const module =
+          source &&
+          candidates(path, source.specifier, jsx).find(
+            (p) => allowed(p, c) && work.reviewText(head, p) !== undefined,
+          );
+        if (!source || !module || work.reviewText(base, module) === work.reviewText(head, module))
+          deny();
+        const found = assertion(text, line, entry, args, expected);
+        // The same declaration on the same candidate is not run twice.
+        const id = JSON.stringify([path, line, entry, args, expected]);
+        if (found && !evidence.has(id))
+          evidence.set(id, witnessed(work.dir, c, s, path, text, found.expected, runner));
+        if (found && evidence.get(id)) {
+          proof.covered++;
+          s.counts.boundary_covered = (s.counts.boundary_covered ?? 0) + 1;
+          continue;
+        }
+        // Not enough evidence: call the imported function with the same input instead.
+        target = { path: module, line: 1, entry: source.name };
+      } else if (kind !== 'probe' || check) deny();
       if (
-        kind !== 'probe' ||
-        check ||
-        !probeTarget(path, !!c.boundaryRuntime?.import) ||
-        work.reviewText(base, path) === work.reviewText(head, path)
+        !probeTarget(target.path, jsx) ||
+        work.reviewText(base, target.path) === work.reviewText(head, target.path)
       )
         deny();
-      const key = JSON.stringify([path, entry, args]);
+      const key = JSON.stringify([target.path, target.entry, args]);
       const prior = checked.get(key) ?? probes.get(key);
       if (prior && !isDeepStrictEqual(prior.expected, expected)) conflicts.add(key);
-      else if (!prior) probes.set(key, { path, line, entry, args, expected });
+      else if (!prior) probes.set(key, { ...target, args, expected });
     } catch (error) {
       if (!(error instanceof Halt) || error.code !== 'boundary_unverified') throw error;
       unusable = true;
@@ -206,22 +283,4 @@ export function verifyBoundaries(
       '이 후보에서 재현된 경계 위반이 해결되지 않았습니다. 후보를 수정하세요.',
     );
   return failed;
-}
-
-function matchesAssertion(source: string, entry: string, args: unknown[], expected: unknown) {
-  const input = args.map((x) => JSON.stringify(x)).join(',');
-  const value = JSON.stringify(expected);
-  const call = entry + '(' + input + ')';
-  if (source.length > 2048) return false;
-  const compact = source.replace(/\s+(?=(?:[^"]*"[^"]*")*[^"]*$)/g, '');
-  // Accept only an entire, direct test declaration. A substring can be a comment,
-  // example, disabled test or an assertion inside a conditional.
-  const match = /^(?:test|it)\((?:'[^'\\]*'|"[^"\\]*"),\(\)=>(.+)\);?$/.exec(compact);
-  if (!match) return false;
-  return [
-    'assert.equal(' + call + ',' + value + ')',
-    'assert.strictEqual(' + call + ',' + value + ')',
-    'assert.deepStrictEqual(' + call + ',' + value + ')',
-    'expect(' + call + ').toEqual(' + value + ')',
-  ].some((x) => match[1] === x || match[1] === '{' + x + ';}' || match[1] === '{' + x + '}');
 }
