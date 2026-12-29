@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+for file in package.json package-lock.json; do
+  cmp "/opt/self/$file" "$file" || { echo "검증 이미지 불일치: $file" >&2; exit 1; }
+done
+ln -sT /opt/self/node_modules node_modules
+export SELF_MOCK_DIR=/opt/mock
+exec npm run check

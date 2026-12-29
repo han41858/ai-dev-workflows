@@ -1,0 +1,10 @@
+#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const result = { args };
+if (args[0] === '--config') {
+  result.auth = JSON.parse(fs.readFileSync(args[1] + '/config.json')).auths['ghcr.io'].auth;
+}
+fs.appendFileSync(process.env.GHCR_TEST_LOG, JSON.stringify(result) + '\n');
+if (args[0] === 'image') process.exit(1);
+if (args[0] === '--config' && process.env.GHCR_TEST_FAIL) process.exit(1);

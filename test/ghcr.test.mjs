@@ -8,21 +8,11 @@ import { test } from 'node:test';
 test('비공개 GHCR pull은 임시 인증을 사용하며 공개 레지스트리에 적용되지 않는다', () => {
   const root = mkdtempSync(join(tmpdir(), 'ghcr-test-'));
   try {
-    writeFileSync(
-      join(root, 'docker'),
-      `#!/usr/bin/env node
-const fs = require('node:fs');
-const args = process.argv.slice(2);
-const result = { args };
-if (args[0] === '--config') {
-  result.auth = JSON.parse(fs.readFileSync(args[1] + '/config.json')).auths['ghcr.io'].auth;
-}
-fs.appendFileSync(process.env.GHCR_TEST_LOG, JSON.stringify(result) + '\\n');
-if (args[0] === 'image') process.exit(1);
-if (args[0] === '--config' && process.env.GHCR_TEST_FAIL) process.exit(1);
-`,
-      { mode: 0o700 },
-    );
+    // Engine tmpfs is noexec. Use the identical image fixture only in the test child.
+    const mockDir = process.env.SELF_MOCK_DIR ?? root;
+    const fixture = readFileSync('self/validation/docker');
+    if (mockDir === root) writeFileSync(join(root, 'docker'), fixture, { mode: 0o700 });
+    else assert.deepEqual(readFileSync(join(mockDir, 'docker')), fixture);
     const log = join(root, 'calls');
     const image = 'ghcr.io/example/checks@sha256:' + 'a'.repeat(64);
     const run = (reference, fail = '') => {
@@ -40,7 +30,7 @@ catch (error) { console.log(error.code); }`,
         {
           env: {
             ...process.env,
-            PATH: root + ':' + process.env.PATH,
+            PATH: mockDir + ':' + process.env.PATH,
             AI_PRIVATE_GHCR_TOKEN: 'synthetic-test-token',
             GHCR_TEST_LOG: log,
             GHCR_TEST_FAIL: fail,
