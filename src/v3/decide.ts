@@ -17,6 +17,9 @@ import {
 
 type Observation = Awaited<ReturnType<typeof observe>>;
 type Facts = Extract<Observation, { kind: 'observed' }>;
+export type MergePaths =
+  | { proof: string; kind: 'clear' | 'protected' }
+  | { proof: string; kind: 'manual'; paths: string[]; count: number };
 type Manual = { actor: string } & (
   | { kind: 'resume' }
   | { kind: 'develop'; source: string }
@@ -47,6 +50,7 @@ export interface Input {
   completion?: 'direct' | 'handover' | 'github';
   preview?: { head: string; identityHash: string; urlHash: string };
   protectedChecks: boolean;
+  mergePaths?: MergePaths;
   owned: boolean;
   turn: boolean;
 }
@@ -545,6 +549,12 @@ export function decide(x: Input) {
       !(Date.parse(release.created_at) > Date.parse(old.published))
     )
       return result('wait', 'waiting_preview', 'preview');
+  }
+  if (c.manualMerge?.length) {
+    const paths = x.mergePaths;
+    if (paths?.proof !== proof(o.base.commit.sha, head!)) return hold('merge_paths_unknown');
+    if (paths.kind === 'protected') return human('protected_path');
+    if (paths.kind === 'manual') return hold('manual_merge_path');
   }
   // A maintainer can publish with their own PAT. Never let the engine merge its successor.
   if (c.repository.toLowerCase() === 'han41858/ai-dev-workflows') return hold('manual_merge');

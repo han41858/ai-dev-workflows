@@ -190,10 +190,20 @@ export function reviewBody(ctx: Session) {
 
 // One informational comment on the PR. Never use its contents as review evidence.
 export async function publishReview(ctx: Session) {
-  const { s, repo } = ctx;
   if (!ctx.reviewChanged && !ctx.observedCi) return;
   const text = reviewBody(ctx);
-  if (!text) return;
+  if (text) await publishReport(ctx, text, 'review');
+}
+
+export async function publishMergePathNotice(ctx: Session, note: string) {
+  const { s } = ctx;
+  if (!s.head || !s.base || !s.pullNumber) return;
+  const text = note + '\n\n기준 `' + s.base + '` · HEAD `' + s.head + '`';
+  await publishReport(ctx, text, 'merge-path');
+}
+
+async function publishReport(ctx: Session, text: string, kind: 'review' | 'merge-path') {
+  const { s, repo } = ctx;
   const path = process.env.GITHUB_STEP_SUMMARY;
   if (path) {
     try {
@@ -204,7 +214,7 @@ export async function publishReview(ctx: Session) {
   }
   const target = '/issues/' + s.pullNumber + '/comments';
   const marker =
-    '<!-- ai-dev-workflows:review ' + s.repo + ' ' + s.issue + ' ' + s.pullNumber + ' -->\n';
+    '<!-- ai-dev-workflows:' + kind + ' ' + s.repo + ' ' + s.issue + ' ' + s.pullNumber + ' -->\n';
   const body = marker + text;
   const find = async () => {
     const comments = botComments(await repo.list(target), (c) => c.startsWith(marker));
@@ -216,6 +226,11 @@ export async function publishReview(ctx: Session) {
     if (existing?.body === body) return;
     const pr = await ctx.pull();
     if (pr.state !== 'open' && !pr.merged) return;
+    if (
+      kind === 'merge-path' &&
+      (pr.state !== 'open' || pr.head.sha !== s.head || pr.base.sha !== s.base)
+    )
+      return;
     if (!ctx.journal.last || (await ctx.journal.find())?.body !== ctx.journal.last) return;
     try {
       const saved = await repo.call(

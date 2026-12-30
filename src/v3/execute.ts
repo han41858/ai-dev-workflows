@@ -13,7 +13,8 @@ import { Session, type Phase } from '../session.ts';
 import { Development, verifiedProgress, type Hooks } from '../development.ts';
 import { charge, Halt, proof, requireThat, positive, type State, type Intent } from '../policy.ts';
 import { observationReader, current, dispatchKey, type Execution, type Proofs } from './live.ts';
-import { publishReview } from '../review-report.ts';
+import { mergePathNote } from './merge-paths.ts';
+import { publishMergePathNotice, publishReview } from '../review-report.ts';
 import { profileFor } from '../model/profile.ts';
 import { ModelHold } from '../model/hold.ts';
 import { resultError } from '../model/result-error.ts';
@@ -489,8 +490,21 @@ async function advance(rt: Execution, stage: Stage, hooks: Hooks, book: Checkpoi
     if (d.action === 'hold' || d.action === 'wait' || d.action === 'human') {
       if (c && d.reason === 'merged_head_changed' && s.reasonCode !== d.reason)
         await ctx.save('needs_human', 'completion', d.reason);
-      if (c && d.reason === 'manual_merge' && (confirmed || s.reasonCode !== 'manual_merge'))
-        await ctx.save('waiting_merge', 'merge', 'manual_merge');
+      if (
+        c &&
+        ['manual_merge', 'manual_merge_path', 'merge_paths_unknown', 'protected_path'].includes(
+          d.reason,
+        ) &&
+        (confirmed || s.reasonCode !== d.reason)
+      ) {
+        await ctx.save(
+          d.reason === 'protected_path' ? 'needs_human' : 'waiting_merge',
+          'merge',
+          d.reason,
+        );
+        const note = mergePathNote(d.reason, live.input.mergePaths);
+        if (note) await publishMergePathNotice(ctx, note);
+      }
       if (c && d.reason === 'ci_pending' && (confirmed || s.status !== 'waiting_ci'))
         await ctx.save('waiting_ci', 'ci', 'ci_running');
       if (c && d.reason === 'model_profile_changed' && (confirmed || s.reasonCode !== d.reason))
