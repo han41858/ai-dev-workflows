@@ -119,7 +119,8 @@ export function explorer(
   // The development-only registration must not shrink what a reviewer already browses.
   const readPolicy = {
     ...policy,
-    developmentReadOnly: undefined,
+    developmentReadOnly:
+      policy.editPolicy === 'defaultAllow' ? policy.developmentReadOnly : undefined,
     edits: { ...policy.edits, patterns: undefined },
   };
   const all = files(dir);
@@ -528,7 +529,7 @@ export class Snapshot {
       if (data === null) this.git(['update-index', '--force-remove', '--', p]);
       else {
         const id = this.git(['hash-object', '-w', '--stdin'], data).trim();
-        const mode = this.git(['ls-files', '--stage', '--', p]).startsWith('100755')
+        const mode = this.git(['ls-files', '--stage', '--', ':(literal)' + p]).startsWith('100755')
           ? '100755'
           : '100644';
         this.git(['update-index', '--add', '--cacheinfo', mode, id, p]);

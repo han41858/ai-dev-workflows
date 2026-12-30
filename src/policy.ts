@@ -50,7 +50,8 @@ export interface Policy {
     strictNames?: boolean;
     maxPathLength?: number;
   };
-  allow: string[];
+  editPolicy?: 'defaultAllow';
+  allow?: string[];
   protect: string[];
   reviewReadOnly?: string[];
   developmentReadOnly?: string[];
@@ -158,6 +159,17 @@ export function parsePolicy(raw: string): Policy {
       'dependency_config',
       '선행 작업 설정을 확인하세요.',
     );
+  const defaultAllow = c.editPolicy === 'defaultAllow';
+  requireThat(
+    c.editPolicy === undefined || defaultAllow,
+    'edit_config',
+    'editPolicy에는 defaultAllow를 지정하거나 생략하세요.',
+  );
+  requireThat(
+    !defaultAllow || (c.allow === undefined && c.edits === undefined),
+    'edit_config',
+    'defaultAllow는 allow 또는 edits와 함께 지정할 수 없습니다.',
+  );
   const e = c.edits;
   if (e !== undefined)
     requireThat(
@@ -233,16 +245,19 @@ export function parsePolicy(raw: string): Policy {
       '산출물 이름 또는 배포 환경과 호스트를 확인하세요.',
     );
   requireThat(
-    validList(c.allow) &&
+    (defaultAllow || validList(c.allow)) &&
       validList(c.protect, 0) &&
-      [...c.allow, ...c.protect].every((x) => safePath(x.replace(/\/$/, ''))),
+      [...(c.allow ?? []), ...c.protect].every((x) => safePath(x.replace(/\/$/, ''))),
     'paths',
     '허용·보호 경로를 확인하세요.',
   );
   requireThat(
     c.reviewReadOnly === undefined ||
       (validList(c.reviewReadOnly, 0) &&
-        c.reviewReadOnly.every((p) => exactSource(p) && c.protect.some(matchesPath(p)))),
+        c.reviewReadOnly.every(
+          (p) =>
+            exactSource(p) && (!defaultAllow || defaultSource(p)) && c.protect.some(matchesPath(p)),
+        )),
     'review_read_only',
     '리뷰 전용 파일은 내장 보호 대상이 아닌 protect 아래의 정확한 경로로 지정하세요.',
   );
@@ -252,7 +267,10 @@ export function parsePolicy(raw: string): Policy {
       (validList(c.developmentReadOnly, 0) &&
         c.developmentReadOnly.length <= 32 &&
         c.developmentReadOnly.every(
-          (p) => exactSource(p) && !allowed(p, { ...c, developmentReadOnly: undefined }),
+          (p) =>
+            exactSource(p) &&
+            (!defaultAllow || defaultSource(p)) &&
+            !allowed(p, { ...c, developmentReadOnly: undefined }),
         )),
     'development_read_only',
     '개발 조회 전용 파일은 내장 보호 대상이 아니고 편집할 수 없는 정확한 경로로 32개까지 지정하세요.',
@@ -294,14 +312,19 @@ export function parsePolicy(raw: string): Policy {
   requireThat(
     c.limits &&
       [undefined, 0, 1, 2].includes(c.limits.progressRepairs) &&
-      fields.every((k) => positive(c.limits[k])) &&
+      fields.every(
+        (k) =>
+          (defaultAllow && k === 'edits' && c.limits.edits === undefined) || positive(c.limits[k]),
+      ) &&
       c.limits.minutes <= 85 &&
       c.limits.idleTimeout <= c.limits.requestTimeout &&
       c.limits.requestTimeout <= 2_147_483_647,
     'budget',
     '실행 및 복구 한도를 확인하세요.',
   );
-  return c;
+  return defaultAllow && c.limits.edits === undefined
+    ? { ...c, limits: { ...c.limits, edits: 80 } }
+    : c;
 }
 
 function directory(value: string) {
@@ -352,12 +375,26 @@ function exactSource(p: string) {
     )
   );
 }
+function defaultSource(p: string) {
+  return p
+    .split('/')
+    .every(
+      (part) =>
+        /^[\p{L}\p{M}\p{N}_.()[\]{}@+ -]+$/u.test(part) &&
+        part === part.trim() &&
+        !part.startsWith('-') &&
+        !part.endsWith('.') &&
+        exactSource(part) &&
+        !/^(?:\.venv|\.pnpm-store|\.docker|\.kube|\.gnupg)$/i.test(part),
+    );
+}
 function editDenial(p: string, c: Policy) {
   const matches = matchesPath(p);
-  if (!safeSource(p)) return '안전 경로';
+  if (!safeSource(p) || (c.editPolicy === 'defaultAllow' && !defaultSource(p))) return '안전 경로';
   if (c.developmentReadOnly?.includes(p)) return '읽기 전용 목록(developmentReadOnly)';
   if (c.protect.some(matches)) return '보호 목록(protect)';
-  if (!c.allow.some(matches)) return '허용 목록(allow)';
+  if (c.editPolicy === 'defaultAllow') return;
+  if (!c.allow?.some(matches)) return '허용 목록(allow)';
   if (!withinEditRules(p, c.edits)) return '파일 편집 제한(edits)';
 }
 export function allowed(p: string, c: Policy) {
