@@ -300,8 +300,9 @@ export function decide(x: Input) {
   const linked =
     pr &&
     isSha(head) &&
-    matchesPull(pr, c.repository, branch(n), c.base, f?.head ?? '') &&
+    matchesPull(pr, c.repository, branch(n), c.base, head) &&
     pr.body?.includes('<!-- ai-dev-workflows ' + c.repository + ' issue ' + n + ' -->');
+  const sameHead = head === f?.head;
   const checked = f?.base && isSha(f.base) && f.head && f.validated === proof(f.base, f.head);
   const reviewed = checked && f.reviewed === f.validated;
   if (pr?.merged) {
@@ -313,9 +314,19 @@ export function decide(x: Input) {
       !isSha(pr.merge_commit_sha) ||
       x.reachable !== pr.merge_commit_sha ||
       (f?.mergedSha && f.mergedSha !== pr.merge_commit_sha) ||
-      ci(o, c) !== 'pass' ||
-      !['waiting_merge', 'waiting_ci', 'merged', 'completed'].includes(e!.status)
+      ci(o, c) !== 'pass'
     )
+      return hold('merge_evidence');
+    if (!sameHead) {
+      if (
+        !f?.mergedSha &&
+        (['waiting_merge', 'waiting_ci'].includes(e!.status) ||
+          (e!.status === 'needs_human' && e!.reasonCode === 'merged_head_changed'))
+      )
+        return human('merged_head_changed');
+      return hold('merge_evidence');
+    }
+    if (!['waiting_merge', 'waiting_ci', 'merged', 'completed'].includes(e!.status))
       return hold('merge_evidence');
     if (e!.status === 'completed')
       return issue.state === 'closed' && f?.mergedSha
@@ -331,7 +342,7 @@ export function decide(x: Input) {
     f?.mergedSha ||
     e?.status === 'completed' ||
     e?.status === 'merged' ||
-    (pr && (!linked || pr.state !== 'open'))
+    (pr && (!linked || !sameHead || pr.state !== 'open'))
   )
     return human('state_conflict');
   const missing = {

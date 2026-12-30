@@ -386,12 +386,13 @@ export async function reconcileV3(
         false,
         { reader },
       );
-      // These verdicts change nothing on GitHub, so one run has to record them.
-      const failed =
+      // These verdicts change nothing by themselves, so one run has to record them.
+      const needsUpdate =
         (d.reason === 'ci_failed' && e.status !== 'ci_failed') ||
-        (d.reason === 'model_profile_changed' && e.reasonCode !== d.reason);
+        (['model_profile_changed', 'merged_head_changed'].includes(d.reason) &&
+          e.reasonCode !== d.reason);
       if (
-        !failed &&
+        !needsUpdate &&
         ![
           'develop',
           'review',
