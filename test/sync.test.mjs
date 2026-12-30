@@ -1028,7 +1028,7 @@ test('표준 러너를 설치와 동기화에서 함께 전환하고 사용자 �
   for (const [file, body] of files) assert.equal(readFileSync(join(root, file), 'utf8'), body);
 
   replace(path, oldFiles.get(path));
-  assert.throws(() => check(root), { code: 'caller' });
+  assert.equal(check(root).pin, old);
   const { changes } = await plan(root, files, src);
   assert.equal(changes.size, 3);
   assert.equal(install(root, version), 3);

@@ -147,13 +147,17 @@ function migrateDevelopment(body: string) {
     );
 }
 
-// Normalize only the standard runner line. Full template comparison still rejects local edits.
-export function migrateCaller(name: string, body: string) {
-  if (name === 'ai-development.yml') return migrateDevelopment(body);
-  if (name === 'ai-reconcile.yml') body = migrateReconcile(body);
+// Both stock runner lines are valid while installations still pin the previous engine.
+function migrateRunner(name: string, body: string) {
   if (name === 'ai-reconcile.yml' || name === 'ai-compatibility.yml')
     return body.replace(/^    runs-on: ubuntu-24\.04$/m, '    runs-on: ubuntu-slim');
   return body;
+}
+
+// Full template comparison still rejects all other local edits.
+export function migrateCaller(name: string, body: string) {
+  if (name === 'ai-development.yml') return migrateDevelopment(body);
+  return migrateRunner(name, name === 'ai-reconcile.yml' ? migrateReconcile(body) : body);
 }
 
 export function check(root: string, upgrading = false) {
@@ -162,7 +166,7 @@ export function check(root: string, upgrading = false) {
   for (const name of callers) {
     const content = readWorkflow(root, name);
     const templates = callerTemplates(name, c.image, names, c.base);
-    const current = upgrading ? migrateCaller(name, content) : content;
+    const current = upgrading ? migrateCaller(name, content) : migrateRunner(name, content);
     const normalized = current.replace(engine, (_m, ref) => {
       requireThat(isSha(ref), 'pin', '전체 커밋 SHA를 지정하세요.');
       refs.add(ref);
