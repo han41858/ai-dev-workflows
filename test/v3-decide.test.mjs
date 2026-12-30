@@ -255,6 +255,16 @@ test('대조는 다른 HEAD의 머지를 확인하되 이전 승인으로 완료
   x.reachable = merged;
   x.checkpoint.execution.status = 'waiting_ci';
   assert.equal(decide(x).reason, 'merged_head_changed');
+  x.checkpoint.execution.status = 'ci_failed';
+  assert.equal(decide(x).reason, 'merge_evidence');
+  x.checkpoint.execution.status = 'waiting_ci';
+  x.checkpoint.evidence.mergedSha = merged;
+  assert.equal(decide(x).reason, 'merge_evidence');
+  delete x.checkpoint.evidence.mergedSha;
+  const reviewed = x.checkpoint.evidence.reviewed;
+  delete x.checkpoint.evidence.reviewed;
+  assert.equal(decide(x).reason, 'merge_evidence');
+  x.checkpoint.evidence.reviewed = reviewed;
   x.reachable = undefined;
   assert.equal(decide(x).reason, 'merge_evidence');
   x.reachable = merged;

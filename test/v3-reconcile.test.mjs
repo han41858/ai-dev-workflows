@@ -162,6 +162,8 @@ test('사람이 변경한 HEAD의 머지는 대조에 남기고 기존 검증 �
   assert.deepEqual(current.evidence, prior.evidence);
   assert.deepEqual(current.usage, prior.usage);
   assert.match(f.local.comment.body, /다른 커밋이 머지/);
+  assert.match(f.local.comment.body, /재개할 작업은 없습니다/);
+  assert.doesNotMatch(f.local.comment.body, /완료 절차를 재개하세요/);
   await f.scan();
   await f.scan();
   assert.equal(f.sent.length, 1);
