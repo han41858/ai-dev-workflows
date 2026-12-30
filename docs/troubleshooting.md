@@ -56,7 +56,7 @@
 | `validation_missing`, `validation_unavailable`, `baseline_failed`, `format_scope`           | 검증 명령·이미지·기준의 실패·포맷 범위 확인. 게시 전 검사를 생략하지 않음                                                                     |
 | `budget_exhausted`, `repeated_review`, `developer_blocked`, `review_blocked`                | 범위 축소와 직접 검토. 남은 예산이 없으면 기존 작업을 정리하고 별도 승인                                                                      |
 | `scope_changed`, `policy_changed`, `sequence_changed`, `dependency_cycle`                   | 변경 전 요청·정책·선행 관계와 비교. 기존 결과를 새 요청에 재사용하지 않음                                                                     |
-| `checkpoint_legacy`                                                                         | 이전 실행 기록입니다. 재실행을 멈추고 [수동 처리](v3-transition.md#문제-발생-시) 절차에 따라 미확정 쓰기와 실제 PR을 대조하세요.              |
+| `checkpoint_legacy`                                                                         | 이전 실행 기록입니다. 재실행을 멈추고 [수동 처리](updates.md#문제-발생-시) 절차에 따라 미확정 쓰기와 실제 PR을 대조하세요.                    |
 | `state_incompatible`, `duplicate_state`, `head_changed`, `pr_changed`                       | 자동 재시도 중지. 기존 기록과 실제 원격 상태를 확인한 뒤 담당자가 인계                                                                        |
 | `uncertain_push`, `uncertain_pr`, `uncertain_ready`, `uncertain_merge`, `close_unconfirmed` | 실제 브랜치, PR 대상·HEAD, Draft 여부, 머지 SHA와 완료 종료를 확인                                                                            |
 | `manual_merge`, `ci_running`, `ci_unknown`, `required_ci_failed`                            | 수동 머지 여부, 해당 HEAD의 최신 PR 실행과 필수 Job 확인                                                                                      |
@@ -165,7 +165,7 @@ CI 보완은 로그 조회에 실패해도 중단하지 않습니다. 실행 로
 
 선행 이슈의 제목·본문을 실수로 바꿨다면 기록 당시 내용으로 복원하고 다시 대조합니다. 설정이 달라졌다면 변경 내역과 진행 중인 작업을 확인합니다. 범위나 정책을 의도적으로 바꾼 경우에는 서명 댓글을 고치거나 승인된 후속 이슈의 선행 줄을 지우지 마세요. 실제 머지된 별도 PR을 확인하고 새 범위와 선행 조건을 명시한 후속 이슈를 다시 승인합니다.
 
-`dependency_reference`는 잘못된 선언이나 자기 참조, `dependency_order`는 순서 충돌, `dependency_cycle`은 순환을 나타냅니다. 본문을 고치면 기존 승인이 무효가 되므로 작업과 사용량을 대조한 후 다시 승인합니다. 상위 진행표에서 이전 기록이 표시되면 [수동 처리 절차](v3-transition.md)를 확인하세요.
+`dependency_reference`는 잘못된 선언이나 자기 참조, `dependency_order`는 순서 충돌, `dependency_cycle`은 순환을 나타냅니다. 본문을 고치면 기존 승인이 무효가 되므로 작업과 사용량을 대조한 후 다시 승인합니다. 상위 진행표에서 이전 기록이 표시되면 [수동 처리 절차](updates.md#호출부-교체)를 확인하세요.
 
 ## GitHub 한도와 조건부 조회
 
@@ -211,7 +211,7 @@ Vercel 직접 게시가 보류되면 Deployment와 최신 Status의 작성자가
 
 `github_http.rest`의 요청 수와 304 건수, `graphql`의 요청 수·비용 관측 수(measured)·관측 비용 합계(cost)를 분리합니다. GraphQL은 읽기 요청에 포함한 rateLimit.cost만 더합니다. 비용 정보가 없는 오류나 변경 요청은 측정 건수에서 제외하고 한 건도 없으면 null입니다. quotas는 조회용(reader)과 게시용(publisher) 클라이언트의 core·graphql별로 마지막 유효 헤더의 잔여량과 초기화 시각(Unix 초)을 표시합니다.
 
-묶음 조회의 범위와 REST로 다시 확인하는 조건은 [묶음 조회](v3-observation.md#graphql-묶음-조회)를 참고하세요.
+묶음 조회의 범위와 REST로 다시 확인하는 조건은 [묶음 조회](architecture.md#graphql-묶음-조회)를 참고하세요.
 
 GraphQL이 HTTP 200과 함께 한도 오류를 보내도 대기합니다. 오류 없는 마지막 포인트 사용은 성공으로 처리합니다. 묶음 조회에서 확인하지 못한 진행 댓글이나 PR이 여러 건이면 개별 조회 직전에 매번 남은 건수와 다음 조회 1회분을 확인합니다. REST 잔여량이 부족하면 한도 초기화 시각을 안내하고, 잔여량이 확인되지 않으면 completion_unverified로 남은 조회를 중단합니다.
 

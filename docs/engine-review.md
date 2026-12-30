@@ -1,6 +1,6 @@
 # 자동 개발 엔진 검토 지침
 
-호출부·상태·권한·실행 순서나 복구 동작을 바꿀 때 적용합니다. [운영 절차](operations.md)와 [설정](configuration.md)을 현행 기준으로 삼고 [v3 설계 제안](v3-design.md)은 설계 검토에만 사용합니다. 문구만 고칠 때 전체 시나리오를 실행할 필요는 없습니다.
+호출부·상태·권한·실행 순서나 복구 동작을 바꿀 때 적용합니다. [운영 절차](operations.md)와 [설정](configuration.md)을 현행 기준으로 삼고 [초기 설계 기록](design-history.md)은 설계 검토에만 사용합니다. 문구만 고칠 때 전체 시나리오를 실행할 필요는 없습니다.
 
 ## 한 사례를 끝까지 추적하기
 
@@ -49,3 +49,16 @@ PR에는 **변경 항목 · 영향 범위 · 전파만으로 적용 가능한지
 | 머지 차례에서 기준 변경 감지                                   | 차례 반환 후 격리 검사와 독립 리뷰 수행, 대기 중 다른 PR 진행 가능 |
 
 PR에는 대표 사례의 시작 조건과 개입 순서, 기대·실제 결과, 남은 검증을 요약합니다. 모의 API 호출 수와 실제 HTTP 요청 수, 대조 함수의 실행 결정과 실제 Actions 실행을 구분합니다.
+
+## 로컬 검증 도구
+
+Node.js 24, Git 2.38 이상과 Linux Docker를 준비합니다. 개발 의존성을 설치한 뒤 CI와 같은 검사 범위를 확인합니다.
+
+```sh
+npm ci --ignore-scripts
+npm run format
+TEST_DOCKER=1 npm run check
+bash self/lint.sh /path/to/actionlint
+```
+
+기본 검사에는 로컬 Git과 모의 GitHub·모델 응답이 포함됩니다. Docker를 켜면 두 예제의 실제 포맷·검사 명령과 격리 설정도 검증합니다. [CI 워크플로](../.github/workflows/ci.yml)는 의존성 설치 전 엔진 로드, 고정 actionlint 버전, 자기 개발 설치 계약과 공통 모의 벤치마크를 검사합니다.
