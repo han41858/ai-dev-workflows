@@ -48,7 +48,7 @@ for (const name of ['automatic', 'manual']) {
     assert.equal(s.reviewed, s.validated);
     assert.equal(s.counts.requests, 2);
     assert.equal(s.counts.review, 1);
-    assert.deepEqual(choices, ['none', 'none']);
+    assert.deepEqual(choices, ['none', { type: 'none' }]);
   });
 }
 
