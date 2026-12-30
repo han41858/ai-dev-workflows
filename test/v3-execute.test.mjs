@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { parse } from 'yaml';
 import { fixture } from './v3-fixture.mjs';
 test('이슈에서 검증과 독립 리뷰를 마친 뒤 차례에서 조건부 머지만 하고 종료는 이슈에서 수행한다', async (t) => {
@@ -51,6 +52,29 @@ test('기준 변경은 차례를 반환하고 갱신·재검증은 다른 이슈
   a.local.git('commit', '-qm', 'again', '--allow-empty');
   assert.equal((await a.run('followup')).reason, 'budget_exhausted');
 });
+test('기준 충돌은 한정된 경로만 보고하고 검증된 후보를 덮어쓰지 않는다', async (t) => {
+  const f = fixture(t);
+  await f.run();
+  const original = await f.read();
+  writeFileSync(join(f.local.dir, 'src/sum.mjs'), 'export const upstream = true;\n');
+  f.local.git('add', 'src/sum.mjs');
+  f.local.git('commit', '-qm', 'upstream');
+  const nextBase = f.local.git('rev-parse', 'HEAD');
+  const logs = t.mock.method(console, 'error', () => {});
+  assert.equal((await f.run('followup')).reason, 'base_conflict');
+  const event = logs.mock.calls
+    .map(({ arguments: args }) => JSON.parse(args[0]))
+    .find((row) => row.event === 'base_conflict');
+  assert.deepEqual(event.files, ['src/sum.mjs']);
+  assert.equal(event.previousBase, original.evidence.base);
+  assert.equal(event.nextBase, nextBase);
+  const result = await f.read();
+  assert.equal(result.evidence.head, original.evidence.head);
+  assert.equal(result.execution.status, 'needs_human');
+  assert.equal(f.local.modelCalls, 2);
+  assert.equal(f.local.mergeCount, 0);
+});
+
 test('차례 직전 보류·필수 검사 실패·보호 설정 변경을 재확인한다', async (t) => {
   const f = fixture(t);
   await f.run();
