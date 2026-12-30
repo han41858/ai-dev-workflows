@@ -338,28 +338,6 @@ test('후보를 쓴 모델이 리뷰 응답에 나타나면 승인하지 않는�
   assert.equal(f.local.mergeCount, 0);
 });
 
-test('Claude 단독 라벨은 Actions 변수의 교차 구성을 유지한다', async (t) => {
-  for (const [name, profile, models, n] of [
-    ['manual', 'balanced', ['test-claude', 'test-codex'], 7],
-    ['manual', undefined, ['test-claude', 'test-codex'], 27],
-  ]) {
-    const f = fixture(t, name, n);
-    f.rt.config.modelProfile = profile;
-    const seen = [];
-    const request = f.hooks.request;
-    f.hooks.request = (url, opts) => (seen.push(JSON.parse(opts.body).model), request(url, opts));
-    await f.run();
-    assert.deepEqual(seen, models);
-    assert.equal((await f.read()).approval.models, undefined);
-  }
-  // Both labels together keep the Codex priority, and so the profile.
-  const both = balanced(t, [], 37);
-  both.local.issue.labels.push({ name: 'ai:develop:claude' });
-  both.events.push({ ...both.events[0], id: 2, label: { name: 'ai:develop:claude' } });
-  await both.run();
-  assert.deepEqual(both.models(), [terra, sol]);
-});
-
 test('필요한 키나 모델 이름이 없으면 대체하지 않고 전송 전에 멈춘다', async (t) => {
   const f = balanced(t);
   env(t, { OPENAI_API_KEY: ' ' });
@@ -369,12 +347,6 @@ test('필요한 키나 모델 이름이 없으면 대체하지 않고 전송 전
   assert.equal(c.execution.reasonCode, 'missing_key');
   assert.equal(c.usage.requests ?? 0, 0);
   assert.match(f.local.comment.body, /API 키/);
-
-  const old = fixture(t, 'manual', 17);
-  env(t, { AI_CLAUDE_MODEL: undefined });
-  await old.run();
-  assert.equal(old.local.modelCalls, 0);
-  assert.equal((await old.read()).execution.reasonCode, 'missing_model');
 });
 
 const other = 'f'.repeat(64);
@@ -464,9 +436,8 @@ test('서명된 기록의 프로필 값이 규격과 다르면 읽지 않는다'
 });
 
 test('기존 구성은 식별값이 없고 balanced는 기존 다섯 단계를 배정한다', () => {
-  assert.deepEqual(profileFor({}, 'codex'), profileFor({ modelProfile: 'adaptive' }, 'codex'));
-  assert.equal(profileFor({ modelProfile: 'balanced' }, 'claude'), undefined);
-  const models = profileFor({ modelProfile: 'balanced' }, 'codex');
+  assert.deepEqual(profileFor({}), profileFor({ modelProfile: 'adaptive' }));
+  const models = profileFor({ modelProfile: 'balanced' });
   assert.match(models.id, /^[a-f0-9]{64}$/);
   const state = { models, developer: 'codex' };
   assert.deepEqual(
@@ -635,13 +606,6 @@ test('응답 모델을 확인할 수 없으면 balanced의 독립 리뷰로 인�
     assert.equal(c.evidence.reviewed, undefined);
     assert.equal(f.sent.length, calls);
   }
-  // The Claude label uses two providers, so name confirmation is not needed.
-  const cross = fixture(t, 'manual', n);
-  const request = cross.hooks.request;
-  cross.hooks.request = async (...args) =>
-    Response.json({ ...(await (await request(...args)).json()), model: null });
-  assert.equal((await cross.run()).reason, 'manual_merge');
-  assert.ok((await cross.read()).evidence.reviewed);
 });
 
 test('리뷰 대화의 앞선 응답에 작성 모델이 섞이면 마지막 응답이 달라도 승인하지 않는다', async (t) => {

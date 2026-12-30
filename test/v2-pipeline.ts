@@ -124,7 +124,7 @@ async function start(rt: Runtime, mode: 'develop' | 'complete') {
     scope: scope(issue),
     approval: grant!.id,
     policy: rt.policySHA,
-    developer: label === 'ai:develop' ? 'codex' : 'claude',
+    developer: 'codex',
     status: 'queued',
     phase: 'preflight',
     counts: {},

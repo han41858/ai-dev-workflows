@@ -94,7 +94,7 @@ function checkpoint(x, evidence = {}, status = 'needs_human') {
   return x.checkpoint;
 }
 const action = (x, expected) => assert.equal(decide(x).action, expected, JSON.stringify(decide(x)));
-test('신규 개별 승인과 동시 라벨 우선순위, 이벤트 순서 및 불변성', () => {
+test('신규 개별 승인과 폐지된 라벨, 이벤트 순서 및 불변성', () => {
   const x = fixture(),
     o = x.observation;
   o.events.push(event(2, 'ai:develop:claude'));
@@ -108,8 +108,9 @@ test('신규 개별 승인과 동시 라벨 우선순위, 이벤트 순서 및 �
   o.issue.labels.shift();
   action(x, 'hold');
   x.trigger = 2;
-  assert.equal(decide(x).target.developer, 'claude');
-  action(x, 'develop');
+  action(x, 'hold');
+  o.issue.labels.push({ name: 'ai:develop' });
+  x.trigger = 1;
   x.writers = [];
   action(x, 'hold');
 });

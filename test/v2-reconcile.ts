@@ -137,13 +137,9 @@ export async function reconcile(
     }
   }
   const candidates = new Map<number, Json>();
-  for (const label of ['ai:develop', 'ai:develop:claude']) {
-    for (const filter of ['open', 'closed&since=' + encodeURIComponent(since)]) {
-      for (const item of await repo.list(
-        '/issues?state=' + filter + '&labels=' + encodeURIComponent(label),
-      ))
-        candidates.set(item.number, item);
-    }
+  for (const filter of ['open', 'closed&since=' + encodeURIComponent(since)]) {
+    for (const item of await repo.list('/issues?state=' + filter + '&labels=ai%3Adevelop'))
+      candidates.set(item.number, item);
   }
   const work: { id: number; reason: string; order: string; checkpoint?: string }[] = [];
   let errors = 0;
@@ -258,7 +254,7 @@ export async function reconcile(
           grant.id !== state.approval ||
           (grant.stopId && grant.stopId !== state.confirmedStop) ||
           scope(issue) !== state.scope ||
-          state.developer !== (label === 'ai:develop' ? 'codex' : 'claude')
+          state.developer !== 'codex'
         )
           continue;
       }

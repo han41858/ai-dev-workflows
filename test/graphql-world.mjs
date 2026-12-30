@@ -112,7 +112,7 @@ export async function world(t) {
       issue: n,
       approval: n * 10,
       developer: 'codex',
-      models: profileFor(config, 'codex'),
+      models: profileFor(config),
       scope: scope(issues.get(n)),
       policy,
       updatedAt: ago(40),

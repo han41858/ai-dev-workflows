@@ -129,7 +129,7 @@ test('수동 머지 보류와 중단은 대조로 해제할 수 없다', async (
   await f.run();
   await f.scan();
   assert.equal(f.sent.length, 0);
-  f.local.issue.labels = [{ name: 'ai:develop:claude' }, { name: 'ai:stop' }];
+  f.local.issue.labels = [{ name: 'ai:develop' }, { name: 'ai:stop' }];
   await f.scan();
   assert.equal(f.sent.length, 0);
 });

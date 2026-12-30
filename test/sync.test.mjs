@@ -973,3 +973,33 @@ test('제품 검사와 충돌은 해당 대상만 막고 다음 정상 HEAD를 �
   ]);
   assert.deepEqual(writes, [0, 0, 0, 0, 0, 0, 0, 1]);
 });
+
+test('폐지된 승인 조건은 표준 호출부에서만 제거하고 임의 변경은 보류한다', async (t) => {
+  const { root, files } = installed(t);
+  const path = '.github/workflows/ai-development.yml';
+  const current = files.get(path);
+  const previous = current
+    .replace(
+      "github.event.label.name == 'ai:develop'",
+      "(github.event.label.name == 'ai:develop' || github.event.label.name == 'ai:develop:claude')",
+    )
+    .replace(
+      "contains(github.event.issue.labels.*.name, 'ai:develop')",
+      "(contains(github.event.issue.labels.*.name, 'ai:develop') || contains(github.event.issue.labels.*.name, 'ai:develop:claude'))",
+    );
+  assert.notEqual(previous, current);
+  const changed = previous.replace('issues: write', 'issues: read');
+  files.set(path, changed);
+  writeFileSync(join(root, path), changed);
+  await assert.rejects(plan(root, files, src), { code: 'caller' });
+  assert.throws(() => install(root, version), { code: 'conflict' });
+
+  files.set(path, previous);
+  writeFileSync(join(root, path), previous);
+  assert.throws(() => check(root), { code: 'caller' });
+  const expected = current.replaceAll(old, version);
+  assert.equal((await plan(root, files, src)).changes.get(path), expected);
+  install(root, version);
+  assert.equal(readFileSync(join(root, path), 'utf8'), expected);
+  assert.equal(check(root).pin, version);
+});

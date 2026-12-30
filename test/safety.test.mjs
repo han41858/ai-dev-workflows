@@ -159,9 +159,9 @@ test('서로 다른 HEAD와 기준의 증거, CI 취소, 승인 누락으로는 
   assert.equal(decide({ ...state, status: 'needs_human' }, current), 'hold');
 });
 test('권한·모델·승인 시점 오류는 유료 요청과 게시 전에 중단한다', async (t) => {
-  for (const cause of ['missing_model', 'target_access', 'scope_changed']) {
+  for (const cause of ['missing_key', 'target_access', 'scope_changed']) {
     const { local, rt, hooks } = project(t, 'manual');
-    if (cause === 'missing_model') delete process.env.AI_CLAUDE_MODEL;
+    if (cause === 'missing_key') delete process.env.OPENAI_API_KEY;
     if (cause === 'scope_changed') rt.repo.lastEdit = async () => new Date().toISOString();
     if (cause === 'target_access')
       rt.pub.access = async () => {

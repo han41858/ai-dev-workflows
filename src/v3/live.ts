@@ -197,14 +197,9 @@ export async function current(
       .filter(
         (v) =>
           ['labeled', 'unlabeled'].includes(v.event) &&
-          [
-            'ai:develop',
-            'ai:develop:claude',
-            'ai:stop',
-            'ai:sequential',
-            'ai:manual-merge',
-            'preview',
-          ].includes(v.label?.name),
+          ['ai:develop', 'ai:stop', 'ai:sequential', 'ai:manual-merge', 'preview'].includes(
+            v.label?.name,
+          ),
       )
       .map((v) => v.actor.login as string),
   );

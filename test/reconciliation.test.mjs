@@ -321,7 +321,7 @@ test('상위 조율은 개별 승인과 동일한 순서·머지 증빙이 있�
       }
     },
   );
-  parent.labels.push({ name: 'ai:develop:claude' });
+  parent.labels.push({ name: 'ai:develop' });
   await scan();
   assert.equal(closed, 0);
   parent.labels.pop();

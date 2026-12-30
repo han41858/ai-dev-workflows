@@ -35,7 +35,7 @@ function state(rt: Execution, c: Checkpoint | null, live: Live): State {
     approval: target.approval!,
     developer: target.developer!,
     // An earlier record without a profile keeps the pair it was approved with.
-    models: c ? c.approval.models : profileFor(rt.config, target.developer!),
+    models: c ? c.approval.models : profileFor(rt.config),
     scope: scope(live.issue),
     policy: rt.policySHA,
     plan: target.plan,

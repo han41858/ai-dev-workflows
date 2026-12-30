@@ -134,13 +134,32 @@ jobs:
 `,
   );
 }
+// Normalize only the two former stock trigger expressions during a caller upgrade.
+export function migrateDevelopment(body: string) {
+  return body
+    .replace(
+      "(github.event.label.name == 'ai:develop' || github.event.label.name == 'ai:develop:claude')",
+      "github.event.label.name == 'ai:develop'",
+    )
+    .replace(
+      "(contains(github.event.issue.labels.*.name, 'ai:develop') || contains(github.event.issue.labels.*.name, 'ai:develop:claude'))",
+      "contains(github.event.issue.labels.*.name, 'ai:develop')",
+    );
+}
+
+function migrateCaller(name: string, body: string) {
+  if (name === 'ai-reconcile.yml') return migrateReconcile(body);
+  if (name === 'ai-development.yml') return migrateDevelopment(body);
+  return body;
+}
+
 export function check(root: string, upgrading = false) {
   const { config: c, names } = configuration(root);
   const refs = new Set<string>();
   for (const name of callers) {
     const content = readWorkflow(root, name);
     const templates = callerTemplates(name, c.image, names, c.base);
-    const current = upgrading && name === 'ai-reconcile.yml' ? migrateReconcile(content) : content;
+    const current = upgrading ? migrateCaller(name, content) : content;
     const normalized = current.replace(engine, (_m, ref) => {
       requireThat(isSha(ref), 'pin', '전체 커밋 SHA를 지정하세요.');
       refs.add(ref);
@@ -166,7 +185,7 @@ export function install(root: string, pin: string, updates = false) {
     const path = name === 'dependabot.yml' ? pathFor(root, name) : pathFor(root, 'workflows', name);
     const original = existsSync(path) ? readFileSync(path, 'utf8') : undefined;
     const templates = callerTemplates(name, c.image, names, c.base);
-    const current = name === 'ai-reconcile.yml' && original ? migrateReconcile(original) : original;
+    const current = original === undefined ? undefined : migrateCaller(name, original);
     const normalized = current?.replace(engine, 'han41858/ai-dev-workflows@ENGINE_SHA');
     const source = templates.find((text) => text === normalized) ?? templates[0];
     const next = withPin(source, pin);

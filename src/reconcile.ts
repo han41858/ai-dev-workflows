@@ -302,19 +302,15 @@ export async function reconcileV3(
     'workflow_runs',
   );
   const issues = new Map<number, Json>();
-  for (const label of ['ai:develop', 'ai:develop:claude']) {
-    for (const filter of ['open', 'closed&since=' + since]) {
-      for (const item of await repo.list(
-        '/issues?state=' + filter + '&labels=' + encodeURIComponent(label),
-      )) {
-        if (
-          positive(item.number) &&
-          !item.pull_request &&
-          developmentLabel(item) &&
-          !has(item, 'ai:sequential')
-        )
-          issues.set(item.number, item);
-      }
+  for (const filter of ['open', 'closed&since=' + since]) {
+    for (const item of await repo.list('/issues?state=' + filter + '&labels=ai%3Adevelop')) {
+      if (
+        positive(item.number) &&
+        !item.pull_request &&
+        developmentLabel(item) &&
+        !has(item, 'ai:sequential')
+      )
+        issues.set(item.number, item);
     }
   }
   const running = (id: number) =>

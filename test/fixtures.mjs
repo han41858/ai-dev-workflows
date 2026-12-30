@@ -29,7 +29,7 @@ export function project(t, name, format = 'sha1', raw = readConfig(name)) {
     body: '기존 덧셈 유지. 뺄셈 추가.',
     labels:
       name === 'manual'
-        ? [{ name: 'ai:develop:claude' }, { name: 'ai:manual-merge' }]
+        ? [{ name: 'ai:develop' }, { name: 'ai:manual-merge' }]
         : [{ name: 'ai:develop' }],
   };
   const calls = [];
