@@ -191,10 +191,10 @@ test('프로필이 없던 기존 승인은 같은 설정으로 재개해도 lega
   assert.equal((await f.run('issue', { ...resume, runId: 124 })).action, 'queue_merge');
   const resumed = await f.read();
   assert.equal(resumed.approval.models, undefined);
-  assert.deepEqual(
-    open(f.rt.key, context, 'regression', resumed.execution.regressions),
-    publicHistory,
-  );
+  assert.deepEqual(open(f.rt.key, context, 'regression', resumed.execution.regressions), {
+    ...publicHistory,
+    probes: [],
+  });
   assert.equal(resumed.execution.boundaryHold, undefined);
   assert.equal(resumed.approval.event, saved.approval.event);
   assert.equal(resumed.approval.policy, saved.approval.policy);

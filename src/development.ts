@@ -119,7 +119,6 @@ export class Development {
   ctx: Session;
   work: Snapshot;
   private formatRun?: FormatRun;
-  // Only reuse executions from the exact tree just validated and successfully published.
   // Sanitized and kept in memory only. A later execution reviews without it.
   private repairedCI?: unknown;
   private captureFormat = (run: FormatRun) => {

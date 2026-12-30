@@ -46,7 +46,8 @@ export function remember(s: State, key: string, c: Policy, work: Snapshot) {
     delete s.regressions;
     return;
   }
-  const data = seal(key, s, 'regression', { scope: h.scope, suites: h.suites });
+  // Older engines iterate probes when replaying a candidate after a rollback.
+  const data = seal(key, s, 'regression', { scope: h.scope, suites: h.suites, probes: [] });
   requireThat(
     data.length <= 10000,
     'regression_capacity',
