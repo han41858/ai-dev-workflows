@@ -793,7 +793,24 @@ export class Development {
     await ctx.save('recovering_base', 'base_refresh');
     requireThat(work.fetch(c.base) === newBase, 'base_moved', '기준이 다시 변경됐습니다.');
     work.git(['merge-base', '--is-ancestor', s.base!, newBase]);
-    const tree = work.mergeTree(s.head!, newBase);
+    const tree = work.mergeTree(s.head!, newBase, (paths) => {
+      // The log records a bounded subset of editable paths, never raw conflict messages.
+      const files = paths.filter(
+        (path) => /^[A-Za-z0-9._/-]{1,180}$/.test(path) && allowed(path, c),
+      );
+      console.error(
+        JSON.stringify({
+          event: 'base_conflict',
+          issue: s.issue,
+          pr: s.pullNumber,
+          head: s.head,
+          previousBase: s.base,
+          nextBase: newBase,
+          files: files.slice(0, 12),
+          omitted: paths.length - Math.min(files.length, 12),
+        }),
+      );
+    });
     work.checkout(tree);
     const paths = checkedPaths(work, c, newBase, tree);
     const changes = new Map<string, string | null>();
