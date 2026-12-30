@@ -208,6 +208,8 @@ test('포맷 도구와 정형 스크립트는 호출만 식별하고 규칙이�
       evidence: 'separate',
     });
     assert.match(evidence.instructions, /파일·요구사항별 검증 범위는 추정하지/);
+    assert.match(evidence.instructions, /CI 실행 결과가 이 근거에 없다는 이유만으로 보류하지/);
+    assert.match(evidence.instructions, /필수 CI는 엔진이 머지 전에 별도로 확인/);
     assert.doesNotMatch(JSON.stringify(evidence.format), /hidden-token/);
   }
 });

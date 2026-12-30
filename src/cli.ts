@@ -8,7 +8,6 @@ import { parsePolicy, requireThat, hash, Halt, positive } from './policy.ts';
 import { GitHub } from './github/client.ts';
 import { runV3 } from './pipeline.ts';
 import { validationTimings } from './validation-timing.ts';
-import { docker } from './workspace.ts';
 import { decisionReason, reconcileSignal, reconcileV3 } from './reconcile.ts';
 
 const env = process.env;
@@ -21,7 +20,7 @@ const summary = (body: string) => {
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, body + '\n');
 };
 const counts = new HttpCounts();
-const validation = validationTimings(docker);
+const validation = validationTimings();
 const trace = new EngineTrace(
   Number(env.GITHUB_RUN_ID),
   Number(env.GITHUB_RUN_ATTEMPT),
@@ -187,7 +186,7 @@ async function main() {
       abandon,
     },
     first ? 'issue' : stage === 'v3-merge' ? 'merge' : 'followup',
-    { runner: validation.run },
+    { measureValidation: validation.measure },
   );
   if (env.GITHUB_OUTPUT)
     appendFileSync(env.GITHUB_OUTPUT, 'ready=' + (d.action === 'queue_merge') + '\n');

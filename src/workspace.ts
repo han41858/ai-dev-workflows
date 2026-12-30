@@ -1,5 +1,6 @@
 import { diagnoseCheck, diagnosticCodes, diagnosticLocations } from './check-diagnosis.ts';
 import { regularFiles } from './tree.ts';
+import { withoutValidationTiming } from './validation-timing.ts';
 import { formatRun, type FormatRun } from './format-proof.ts';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -317,11 +318,7 @@ function fingerprint(path: string) {
   const a = fs.lstatSync(path);
   return createHash('sha256').update(fs.readFileSync(path)).update(String(a.mode)).digest('hex');
 }
-export type ValidationScope =
-  'format' | 'candidate' | 'baseline' | 'regression' | 'regression_baseline';
-export type Runner = (
-  ...args: [...Parameters<typeof docker>, scope?: ValidationScope]
-) => ReturnType<typeof docker>;
+export type Runner = typeof docker;
 
 function checkFailure(name: string, result: ReturnType<Runner>) {
   return Object.assign(new Halt('check_' + name, result.diagnosis), {
@@ -338,6 +335,7 @@ export function validate(
   onFormat?: (run: FormatRun) => void,
   previous: string[] = [],
   replay?: (candidate: string) => void,
+  measure = withoutValidationTiming,
 ) {
   for (const [path, value] of changes) {
     requireEditable(path, c);
@@ -356,7 +354,9 @@ export function validate(
     const fingerprints = new Map(files(candidate).map((p) => [p, fingerprint(join(candidate, p))]));
     const evidence = onFormat && formatRun(candidate, changed, fingerprints, c, previous);
     if (changed.length) {
-      const check = runner(candidate, c.image, c.format, changed, true, 'format');
+      const check = measure('format', c.format, () =>
+        runner(candidate, c.image, c.format, changed, true),
+      );
       if (!check.ok) throw checkFailure(c.format.name, check);
     }
     const paths = files(candidate);
@@ -383,9 +383,9 @@ export function validate(
       final.set(p, data);
     }
     for (const check of c.checks) {
-      const result = runner(candidate, c.image, check, changed, false, 'candidate');
+      const result = measure('candidate', check, () => runner(candidate, c.image, check, changed));
       if (result.ok) continue;
-      const baseline = runner(baseDir, c.image, check, changed, false, 'baseline');
+      const baseline = measure('baseline', check, () => runner(baseDir, c.image, check, changed));
       if (!baseline.ok)
         throw new Halt('baseline_failed', check.name + ' 기준 검사도 실패했습니다.');
       throw checkFailure(check.name, result);

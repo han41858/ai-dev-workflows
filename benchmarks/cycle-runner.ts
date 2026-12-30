@@ -96,7 +96,6 @@ export async function runCycle(
   const { profileFor, assignment, activeSteps } = await load("model/profile");
   const { chargeRepair, proof, Halt } = await load("policy");
   const { editDiagnostics } = await load("model/result-error");
-  const { docker } = await load("workspace");
   const p = problem(id),
     input = p.input,
     base = p.fixture.base;
@@ -274,10 +273,8 @@ export async function runCycle(
       _image: string,
       _stage: unknown,
       changed: string[],
-      format: boolean,
-      probe = false,
+      format = false,
     ) {
-      if (probe) return docker(d, _image, _stage, changed, false, true);
       if (d === dir) return { ok: true }; // fixture baseline verified in prepare
       if (format) {
         formattedDir = d;

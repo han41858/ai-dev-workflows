@@ -8,15 +8,20 @@ test('포맷·후보·실패 기준 재검사의 시간과 결과를 분리해 �
   let now = 0;
   let candidates = 0;
   const times = { format: 3, candidate: 7, baseline: 5 };
-  const timing = validationTimings(
-    (_dir, _image, _stage, _paths, _format, scope) => {
+  const timing = validationTimings(() => now);
+  let candidateDir;
+  f.hooks.runner = (...args) => {
+    const [dir, , , , format] = args;
+    assert.equal(args.length, format ? 5 : 4);
+    if (format) candidateDir = dir;
+    return { ok: format || dir !== candidateDir || candidates++ > 0, diagnosis: '검사 실패' };
+  };
+  f.hooks.measureValidation = (scope, stage, check) =>
+    timing.measure(scope, stage, () => {
       assert.ok(Object.hasOwn(times, scope));
       now += times[scope];
-      return { ok: scope !== 'candidate' || candidates++ > 0, diagnosis: '검사 실패' };
-    },
-    () => now,
-  );
-  f.hooks.runner = timing.run;
+      return check();
+    });
   assert.equal((await f.run()).action, 'queue_merge');
   assert.equal(f.local.prCount, 1);
   assert.deepEqual(timing.measurements(), [
@@ -32,10 +37,10 @@ test('중단된 회귀 검사를 포함하고 집계에 설정 명령과 원문�
     now += 4;
     throw new Error('tool output secret');
   };
-  const timing = validationTimings(runner, () => now);
+  const timing = validationTimings(() => now);
   const stage = { name: 'regression_check', command: 'sensitive command', timeoutSeconds: 10 };
   for (const scope of ['regression', 'regression', 'regression_baseline'])
-    assert.throws(() => timing.run('/sensitive', 'private/image', stage, [], false, scope));
+    assert.throws(() => timing.measure(scope, stage, runner));
   const result = timing.measurements();
   assert.deepEqual(result, [
     { scope: 'regression', name: 'regression_check', runs: 2, failures: 2, ms: 8 },
