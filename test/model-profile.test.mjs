@@ -542,6 +542,9 @@ test('OpenAI와 Anthropic의 읽기·기간별 쓰기를 중복 없이 합산한
   assert.equal(cost(terra, openai(3000, 3999)), undefined);
   assert.equal(cost(terra, openai(7000, undefined)), undefined);
   assert.notEqual(cost(terra, openai(7000, 0)), undefined);
+  const inconsistent = openai(3000, 4000);
+  inconsistent.input_tokens_details.cache_write_tokens = 0;
+  assert.equal(cost(terra, inconsistent), undefined);
 
   const anthropic = {
     input_tokens: 100,
@@ -554,6 +557,10 @@ test('OpenAI와 Anthropic의 읽기·기간별 쓰기를 중복 없이 합산한
   assert.equal(cost('claude-fable-5-2', { ...anthropic, cache_creation: {} }, 'claude'), undefined);
   assert.equal(
     cost('claude-fable-5-2', { ...anthropic, cache_creation_input_tokens: 501 }, 'claude'),
+    undefined,
+  );
+  assert.equal(
+    cost('claude-fable-5-2', { ...anthropic, cache_creation_input_tokens: 0 }, 'claude'),
     undefined,
   );
   assert.equal(cost('claude-unpriced', anthropic, 'claude'), undefined);

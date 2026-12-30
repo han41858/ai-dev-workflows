@@ -140,17 +140,21 @@ export function estimateCost(provider, usage, rates) {
     [read, rates.read],
     [billedOutput, rates.output],
   ];
-  if (written && provider === 'openai') {
+  const details = usage.input_tokens_details?.cache_write_tokens_details;
+  if (provider === 'openai' && (written || details !== undefined)) {
     // Documented Responses write buckets exclude billed cache reads.
-    const details = usage.input_tokens_details?.cache_write_tokens_details;
     const short = details?.ttl_30m_tokens;
     const long = details?.ttl_12h_tokens;
-    if (!writeSplit(short, long, written)) return;
+    if (!writeSplit(short, long, write)) return;
     parts.push([short, rates.input * 1.25], [long, rates.input * 2.5]);
-  } else if (written && provider === 'anthropic' && rates.writeLong !== undefined) {
+  } else if (
+    provider === 'anthropic' &&
+    rates.writeLong !== undefined &&
+    (written || usage.cache_creation !== undefined)
+  ) {
     const short = usage.cache_creation?.ephemeral_5m_input_tokens;
     const long = usage.cache_creation?.ephemeral_1h_input_tokens;
-    if (!writeSplit(short, long, written)) return;
+    if (!writeSplit(short, long, write)) return;
     parts.push([short, rates.write], [long, rates.writeLong]);
   } else {
     parts.push([written, rates.write]);
