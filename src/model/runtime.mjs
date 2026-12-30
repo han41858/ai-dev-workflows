@@ -130,8 +130,7 @@ export function estimateCost(provider, usage, rates) {
     read > input
   )
     return;
-  // Do not guess the price of overlapping OpenAI cache reads/writes.
-  if (provider === 'openai' && (write || reasoning > output)) return;
+  if (provider === 'openai' && reasoning > output) return;
   if (provider === 'xai' && (reasoning === undefined || usage.total_tokens === undefined)) return;
   const written = write ?? 0;
   const billedOutput = provider === 'xai' ? output + reasoning : output;
@@ -139,9 +138,27 @@ export function estimateCost(provider, usage, rates) {
   const parts = [
     [input - read - written, rates.input],
     [read, rates.read],
-    [written, rates.write],
     [billedOutput, rates.output],
   ];
+  const details = usage.input_tokens_details?.cache_write_tokens_details;
+  if (provider === 'openai' && (written || details !== undefined)) {
+    // Documented Responses write buckets exclude billed cache reads.
+    const short = details?.ttl_30m_tokens;
+    const long = details?.ttl_12h_tokens;
+    if (!writeSplit(short, long, write)) return;
+    parts.push([short, rates.input * 1.25], [long, rates.input * 2.5]);
+  } else if (
+    provider === 'anthropic' &&
+    rates.writeLong !== undefined &&
+    (written || usage.cache_creation !== undefined)
+  ) {
+    const short = usage.cache_creation?.ephemeral_5m_input_tokens;
+    const long = usage.cache_creation?.ephemeral_1h_input_tokens;
+    if (!writeSplit(short, long, write)) return;
+    parts.push([short, rates.write], [long, rates.writeLong]);
+  } else {
+    parts.push([written, rates.write]);
+  }
   let amount = 0;
   for (const [tokens, rate] of parts) {
     if (!tokens) continue;
@@ -149,4 +166,14 @@ export function estimateCost(provider, usage, rates) {
     amount += tokens * rate;
   }
   return amount / 1e6;
+}
+
+function writeSplit(short, long, total) {
+  return (
+    Number.isSafeInteger(short) &&
+    short >= 0 &&
+    Number.isSafeInteger(long) &&
+    long >= 0 &&
+    short + long === total
+  );
 }

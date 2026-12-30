@@ -16,6 +16,14 @@ export function modelUsageFields(usage = {}) {
       result[key] = Object.fromEntries(numericEntries(usage[key]));
     }
   }
+  const writeDetails = usage?.input_tokens_details?.cache_write_tokens_details;
+  if (writeDetails && typeof writeDetails === 'object') {
+    const details = numericEntries(writeDetails);
+    result.input_tokens_details ??= {};
+    result.input_tokens_details.cache_write_tokens_details = Object.fromEntries(
+      details.filter(([key]) => key === 'ttl_30m_tokens' || key === 'ttl_12h_tokens'),
+    );
+  }
   return result;
 }
 

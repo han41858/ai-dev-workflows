@@ -523,6 +523,49 @@ test('단가나 사용량을 확인하지 못한 요청은 비용을 추정하�
     assert.equal(cost(model, usage, extra), undefined, model);
 });
 
+test('OpenAI와 Anthropic의 읽기·기간별 쓰기를 중복 없이 합산한다', () => {
+  const cost = (model, usage, agent = 'codex') => {
+    let seen;
+    createModelUsageTracker({ log: () => {}, price: (value) => (seen = estimate(value)) }).record(
+      row('development', model, usage, { agent }),
+    );
+    return seen;
+  };
+  const openai = (short, long) => ({
+    ...tokens(12000, 4000, 7000, 100),
+    input_tokens_details: {
+      ...tokens(12000, 4000, 7000, 100).input_tokens_details,
+      cache_write_tokens_details: { ttl_30m_tokens: short, ttl_12h_tokens: long },
+    },
+  });
+  assert.equal(cost(terra, openai(3000, 4000)), (1000 + 200 + 3750 + 10000 + 500) / 1e6);
+  assert.equal(cost(terra, openai(3000, 3999)), undefined);
+  assert.equal(cost(terra, openai(7000, undefined)), undefined);
+  assert.notEqual(cost(terra, openai(7000, 0)), undefined);
+  const inconsistent = openai(3000, 4000);
+  inconsistent.input_tokens_details.cache_write_tokens = 0;
+  assert.equal(cost(terra, inconsistent), undefined);
+
+  const anthropic = {
+    input_tokens: 100,
+    cache_read_input_tokens: 200,
+    cache_creation_input_tokens: 500,
+    cache_creation: { ephemeral_5m_input_tokens: 300, ephemeral_1h_input_tokens: 200 },
+    output_tokens: 20,
+  };
+  assert.equal(cost('claude-fable-5-2', anthropic, 'claude'), 7840 / 1e6);
+  assert.equal(cost('claude-fable-5-2', { ...anthropic, cache_creation: {} }, 'claude'), undefined);
+  assert.equal(
+    cost('claude-fable-5-2', { ...anthropic, cache_creation_input_tokens: 501 }, 'claude'),
+    undefined,
+  );
+  assert.equal(
+    cost('claude-fable-5-2', { ...anthropic, cache_creation_input_tokens: 0 }, 'claude'),
+    undefined,
+  );
+  assert.equal(cost('claude-unpriced', anthropic, 'claude'), undefined);
+});
+
 // Answers the listed calls as another model, as a provider alias or fallback would.
 function answerAs(f, names) {
   const request = f.hooks.request;

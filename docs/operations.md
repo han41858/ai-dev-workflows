@@ -48,7 +48,7 @@ Actions의 성공은 실행 자체의 결과입니다. `needs_human`은 담당�
 
 Job Summary의 `단계별 결과`는 해당 Job의 요청 시도, 재시도, 응답 완료와 실패, 소요 시간과 추정 비용을 단계와 모델별로 나눕니다. `quality`의 두 리뷰는 각 요청의 소요 시간을 표시하므로 합계에 병렬 실행 구간이 중복됩니다. 위의 토큰 표와 같은 요청을 다시 묶은 값이므로 더하지 않습니다.
 
-추정 비용은 [OpenAI 공식 단가](https://developers.openai.com/api/docs/pricing)의 표준 처리, 입력 272K 토큰 이하 기준(2026-12-28 확인)이며 실제 청구액이 아닙니다. 응답 모델, 사용량 또는 단가를 확인하지 못한 요청은 0이 아니라 미확인으로 표시합니다. 캐시 쓰기가 있는 요청도 읽기와 겹치는 범위를 확인할 수 없어 미확인입니다. 단가는 [가격표](../src/model/pricing.mjs)에서 관리합니다.
+추정 비용은 단가가 등록된 모델의 표준 API 기준입니다. OpenAI는 입력 272K 토큰 이하를 계산하고, Anthropic은 지원 모델의 일반 입력과 읽기·기간별 쓰기, 출력을 계산합니다. 캐시 쓰기 기간별 토큰 합계가 확인되는 경우에만 쓰기 비용을 포함합니다. 응답 모델·사용량·단가가 누락된 요청은 미확인으로 표시합니다. [가격표](../src/model/pricing.mjs) · [OpenAI 캐시 사용량](https://developers.openai.com/api/docs/guides/prompt-caching) · [Anthropic 단가](https://platform.claude.com/docs/en/about-claude/pricing)
 
 ### 입력 예산과 탐색 중복
 
