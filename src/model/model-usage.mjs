@@ -139,6 +139,12 @@ function costCell(rows) {
 }
 function stepRow(label, rows) {
   const ok = rows.filter((row) => row.complete).length;
+  const unknownWithOpenaiCacheWrite = rows.filter(
+    (row) =>
+      row.cost === undefined &&
+      (row.agent === 'codex' || row.agent === 'openai') &&
+      row.normalized.write > 0,
+  ).length;
   return (
     '| ' +
     [
@@ -149,6 +155,7 @@ function stepRow(label, rows) {
       rows.length - ok,
       seconds(rows),
       costCell(rows),
+      unknownWithOpenaiCacheWrite,
     ].join(' | ') +
     ' |'
   );
@@ -268,8 +275,8 @@ export function createModelUsageTracker({ log = console.log, stepLabels = {}, pr
               '',
               '### 단계별 결과',
               '',
-              '| 단계 · 모델 | 요청 시도 | 재시도 | 응답 완료 | 실패 | 소요 시간(초) | 추정 비용 |',
-              '| --- | ---: | ---: | ---: | ---: | ---: | ---: |',
+              '| 단계 · 모델 | 요청 시도 | 재시도 | 응답 완료 | 실패 | 소요 시간(초) | 추정 비용 | OpenAI 캐시 쓰기 관측·비용 미확인 |',
+              '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
               ...stepped,
               '',
               '위 표와 같은 요청을 단계별로 다시 묶은 값이므로 더하지 않습니다. 응답 완료는 수신 여부이며 결과 채택을 뜻하지 않습니다. 추정 비용은 공식 단가와 사용량을 모두 확인한 요청만 더한 값이며 실제 청구액이 아닙니다.',
