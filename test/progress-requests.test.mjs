@@ -50,14 +50,14 @@ test('요청 수와 모델은 예약과 함께 저장하고 같은 단계를 다
     [
       ['waiting', 'usage', 'evidence'], // 승인·계획과 실행 횟수
       ['reserved', 'usage', 'evidence'], // 개발 요청 예약과 기준
-      ['model'], // 개발 응답
+      ['model', 'usage'], // 개발 응답과 기본 전략 사용량
       ['reserved', 'settled', 'model'], // 응답 사용 확정
       ['reserved', 'usage'], // 푸시 예약
       ['reserved', 'settled', 'evidence'], // 푸시 결과와 검증 근거
       ['reserved', 'usage'], // PR 예약
       ['reserved', 'settled', 'evidence'], // PR 번호
       ['reserved', 'usage'], // 리뷰 요청 예약
-      ['model'], // 리뷰 응답
+      ['model', 'usage'], // 리뷰 응답과 기본 전략 사용량
       ['reserved', 'settled', 'evidence'], // 리뷰 승인
       ['reserved', 'usage'], // Draft 해제 예약
       ['reserved', 'settled', 'model', 'waiting'], // 해제 결과와 CI 대기
