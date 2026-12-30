@@ -635,12 +635,13 @@ test('응답 모델을 확인할 수 없으면 balanced의 독립 리뷰로 인�
     assert.equal(c.evidence.reviewed, undefined);
     assert.equal(f.sent.length, calls);
   }
-  // The legacy pair uses two providers, so it does not depend on the name.
-  const old = fixture(t, 'automatic', n);
-  const request = old.hooks.request;
-  old.hooks.request = async (...args) =>
+  // The Claude label uses two providers, so name confirmation is not needed.
+  const cross = fixture(t, 'manual', n);
+  const request = cross.hooks.request;
+  cross.hooks.request = async (...args) =>
     Response.json({ ...(await (await request(...args)).json()), model: null });
-  assert.equal((await old.run()).action, 'queue_merge');
+  assert.equal((await cross.run()).reason, 'manual_merge');
+  assert.ok((await cross.read()).evidence.reviewed);
 });
 
 test('리뷰 대화의 앞선 응답에 작성 모델이 섞이면 마지막 응답이 달라도 승인하지 않는다', async (t) => {
