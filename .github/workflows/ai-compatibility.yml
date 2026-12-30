@@ -9,7 +9,7 @@ permissions:
 jobs:
   compatibility:
     name: 자동 개발 호환성
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-slim
     timeout-minutes: 8
     steps:
       - name: 설정 가져오기
@@ -19,7 +19,7 @@ jobs:
           sparse-checkout: .github
           sparse-checkout-cone-mode: false
       - name: 워크플로 연결과 필수 검사 확인
-        uses: han41858/ai-dev-workflows@8f4dd17fc3b8deb5349055c25e4389f3b64a16c4fb910ca4316c75eb8bb54128
+        uses: han41858/ai-dev-workflows@88828ffea93b5f7cc17ad8f1cd17f2b1c249fbe21ec09c1551c6a6e52b0b741e
         with:
           stage: check
         env:
