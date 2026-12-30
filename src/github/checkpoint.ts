@@ -108,6 +108,9 @@ const repairPhases = new Set(['ci_repair', 'validation', 'review']);
 const repairResults = new Set(['pending', 'passed', 'failed', 'repeated', 'interrupted']);
 // Static engine-owned reason text only. Free-form caller reasons never enter signed checkpoints.
 const fixedReasons: Record<string, string> = {
+  manual_merge_path:
+    '수동 머지 대상 경로가 포함됐습니다. PR의 검토 댓글에서 해당 경로를 확인하세요.',
+  merge_paths_unknown: '현재 PR의 전체 변경 경로를 확인할 수 없어 자동 머지를 보류했습니다.',
   protected_path: '보호된 경로 또는 허용 범위 밖의 편집을 차단했습니다.',
   existing_only: '기준 커밋의 일반 파일만 수정할 수 있습니다.',
   baseline_failed: '기준 브랜치에서 검증 명령이 이미 실패했습니다.',

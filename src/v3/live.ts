@@ -1,3 +1,4 @@
+import { readMergePaths } from './merge-paths.ts';
 import { contract } from '../repair-context.ts';
 import { targetPreview } from '../outcome.ts';
 import { observe } from './observe.ts';
@@ -321,7 +322,12 @@ export async function current(
         urlHash: hash(item.url),
       };
   }
-  const decision = decide(input);
+  let decision = decide(input);
+  // The decision requests this expensive read only after the candidate, CI and preview are ready.
+  if (pr && decision.reason === 'merge_paths_unknown') {
+    input.mergePaths = await readMergePaths(rt.repo, c, pr, sha);
+    decision = decide(input);
+  }
   if (
     legacyIssue &&
     decision.reason === 'waiting_dependency' &&

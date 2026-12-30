@@ -52,6 +52,7 @@ export interface Policy {
   };
   editPolicy?: 'defaultAllow';
   allow?: string[];
+  manualMerge?: string[];
   protect: string[];
   reviewReadOnly?: string[];
   developmentReadOnly?: string[];
@@ -252,6 +253,20 @@ export function parsePolicy(raw: string): Policy {
     '허용·보호 경로를 확인하세요.',
   );
   requireThat(
+    c.manualMerge === undefined ||
+      (validList(c.manualMerge, 0) &&
+        c.manualMerge.every((p) => {
+          const path = p.replace(/\/$/, '');
+          return (
+            safePath(path) &&
+            !/[*?]/.test(path) &&
+            path.split('/').every((part) => part === part.trim())
+          );
+        })),
+    'manual_merge_config',
+    '수동 머지 대상은 정확한 파일 또는 /로 끝나는 디렉터리 경로로 지정하세요.',
+  );
+  requireThat(
     c.reviewReadOnly === undefined ||
       (validList(c.reviewReadOnly, 0) &&
         c.reviewReadOnly.every(
@@ -356,6 +371,9 @@ function withinEditRules(p: string, e: Policy['edits']) {
 
 function matchesPath(p: string) {
   return (v: string) => (v.endsWith('/') ? p.startsWith(v) : p === v);
+}
+export function requiresManualMerge(p: string, c: Policy) {
+  return c.manualMerge?.some(matchesPath(p)) ?? false;
 }
 function safeSource(p: string) {
   return (
@@ -791,7 +809,7 @@ export function summaryStatus(s: State) {
     waiting_merge:
       s.phase === 'preview'
         ? '프리뷰 대기'
-        : s.reasonCode === 'manual_merge'
+        : ['manual_merge', 'manual_merge_path', 'merge_paths_unknown'].includes(s.reasonCode ?? '')
           ? '수동 머지 대기'
           : '머지 차례 대기',
     recovering_base: '최신 기준 재검증 중',

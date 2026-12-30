@@ -385,7 +385,13 @@ export async function reconcileV3(
       // These verdicts change nothing by themselves, so one run has to record them.
       const needsUpdate =
         (d.reason === 'ci_failed' && e.status !== 'ci_failed') ||
-        (['model_profile_changed', 'merged_head_changed'].includes(d.reason) &&
+        ([
+          'model_profile_changed',
+          'merged_head_changed',
+          'manual_merge_path',
+          'merge_paths_unknown',
+          'protected_path',
+        ].includes(d.reason) &&
           e.reasonCode !== d.reason);
       if (
         !needsUpdate &&
