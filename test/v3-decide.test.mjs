@@ -244,6 +244,27 @@ test('이미 머지된 PR의 늦은 재개는 인계 이전 상태를 덮어쓰�
   o.issue.state_reason = 'not_planned';
   action(x, 'hold');
 });
+test('대조는 다른 HEAD의 머지를 확인하되 이전 승인으로 완료하지 않는다', () => {
+  const x = fixture(true);
+  const { pr, run, jobs } = x.observation.candidate;
+  const amended = 'f'.repeat(40);
+  Object.assign(pr, { merged: true, state: 'closed', merge_commit_sha: merged });
+  pr.head.sha = amended;
+  run.head_sha = amended;
+  for (const job of jobs) job.head_sha = amended;
+  x.reachable = merged;
+  x.checkpoint.execution.status = 'waiting_ci';
+  assert.equal(decide(x).reason, 'merged_head_changed');
+  x.reachable = undefined;
+  assert.equal(decide(x).reason, 'merge_evidence');
+  x.reachable = merged;
+  run.conclusion = 'failure';
+  assert.equal(decide(x).reason, 'merge_evidence');
+  run.conclusion = 'success';
+  pr.head.ref = 'other';
+  assert.equal(decide(x).reason, 'merge_evidence');
+});
+
 test('실행권이 없거나 알 수 없는 상태에서 모델 호출과 머지를 금지한다', () => {
   const x = fixture();
   x.owned = false;

@@ -489,6 +489,8 @@ async function advance(rt: Execution, stage: Stage, hooks: Hooks, book: Checkpoi
     ctx.proofs = proofs;
     const s = ctx.s;
     if (d.action === 'hold' || d.action === 'wait' || d.action === 'human') {
+      if (c && d.reason === 'merged_head_changed' && s.reasonCode !== d.reason)
+        await ctx.save('needs_human', 'completion', d.reason);
       if (c && d.reason === 'manual_merge' && (confirmed || s.reasonCode !== 'manual_merge'))
         await ctx.save('waiting_merge', 'merge', 'manual_merge');
       if (c && d.reason === 'ci_pending' && (confirmed || s.status !== 'waiting_ci'))

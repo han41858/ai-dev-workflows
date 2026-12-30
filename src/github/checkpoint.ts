@@ -137,6 +137,8 @@ const fixedReasons: Record<string, string> = {
   self_review: '후보를 작성하거나 보완한 모델이 리뷰를 맡아 승인으로 인정하지 않았습니다.',
   model_unconfirmed: '응답한 모델을 확인할 수 없어 작성자와 리뷰어가 다른지 판단하지 못했습니다.',
   strict_checks: '기준 브랜치의 최신 반영 필수 검사 보호 규칙을 확인하세요.',
+  merged_head_changed:
+    '엔진이 검증·리뷰한 후보와 다른 커밋이 머지됐습니다. 실제 머지와 이슈 상태를 확인하세요.',
   required_ci_failed: '필수 CI가 실패했습니다. 실패한 작업을 확인한 뒤 재개하세요.',
   github_unavailable: 'GitHub API 연결에 실패했습니다.',
   api_contract: 'GitHub 응답의 필수 값을 확인하지 못했습니다.',

@@ -134,6 +134,42 @@ test('수동 머지 보류와 중단은 대조로 해제할 수 없다', async (
   assert.equal(f.sent.length, 0);
 });
 
+test('사람이 변경한 HEAD의 머지는 대조에 남기고 기존 검증 증빙을 바꾸지 않는다', async (t) => {
+  const f = graph(t, 7, [], 'manual');
+  f.rt.config.dependencies = undefined;
+  await f.run();
+  const prior = await f.read();
+  const calls = f.local.modelCalls;
+  const { git } = f.local;
+  const branch = 'ai/issue-7';
+  git('checkout', '-q', branch);
+  f.local.advance();
+  const head = git('rev-parse', 'HEAD');
+  git('checkout', '-q', f.rt.config.base);
+  await f.rt.repo.call('/pulls/8/merge', 'PUT', { sha: head });
+  finish(f.local.issue);
+  const { list } = f.rt.repo;
+  f.rt.repo.list = (path, key) =>
+    path.startsWith('/issues?state=closed') ? [f.local.issue] : list(path, key);
+
+  await f.scan();
+  assert.equal(f.sent.length, 1);
+  const opts = { checkpoint: f.sent[0].checkpoint, triggerLabel: undefined, runId: 124 };
+  assert.equal((await f.run('issue', opts)).reason, 'merged_head_changed');
+  const current = await f.read();
+  assert.equal(current.execution.status, 'needs_human');
+  assert.equal(current.execution.reasonCode, 'merged_head_changed');
+  assert.deepEqual(current.evidence, prior.evidence);
+  assert.deepEqual(current.usage, prior.usage);
+  assert.match(f.local.comment.body, /다른 커밋이 머지/);
+  await f.scan();
+  await f.scan();
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.local.modelCalls, calls);
+  assert.equal(f.local.mergeCount, 1);
+  assert.equal(f.local.closeCount, 0);
+});
+
 test('누락된 프리뷰 신호는 다음 대조에서 복구하고 승인 전에는 머지하지 않는다', async (t) => {
   const f = graph(t, 7);
   f.local.issue.labels.push({ name: 'preview' });
