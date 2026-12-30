@@ -1003,3 +1003,45 @@ test('폐지된 승인 조건은 표준 호출부에서만 제거하고 임의 �
   assert.equal(readFileSync(join(root, path), 'utf8'), expected);
   assert.equal(check(root).pin, version);
 });
+
+test('표준 러너를 설치와 동기화에서 함께 전환하고 사용자 변경을 보존한다', async (t) => {
+  const { root, files } = installed(t);
+  const oldFiles = new Map(files);
+  const paths = ['ai-reconcile.yml', 'ai-compatibility.yml'].map(
+    (name) => '.github/workflows/' + name,
+  );
+  const replace = (path, body) => {
+    files.set(path, body);
+    writeFileSync(join(root, path), body);
+  };
+  for (const path of paths) {
+    const previous = files.get(path).replace('runs-on: ubuntu-slim', 'runs-on: ubuntu-24.04');
+    assert.notEqual(previous, files.get(path));
+    replace(path, previous);
+    oldFiles.set(path, previous);
+  }
+  const [path] = paths;
+  const custom = files.get(path).replace('runs-on: ubuntu-24.04', 'runs-on: ubuntu-latest');
+  replace(path, custom);
+  await assert.rejects(plan(root, files, src), { code: 'caller' });
+  assert.throws(() => install(root, version), { code: 'conflict' });
+  for (const [file, body] of files) assert.equal(readFileSync(join(root, file), 'utf8'), body);
+
+  replace(path, oldFiles.get(path));
+  assert.throws(() => check(root), { code: 'caller' });
+  const { changes } = await plan(root, files, src);
+  assert.equal(changes.size, 3);
+  assert.equal(install(root, version), 3);
+  for (const [file, body] of changes) {
+    const expected = oldFiles.get(file).replaceAll(old, version);
+    assert.equal(
+      body,
+      paths.includes(file)
+        ? expected.replace('runs-on: ubuntu-24.04', 'runs-on: ubuntu-slim')
+        : expected,
+    );
+    assert.equal(readFileSync(join(root, file), 'utf8'), body);
+  }
+  assert.equal(check(root).pin, version);
+  assert.equal(install(root, version), 0);
+});

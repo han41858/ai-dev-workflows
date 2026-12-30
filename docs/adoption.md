@@ -44,6 +44,10 @@ node scripts/adopt.ts ../project --check
 
 설치기는 현재 엔진 HEAD로 호출부 세 파일을 생성합니다. 프로젝트 정책, CI, GitHub 설정과 원격 브랜치는 변경하지 않습니다. 현재 양식과 맞지 않는 호출부는 덮어쓰지 않습니다. [선택 업데이트](updates.md)를 원하면 `--updates`를 사용합니다. 설치 diff와 권한, 보호 설정, CI가 실제 보고하는 이름을 검토하고 프로젝트의 기존 PR 절차를 거칩니다.
 
+## 호환성 검사와 대조의 러너
+
+새 표준 호출부는 호환성 검사와 후속 대조에 `ubuntu-slim`을 사용합니다. GitHub의 [단일 CPU 러너](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#single-cpu-runners)는 비특권 컨테이너입니다. 이 두 Job은 설정 확인과 GitHub API 작업만 수행합니다. 후보 개발·리뷰, 머지와 후속 처리, Docker 검증은 기존 러너를 사용합니다. 호환성 검사 8분, 대조 15분과 내부 실행 시간 제한은 유지합니다.
+
 ## 대기열 지원 확인
 
 이슈별 개발과 브랜치별 완료 Job에는 GitHub.com의 `queue: max`를 유지합니다. actionlint 1.7.12는 이 키를 인식하지 못해 공통 CI는 해당 진단만 제외합니다. 프로젝트 자체 린터가 거부하면 버전별 지원 여부를 확인하고 필수 검사와 브랜치 보호를 유지하세요.

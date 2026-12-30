@@ -118,7 +118,7 @@ function withPin(source: string, pin: string) {
 }
 // Accept only the previous stock concurrency stanza during an upgrade.
 // The full result must still match a generated template.
-export function migrateReconcile(body: string) {
+function migrateReconcile(body: string) {
   return body.replace(
     `concurrency:
   group: ai-reconcile
@@ -135,7 +135,7 @@ jobs:
   );
 }
 // Normalize only the two former stock trigger expressions during a caller upgrade.
-export function migrateDevelopment(body: string) {
+function migrateDevelopment(body: string) {
   return body
     .replace(
       "(github.event.label.name == 'ai:develop' || github.event.label.name == 'ai:develop:claude')",
@@ -147,9 +147,12 @@ export function migrateDevelopment(body: string) {
     );
 }
 
-function migrateCaller(name: string, body: string) {
-  if (name === 'ai-reconcile.yml') return migrateReconcile(body);
+// Normalize only the standard runner line. Full template comparison still rejects local edits.
+export function migrateCaller(name: string, body: string) {
   if (name === 'ai-development.yml') return migrateDevelopment(body);
+  if (name === 'ai-reconcile.yml') body = migrateReconcile(body);
+  if (name === 'ai-reconcile.yml' || name === 'ai-compatibility.yml')
+    return body.replace(/^    runs-on: ubuntu-24\.04$/m, '    runs-on: ubuntu-slim');
   return body;
 }
 
