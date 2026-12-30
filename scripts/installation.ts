@@ -118,7 +118,7 @@ function withPin(source: string, pin: string) {
 }
 // Accept only the previous stock concurrency stanza during an upgrade.
 // The full result must still match a generated template.
-export function migrateReconcile(body: string) {
+function migrateReconcile(body: string) {
   return body.replace(
     `concurrency:
   group: ai-reconcile
@@ -135,7 +135,7 @@ jobs:
   );
 }
 // Normalize only the two former stock trigger expressions during a caller upgrade.
-export function migrateDevelopment(body: string) {
+function migrateDevelopment(body: string) {
   return body
     .replace(
       "(github.event.label.name == 'ai:develop' || github.event.label.name == 'ai:develop:claude')",
@@ -147,10 +147,17 @@ export function migrateDevelopment(body: string) {
     );
 }
 
-function migrateCaller(name: string, body: string) {
-  if (name === 'ai-reconcile.yml') return migrateReconcile(body);
-  if (name === 'ai-development.yml') return migrateDevelopment(body);
+// Both stock runner lines are valid while installations still pin the previous engine.
+function migrateRunner(name: string, body: string) {
+  if (name === 'ai-reconcile.yml' || name === 'ai-compatibility.yml')
+    return body.replace(/^    runs-on: ubuntu-24\.04$/m, '    runs-on: ubuntu-slim');
   return body;
+}
+
+// Full template comparison still rejects all other local edits.
+export function migrateCaller(name: string, body: string) {
+  if (name === 'ai-development.yml') return migrateDevelopment(body);
+  return migrateRunner(name, name === 'ai-reconcile.yml' ? migrateReconcile(body) : body);
 }
 
 export function check(root: string, upgrading = false) {
@@ -159,7 +166,7 @@ export function check(root: string, upgrading = false) {
   for (const name of callers) {
     const content = readWorkflow(root, name);
     const templates = callerTemplates(name, c.image, names, c.base);
-    const current = upgrading ? migrateCaller(name, content) : content;
+    const current = upgrading ? migrateCaller(name, content) : migrateRunner(name, content);
     const normalized = current.replace(engine, (_m, ref) => {
       requireThat(isSha(ref), 'pin', '전체 커밋 SHA를 지정하세요.');
       refs.add(ref);

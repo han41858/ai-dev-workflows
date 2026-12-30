@@ -9,7 +9,7 @@ permissions:
 jobs:
   compatibility:
     name: 자동 개발 호환성
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-slim
     timeout-minutes: 8
     steps:
       - name: 설정 가져오기
