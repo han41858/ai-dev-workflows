@@ -13,14 +13,14 @@
 ## 동작
 
 1. 쓰기 권한자의 `ai:develop`은 개발과 독립 리뷰를 승인합니다. 기본 모델 프로필은 `adaptive`입니다. 후보는 자격 증명과 네트워크를 차단한 Docker에서 검사합니다.
-2. Draft PR을 열고 개발과 다른 모델이 독립 리뷰합니다. 기본 구성은 다른 공급자가, 선택 구성에서는 같은 공급자의 다른 모델이 맡습니다. [모델 프로필](docs/configuration.md#모델-프로필)에서 `balanced`, `fast`, Sol과 Astra가 병렬로 검토하는 `quality`, 반복 실패 시 전략을 한 번 상향하는 `adaptive`를 선택할 수 있습니다. 차단 지적만 한도 안에서 보완합니다.
+2. Draft PR을 열고 개발과 다른 모델이 독립 리뷰합니다. 신규 작업은 모든 프로필에서 OpenAI의 서로 다른 모델이 개발과 리뷰를 맡습니다. 기본값인 `adaptive`는 같은 실패나 차단 지적이 반복되면 상위 모델로 한 번 전환합니다. [모델 프로필](docs/configuration.md#모델-프로필)에서 `balanced`, `fast`, Sol과 Astra가 병렬로 검토하는 `quality`도 선택할 수 있습니다. 차단 지적만 한도 안에서 보완합니다.
 3. 필수 CI와 독립 리뷰를 확인합니다. `preview`가 있으면 작업 브랜치 결과물을 제공하고 사람 확인을 기다립니다. 자동 머지는 대상 브랜치별로 직렬화하고 기준 갱신 시 다시 검사합니다.
 4. 개발·CI·프리뷰 게시가 끝나거나 PR이 머지되면 [후속 작업 대조](docs/operations.md#후속-작업-대조)가 현재 이슈·PR을 확인합니다. 예약은 없으며 이벤트 누락과 장애는 수동으로 복구합니다. 머지가 확인되면 이슈의 완료 종료까지 확인합니다.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/flow-dark.svg">
-    <img src="docs/flow-light.svg" alt="개발 라벨 부여에서 개발 Job, 완료 Job, 후속 Job을 거쳐 이슈 완료 종료까지의 동작 순서도" width="760">
+    <img src="docs/flow-light.svg" alt="개발 라벨 부여에서 개발 Job, 완료 Job, 후속 Job을 거쳐 이슈 완료 종료까지의 동작 순서도. 실패나 지적이 반복되면 상위 모델로 한 번 전환하고 한도를 소진하면 사람 확인으로 멈춤" width="760">
   </picture>
 </p>
 
