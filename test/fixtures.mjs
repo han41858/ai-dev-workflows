@@ -9,12 +9,7 @@ import { hash, parsePolicy } from '../src/policy.ts';
 
 export const readConfig = (name) =>
   readFileSync('examples/' + name + '/ai-development.json', 'utf8');
-export function project(
-  t,
-  name,
-  format = 'sha1',
-  raw = JSON.stringify({ modelProfile: 'legacy', ...JSON.parse(readConfig(name)) }),
-) {
+export function project(t, name, format = 'sha1', raw = readConfig(name)) {
   const c = parsePolicy(raw);
   const dir = mkdtempSync(join(tmpdir(), 'engine-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

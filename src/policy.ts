@@ -38,7 +38,7 @@ export interface Policy {
         environment: string;
         vercel: { project: string; scope: string; publisher?: PreviewPublisher };
       };
-  modelProfile?: 'legacy' | 'balanced' | 'fast' | 'quality' | 'adaptive';
+  modelProfile?: 'balanced' | 'fast' | 'quality' | 'adaptive';
   dependencies?: { body?: boolean; githubCompletion?: boolean; previousBases?: string[] };
   edits?: {
     extensions?: string[];
@@ -110,9 +110,17 @@ function validPublisher(p?: PreviewPublisher) {
 }
 
 export function parsePolicy(raw: string): Policy {
-  const c: Policy = JSON.parse(raw);
+  const stored: Omit<Policy, 'modelProfile'> & {
+    modelProfile?: Policy['modelProfile'] | 'legacy';
+  } = JSON.parse(raw);
 
-  requireThat(c?.version === 2, 'policy_version', '설정 형식 version: 2를 확인하세요.');
+  requireThat(stored?.version === 2, 'policy_version', '설정 형식 version: 2를 확인하세요.');
+  const { modelProfile, ...settings } = stored;
+  // Accept existing installations byte for byte; they can no longer select legacy for new work.
+  const c: Policy =
+    modelProfile === 'legacy' || modelProfile === undefined
+      ? settings
+      : { ...settings, modelProfile };
   requireThat(
     /^[\w.-]+\/[\w.-]+$/.test(c.repository) &&
       typeof c.base === 'string' &&
@@ -130,9 +138,9 @@ export function parsePolicy(raw: string): Policy {
   );
   requireThat(
     c.modelProfile === undefined ||
-      ['legacy', 'balanced', 'fast', 'quality', 'adaptive'].includes(c.modelProfile),
+      ['balanced', 'fast', 'quality', 'adaptive'].includes(c.modelProfile),
     'model_profile',
-    'modelProfile에는 legacy, balanced, fast, quality 또는 adaptive를 지정하세요.',
+    'modelProfile에는 balanced, fast, quality 또는 adaptive를 지정하세요.',
   );
   const deps = c.dependencies;
   if (deps !== undefined)
