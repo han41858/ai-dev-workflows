@@ -78,8 +78,8 @@ export function profileFor(
   c: Pick<Policy, 'modelProfile'>,
   developer: Agent,
 ): AppliedProfile | undefined {
-  const profile = c.modelProfile;
-  if (!profile || profile === 'legacy' || developer !== 'codex') return;
+  const profile = c.modelProfile ?? 'adaptive';
+  if (profile === 'legacy' || developer !== 'codex') return;
   // Exclude absent slots to preserve the original balanced checkpoint digest.
   const models = profiles[profile];
   const id = hash(

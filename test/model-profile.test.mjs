@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { fixture, resign } from './v3-fixture.mjs';
+import { fixture, resign, updateCheckpoint } from './v3-fixture.mjs';
 import { readConfig } from './fixtures.mjs';
-import { parsePolicy } from '../src/policy.ts';
+import { hash, parsePolicy } from '../src/policy.ts';
 import { assignment, profileFor, activeSteps } from '../src/model/profile.ts';
 import { estimate } from '../src/model/pricing.mjs';
+import { open, seal } from '../src/repair-context.ts';
 import { createModelUsageTracker } from '../src/model/model-usage.mjs';
 
 // Simulated runs must not append model reports to the real Actions step summary.
@@ -95,6 +96,100 @@ test('modelProfile은 생략과 등록된 프로필만 허용하고 다른 값�
     {},
   ])
     assert.throws(() => parse(name), { code: 'model_profile' }, JSON.stringify(name));
+});
+
+// Old installed files can travel through engine updates byte for byte.
+const installedWithoutProfile = () =>
+  JSON.stringify({
+    ...JSON.parse(readConfig('automatic')),
+    boundaryChecks: true,
+    boundaryRuntime: { modules: '/opt/deps/node_modules', import: 'tsx' },
+  });
+
+test('프로필 없는 신규 승인은 adaptive로 실행하고 이전 경계 설정은 사용하지 않는다', async (t) => {
+  const raw = installedWithoutProfile();
+  const f = fixture(t, 'automatic', 7, raw);
+  env(t, { ANTHROPIC_API_KEY: undefined, AI_CODEX_MODEL: undefined, AI_CLAUDE_MODEL: undefined });
+  const sent = [];
+  const request = f.hooks.request;
+  f.hooks.request = (url, opts) => {
+    const body = JSON.parse(opts.body);
+    sent.push(body.model);
+    assert(!Object.hasOwn(body.text.format.schema.properties, 'boundaries'));
+    return request(url, opts);
+  };
+  const stages = [];
+  f.hooks.runner = (_, image, stage) => {
+    stages.push(stage.name);
+    return { ok: true };
+  };
+  assert.equal((await f.run()).action, 'queue_merge');
+  const c = await f.read();
+  assert.equal(c.approval.models.profile, 'adaptive');
+  assert.equal(c.approval.policy, hash(raw));
+  assert.deepEqual(sent, [sol, terra]);
+  assert.deepEqual(stages, [
+    f.rt.config.format.name,
+    ...f.rt.config.checks.map(({ name }) => name),
+  ]);
+});
+
+test('프로필이 없던 기존 승인은 같은 설정으로 재개해도 legacy를 유지한다', async (t) => {
+  const raw = installedWithoutProfile();
+  const f = fixture(t, 'automatic', 7, raw);
+  const sent = [];
+  const request = f.hooks.request;
+  f.hooks.request = (url, opts) => {
+    sent.push(JSON.parse(opts.body).model);
+    return request(url, opts);
+  };
+  // Simulate the previously installed engine selecting legacy from these same raw bytes.
+  f.rt.config.modelProfile = 'legacy';
+  f.local.respond = (dev, r) =>
+    dev
+      ? r
+      : {
+          ...r,
+          status: 'needs_human',
+          verdict: 'hold',
+          reasonDetailCode: 'insufficient_evidence',
+        };
+  await f.run();
+  const saved = await f.read();
+  assert.equal(saved.approval.models, undefined);
+  assert.equal(saved.approval.policy, hash(raw));
+  assert.equal(saved.execution.reasonCode, 'review_blocked');
+
+  const context = {
+    ...saved.request,
+    approval: saved.approval.event,
+    policy: saved.approval.policy,
+  };
+  const publicHistory = open(f.rt.key, context, 'regression', saved.execution.regressions);
+  assert(publicHistory.suites.length > 0);
+  updateCheckpoint(f, ({ execution }) => {
+    execution.reasonCode = 'boundary_unverified';
+    execution.boundaryHold = 'requirement_unclear';
+    execution.regressions = seal(f.rt.key, context, 'regression', {
+      ...publicHistory,
+      probes: [{ path: 'src/sum.mjs', entry: 'subtract', args: [], expected: 0 }],
+      open: [''],
+    });
+  });
+
+  delete f.rt.config.modelProfile;
+  f.local.respond = undefined;
+  assert.equal((await f.run('issue', { ...resume, runId: 124 })).action, 'queue_merge');
+  const resumed = await f.read();
+  assert.equal(resumed.approval.models, undefined);
+  assert.deepEqual(
+    open(f.rt.key, context, 'regression', resumed.execution.regressions),
+    publicHistory,
+  );
+  assert.equal(resumed.execution.boundaryHold, undefined);
+  assert.equal(resumed.approval.event, saved.approval.event);
+  assert.equal(resumed.approval.policy, saved.approval.policy);
+  assert.deepEqual(sent, ['test-codex', 'test-claude', 'test-claude']);
 });
 
 test('balanced는 OpenAI 키만으로 Terra 개발과 Sol 리뷰를 마친다', async (t) => {
@@ -234,11 +329,11 @@ test('후보를 쓴 모델이 리뷰 응답에 나타나면 승인하지 않는�
   assert.equal(f.local.mergeCount, 0);
 });
 
-test('Claude 단독 라벨과 기존 설정은 Actions 변수의 교차 구성을 유지한다', async (t) => {
+test('Claude 단독 라벨과 명시적 legacy는 Actions 변수의 교차 구성을 유지한다', async (t) => {
   for (const [name, profile, models, n] of [
     ['manual', 'balanced', ['test-claude', 'test-codex'], 7],
     ['automatic', 'legacy', ['test-codex', 'test-claude'], 17],
-    ['automatic', undefined, ['test-codex', 'test-claude'], 27],
+    ['manual', undefined, ['test-claude', 'test-codex'], 27],
   ]) {
     const f = fixture(t, name, n);
     f.rt.config.modelProfile = profile;
@@ -377,7 +472,7 @@ test('구형 기록은 과거 모델을 추정하지 않고 기존 교차 구성
 });
 
 test('기존 구성은 식별값이 없고 balanced는 기존 다섯 단계를 배정한다', () => {
-  assert.equal(profileFor({}, 'codex'), undefined);
+  assert.deepEqual(profileFor({}, 'codex'), profileFor({ modelProfile: 'adaptive' }, 'codex'));
   assert.equal(profileFor({ modelProfile: 'legacy' }, 'codex'), undefined);
   assert.equal(profileFor({ modelProfile: 'balanced' }, 'claude'), undefined);
   const models = profileFor({ modelProfile: 'balanced' }, 'codex');

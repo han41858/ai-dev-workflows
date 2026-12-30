@@ -12,34 +12,14 @@ after(() => {
 const path = 'src/sum.mjs',
   suite = 'test/public.test.mjs';
 const evidence = '// SEVEN_PUBLIC_CHECKS\n';
-const boundary = {
-  kind: 'probe',
-  path,
-  line: 2,
-  entry: 'subtract',
-  requirement: '뺄셈 추가',
-  args: '[3,7]',
-  expected: '-4',
-  check: '',
-};
-for (const scenario of [
-  'targeted',
-  'weaken',
-  'delete',
-  'probe',
-  'unstable',
-  'unavailable',
-  'limit',
-]) {
+for (const scenario of ['targeted', 'weaken', 'delete', 'unstable', 'unavailable', 'limit']) {
   test('직전 후보의 7건 중 2건 회귀 차단 ' + scenario, async (t) => {
     const f = fixture(t);
     f.rt.config.modelProfile = 'balanced';
-    f.rt.config.boundaryChecks = true;
     if (scenario === 'targeted') f.rt.config.checks[0].command = 'node check.mjs "$@"';
     if (scenario === 'limit') f.rt.config.limits.repairs = 1;
     let dev = 0,
-      rev = 0,
-      replay = 0;
+      rev = 0;
     const trace = [];
     f.local.respond = (isDev, r, body) => {
       if (!isDev) {
@@ -59,7 +39,6 @@ for (const scenario of [
               evidence: '타입',
             },
           ],
-          boundaries: [boundary],
         };
       }
       dev++;
@@ -74,7 +53,7 @@ for (const scenario of [
             before: 'a - b;',
             after: dev === 2 ? 'Number(a) - b; // faulty' : 'Number(a) - b;',
           },
-          ...(dev === 2 && !['probe', 'targeted'].includes(scenario)
+          ...(dev === 2 && scenario !== 'targeted'
             ? [
                 {
                   path: suite,
@@ -88,20 +67,13 @@ for (const scenario of [
     };
     f.hooks.runner = (dir, img, stage, paths) => {
       const faulty = fs.readFileSync(join(dir, path), 'utf8').includes('// faulty');
-      if (stage.name === 'boundary') {
-        replay++;
-        return { ok: true, observed: scenario === 'probe' && faulty ? 4 : -4 };
-      }
       if (
         stage.name === 'test' &&
         (scenario !== 'targeted' || paths.includes(suite)) &&
         fs.existsSync(join(dir, suite)) &&
         fs.readFileSync(join(dir, suite), 'utf8') === evidence
       ) {
-        const passed = Array.from(
-          { length: 7 },
-          (_, i) => i < 5 || !faulty || scenario === 'probe',
-        ).filter(Boolean).length;
+        const passed = Array.from({ length: 7 }, (_, i) => i < 5 || !faulty).filter(Boolean).length;
         if (dev === 2 && scenario === 'unstable')
           return { ok: false, diagnosis: 'hidden-original' };
         if (faulty && scenario === 'unavailable')
@@ -123,80 +95,11 @@ for (const scenario of [
       assert.equal(dev, 3);
       assert.equal(rev, 2);
       assert.deepEqual(trace, [true, true]);
-      assert(replay >= 2);
+      assert(c.usage.regression_checks >= 1);
       assert.equal(c.usage.check_regression, 1);
       assert(c.evidence.reviewed && c.evidence.reviewed === c.evidence.validated);
       assert.ok(c.execution.regressions);
     }
-  });
-}
-
-for (const mode of ['ci', 'base', 'grant']) {
-  test('저장한 경계 검사를 재개 후 새 후보에 적용 ' + mode, async (t) => {
-    const f = fixture(t);
-    f.rt.config.modelProfile = 'balanced';
-    f.rt.config.boundaryChecks = true;
-    let dev = 0,
-      rev = 0,
-      n = 0;
-    f.local.respond = (isDev, r) => {
-      if (!isDev) {
-        if (rev++ === 0) return { ...r, boundaries: [boundary] };
-        f.local.ci = 'pass';
-        return r;
-      }
-      if (++dev === 1) return r;
-      return {
-        ...r,
-        edits: [{ path, before: 'a - b;', after: dev === 2 ? 'a + b;' : 'Number(a) - b;' }],
-      };
-    };
-    f.hooks.runner = (d, img, stage) => {
-      if (stage.name !== 'boundary') return { ok: true };
-      return { ok: true, observed: ++n === 2 ? 4 : -4 };
-    };
-    await f.run();
-    const initial = await f.read();
-    assert(initial.execution.regressions);
-    if (mode === 'base') {
-      f.local.advance();
-      await f.run('issue', { runId: 124 });
-    } else {
-      f.local.ci = 'fail';
-      assert.equal((await f.run('followup')).reason, 'ci_failed');
-      const { head, base, pullNumber: pr } = initial.evidence;
-      const note =
-        mode === 'grant'
-          ? 'approve-ci:' +
-            JSON.stringify({
-              issue: 7,
-              head,
-              base,
-              pr,
-              source: '91/1',
-              requirement: '추가 승인 조건',
-            })
-          : '조건 확인';
-      await f.run('issue', {
-        runId: 124,
-        resume: true,
-        actor: 'maintainer',
-        ciAttempt: '91/1',
-        note,
-      });
-    }
-    const end = await f.read();
-    if (mode === 'ci') {
-      assert.equal(dev, 3);
-      assert.equal(rev, 2);
-      assert.notEqual(end.evidence.reviewed, initial.evidence.reviewed);
-      assert.equal(end.evidence.reviewed, end.evidence.validated);
-    } else {
-      assert.equal(end.execution.reasonCode, 'regression_unclear');
-      assert.equal(end.evidence.head, initial.evidence.head);
-      assert.equal(rev, 1);
-    }
-    assert(n >= 2);
   });
 }
 
@@ -206,7 +109,6 @@ test(
   async (t) => {
     const f = fixture(t);
     f.rt.config.modelProfile = 'balanced';
-    f.rt.config.boundaryChecks = true;
     f.hooks.runner = undefined;
     let dev = 0,
       rev = 0;

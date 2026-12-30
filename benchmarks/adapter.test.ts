@@ -19,7 +19,7 @@ test("합성 계획을 실행하고 익명 채점 확정 후 공개한다", asyn
     tasks: ["D01"],
     repeats: 1,
     engine: "a".repeat(64),
-    features: { boundary: "off", progressRepairs: 0, ci: "note" },
+    features: { progressRepairs: 0, ci: "note" },
     limits: {
       requests: 2,
       inputBytes: 1024,

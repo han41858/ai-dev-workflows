@@ -100,13 +100,6 @@ jobs:
         env:
           TEST_DOCKER: '1'
         run: npm run check
-      - name: 과제 207 수정 전후 대조
-        if: github.event_name == 'pull_request'
-        timeout-minutes: 5
-        run: |
-          if ! git diff --quiet HEAD^1 HEAD -- self/replay207.sh self/policy.json; then
-            bash self/replay207.sh
-          fi
       - name: 자기 개발 이미지 변경 시 게시 없이 빌드와 격리 검사
         if: github.event_name == 'pull_request'
         run: |

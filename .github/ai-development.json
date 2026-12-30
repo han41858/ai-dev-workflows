@@ -7,7 +7,6 @@
   "dependencies": {
     "body": true
   },
-  "boundaryChecks": false,
   "allow": [
     "src/",
     "test/",

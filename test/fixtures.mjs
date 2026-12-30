@@ -9,9 +9,13 @@ import { hash, parsePolicy } from '../src/policy.ts';
 
 export const readConfig = (name) =>
   readFileSync('examples/' + name + '/ai-development.json', 'utf8');
-export function project(t, name, format = 'sha1') {
-  const raw = readConfig(name),
-    c = parsePolicy(raw);
+export function project(
+  t,
+  name,
+  format = 'sha1',
+  raw = JSON.stringify({ modelProfile: 'legacy', ...JSON.parse(readConfig(name)) }),
+) {
+  const c = parsePolicy(raw);
   const dir = mkdtempSync(join(tmpdir(), 'engine-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const git = (...args) =>
@@ -220,13 +224,7 @@ export function project(t, name, format = 'sha1') {
           }
         : { status: 'pass', verdict: 'approve', summary: '기존 덧셈 유지 확인', findings: [] };
       const response = local.respond?.(dev, result, opts.body) ?? result;
-      const text = JSON.stringify(
-        !dev &&
-          (codex ? v.text.format : v.output_config.format).schema.properties.boundaries &&
-          response?.status
-          ? { boundaries: [], ...response }
-          : response,
-      );
+      const text = JSON.stringify(response);
       return Response.json(
         codex
           ? {
