@@ -15,6 +15,6 @@ Node.js 24에서 검토한 전체 커밋 SHA로 소스를 고정하고 `src/mode
 
 ## 비용 추정
 
-`estimateCost(provider, usage, rates)`에 각 시도의 숫자 사용량과 해당 모델·입력 구간의 백만 토큰당 USD 단가(input, read, write, output)를 전달합니다. 일반 입력, 캐시 읽기·쓰기, 출력을 구분합니다. OpenAI의 추론은 출력에 포함하며 캐시 쓰기와 읽기의 중복 범위가 불확실하면 추정을 보류합니다. Anthropic의 write는 사용한 캐시 기간에 맞는 단가를 전달합니다. [xAI Responses](https://docs.grok.com/developers/rest-api-reference/inference/responses)의 출력과 추론은 별도로 합산하고 보고된 총량과 대조합니다.
+`estimateCost(provider, usage, rates)`에 각 시도의 숫자 사용량과 해당 모델·입력 구간의 백만 토큰당 USD 단가(input, read, write, output)를 전달합니다. 일반 입력, 캐시 읽기·쓰기, 출력을 구분합니다. OpenAI의 추론은 출력에 포함합니다. 읽기와 중복되지 않는 30분·12시간 쓰기 토큰의 합계가 확인되면 각각 입력 단가의 1.25배·2.5배를 적용합니다. Anthropic은 단일 쓰기 단가 `write`를 전달할 수 있고, 5분·1시간 쓰기를 구분할 때는 `write`와 `writeLong`을 전달합니다. 기간별 토큰을 확인하지 못하면 비용은 미확인입니다. [xAI Responses](https://docs.grok.com/developers/rest-api-reference/inference/responses)의 출력과 추론은 별도로 합산하고 보고된 총량과 대조합니다.
 
 사용량·단가 누락 또는 합계 불일치로 undefined가 반환되면 비용 미확인으로 남깁니다. 예산에서 0으로 처리하지 않습니다. 도구 비용, 월별 한도와 동시 실행 간 예약·정산은 호출부에서 관리합니다. 추정치는 공급자의 실제 청구액과 구분합니다.
