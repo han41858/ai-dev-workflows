@@ -269,13 +269,7 @@ test('관측 · 무관한 라벨의 삭제된 작업자는 무시하고 보류 �
   const label = { name: 'bug' };
   data['/issues/7/events'].push({ id: 77, event: 'unlabeled', label, actor: null });
   assert.equal((await read()).kind, 'observed');
-  for (const name of [
-    'ai:develop:claude',
-    'ai:sequential',
-    'preview',
-    'ai:manual-merge',
-    'ai:stop',
-  ]) {
+  for (const name of ['ai:develop', 'ai:sequential', 'preview', 'ai:manual-merge', 'ai:stop']) {
     label.name = name;
     assert.equal((await read()).kind, 'partial');
   }

@@ -14,7 +14,7 @@ import {
   type Config,
 } from "./core.ts";
 import type { MockAdapter } from "./adapter.ts";
-import { metrics, paired } from "./metrics.ts";
+import { metrics } from "./metrics.ts";
 
 export async function benchmarkCLI(adapter: MockAdapter, args: string[]) {
   const [op, file, root, other] = args;
@@ -74,12 +74,6 @@ export async function benchmarkCLI(adapter: MockAdapter, args: string[]) {
       const diff = changes(prior, plan);
       const past = journal(root, prior, key);
       const old = past.reveal(past.committed());
-      const comparable =
-        diff.every((k) => k === "features") &&
-        c.features.boundary !== "off" &&
-        prior.config.features.boundary === "off" &&
-        c.features.progressRepairs === prior.config.features.progressRepairs &&
-        c.features.ci === prior.config.features.ci;
       output({
         mode: "mock",
         changes: diff,
@@ -97,7 +91,6 @@ export async function benchmarkCLI(adapter: MockAdapter, args: string[]) {
         },
         before: metrics(old),
         after: metrics(rows),
-        boundaryDelta: comparable ? paired(old, rows) : null,
       });
     }
   }

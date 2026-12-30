@@ -75,7 +75,7 @@ async function main() {
   const labeled =
     env.GITHUB_EVENT_NAME === 'issues' &&
     event.action === 'labeled' &&
-    ['ai:develop', 'ai:develop:claude'].includes(event.label?.name);
+    event.label?.name === 'ai:develop';
   requireThat(
     released || labeled || env.GITHUB_EVENT_NAME === 'workflow_dispatch',
     'event',

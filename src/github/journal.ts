@@ -198,7 +198,10 @@ export function display(s: State, limits?: Limits) {
     repairSummary(s.counts, limits) +
     adaptiveSummary(s.models, s, s.counts) +
     (actors.length
-      ? '\n\n모델 구성 ' + (s.models?.profile ?? 'legacy') + ' · ' + actors.join(' · ')
+      ? '\n\n모델 구성 ' +
+        (s.models?.profile ?? (s.developer === 'claude' ? 'Claude 개발·Codex 리뷰' : 'legacy')) +
+        ' · ' +
+        actors.join(' · ')
       : '') +
     (s.failureKind ? '\n\n오류 분류 · ' + s.failureKind : '') +
     (s.comparison

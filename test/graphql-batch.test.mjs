@@ -109,7 +109,7 @@ test('묶음을 확인할 수 없고 REST 여력이 부족하면 대량 개별 �
   const { result } = await w.scan();
   assert.equal(result.code, 'github_rate_limit');
   assert.equal(result.retryAt, Math.floor(w.reset / 1000) * 1000);
-  assert.equal(w.rest.length, 5);
+  assert.equal(w.rest.length, 3);
   assert.equal(w.dispatched.length, 0);
 });
 
@@ -119,7 +119,8 @@ test('REST 여력을 모르면 진행 이슈와 연결 PR을 대량 개별 조�
     issues: (w) => (w.errors = w.unknown = true),
     'issues, later': (w) => {
       w.errors = true;
-      w.onRest = () => (w.unknown = w.rest.length >= 5);
+      // Workflow history and the two lists for the single approval label.
+      w.onRest = () => (w.unknown = w.rest.length >= 3);
     },
     pulls: (w) => {
       w.pullNode = () => null;
@@ -131,7 +132,7 @@ test('REST 여력을 모르면 진행 이슈와 연결 PR을 대량 개별 조�
     assert.equal((await w.scan()).result.code, 'completion_unverified', name);
     assert.equal(bulkReads(w), 0, name);
     assert.equal(w.dispatched.length, 0, name);
-    assert.ok(w.rest.length <= 5, name + ' ' + w.rest.length);
+    assert.ok(w.rest.length <= 3, name + ' ' + w.rest.length);
   }
   // Nothing falls back here, so missing headers alone stop nothing.
   const w = await world(t);

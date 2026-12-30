@@ -73,13 +73,8 @@ const profiles: Record<AppliedProfile['profile'], Routes> = {
 export const activeSteps = (models?: AppliedProfile) =>
   steps.filter((step) => step !== 'second_review' || models?.profile === 'quality');
 
-// The Claude label keeps its own pair whatever the profile says.
-export function profileFor(
-  c: Pick<Policy, 'modelProfile'>,
-  developer: Agent,
-): AppliedProfile | undefined {
-  const profile = c.modelProfile;
-  if (!profile || profile === 'legacy' || developer !== 'codex') return;
+export function profileFor(c: Pick<Policy, 'modelProfile'>): AppliedProfile {
+  const profile = c.modelProfile ?? 'adaptive';
   // Exclude absent slots to preserve the original balanced checkpoint digest.
   const models = profiles[profile];
   const id = hash(

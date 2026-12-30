@@ -118,7 +118,6 @@ async function dependency<T>(read: Promise<T>) {
 }
 const guardedLabels = new Set([
   'ai:develop',
-  'ai:develop:claude',
   'ai:sequential',
   'ai:stop',
   'preview',

@@ -38,7 +38,7 @@ export interface Policy {
         environment: string;
         vercel: { project: string; scope: string; publisher?: PreviewPublisher };
       };
-  modelProfile?: 'legacy' | 'balanced' | 'fast' | 'quality' | 'adaptive';
+  modelProfile?: 'balanced' | 'fast' | 'quality' | 'adaptive';
   dependencies?: { body?: boolean; githubCompletion?: boolean; previousBases?: string[] };
   edits?: {
     extensions?: string[];
@@ -54,8 +54,6 @@ export interface Policy {
   protect: string[];
   reviewReadOnly?: string[];
   developmentReadOnly?: string[];
-  boundaryChecks?: boolean;
-  boundaryRuntime?: { modules: string; import?: string; files?: string[] };
   image: string;
   format: Stage;
   checks: Stage[];
@@ -112,9 +110,17 @@ function validPublisher(p?: PreviewPublisher) {
 }
 
 export function parsePolicy(raw: string): Policy {
-  const c: Policy = JSON.parse(raw);
+  const stored: Omit<Policy, 'modelProfile'> & {
+    modelProfile?: Policy['modelProfile'] | 'legacy';
+  } = JSON.parse(raw);
 
-  requireThat(c?.version === 2, 'policy_version', '설정 형식 version: 2를 확인하세요.');
+  requireThat(stored?.version === 2, 'policy_version', '설정 형식 version: 2를 확인하세요.');
+  const { modelProfile, ...settings } = stored;
+  // Accept existing installations byte for byte; they can no longer select legacy for new work.
+  const c: Policy =
+    modelProfile === 'legacy' || modelProfile === undefined
+      ? settings
+      : { ...settings, modelProfile };
   requireThat(
     /^[\w.-]+\/[\w.-]+$/.test(c.repository) &&
       typeof c.base === 'string' &&
@@ -132,9 +138,9 @@ export function parsePolicy(raw: string): Policy {
   );
   requireThat(
     c.modelProfile === undefined ||
-      ['legacy', 'balanced', 'fast', 'quality', 'adaptive'].includes(c.modelProfile),
+      ['balanced', 'fast', 'quality', 'adaptive'].includes(c.modelProfile),
     'model_profile',
-    'modelProfile에는 legacy, balanced, fast, quality 또는 adaptive를 지정하세요.',
+    'modelProfile에는 balanced, fast, quality 또는 adaptive를 지정하세요.',
   );
   const deps = c.dependencies;
   if (deps !== undefined)
@@ -232,43 +238,6 @@ export function parsePolicy(raw: string): Policy {
       [...c.allow, ...c.protect].every((x) => safePath(x.replace(/\/$/, ''))),
     'paths',
     '허용·보호 경로를 확인하세요.',
-  );
-  requireThat(
-    c.boundaryChecks === undefined || typeof c.boundaryChecks === 'boolean',
-    'boundary_checks',
-    'boundaryChecks에는 true 또는 false를 지정하세요.',
-  );
-  const runtime = c.boundaryRuntime;
-  // The approved policy alone names the dependency directory, the preloaded package and the
-  // project files. Each value is later placed in a fixed command, so its characters are restricted.
-  requireThat(
-    runtime === undefined ||
-      (!!runtime &&
-        typeof runtime === 'object' &&
-        !Array.isArray(runtime) &&
-        Object.keys(runtime).every((k) => ['modules', 'import', 'files'].includes(k)) &&
-        typeof runtime.modules === 'string' &&
-        runtime.modules.length <= 200 &&
-        /^(\/[A-Za-z0-9_][A-Za-z0-9._-]*)+\/node_modules$/.test(runtime.modules) &&
-        (runtime.import === undefined ||
-          (typeof runtime.import === 'string' &&
-            runtime.import.length <= 100 &&
-            /^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(\/[A-Za-z0-9_][A-Za-z0-9._-]*)*$/.test(
-              runtime.import,
-            ))) &&
-        (runtime.files === undefined ||
-          (validList(runtime.files, 0) &&
-            runtime.files.length <= 20 &&
-            runtime.files.every(
-              (p: string) =>
-                safeSource(p) &&
-                !/[*?]/.test(p) &&
-                !p.startsWith('.probe.') &&
-                // A file the model may edit could redirect the loader or an alias.
-                !!editDenial(p, c),
-            )))),
-    'boundary_runtime',
-    'boundaryRuntime의 modules, import, files를 확인하세요.',
   );
   requireThat(
     c.reviewReadOnly === undefined ||
@@ -441,8 +410,6 @@ export interface State {
   phase: string;
   reasonCode?: string;
   reasonDetailCode?: ReasonDetailCode;
-  // Why a boundary check ended without a verdict: one of the fixed codes, never free text.
-  boundaryHold?: string;
   reason?: string;
   developer: Agent;
   model?: string;
@@ -464,7 +431,6 @@ export interface State {
   lastFinding?: string;
   ciScopeHold?: string;
   ciGrant?: ReturnType<typeof import('./repair-context.ts').grant>;
-  boundaryProof?: { head: string; base: string; checks: number; failures: number; covered: number };
   regressions?: string;
   priorReview?: string;
   comparison?: {
@@ -691,26 +657,6 @@ export function repairSummary(counts: State['counts'], limits?: Policy['limits']
     ' · 수동 CI 보완 ' +
     (counts.manual_ci ?? 0) +
     '/1회 (별도)' +
-    (counts.boundary_checks || counts.boundary_evidence
-      ? ' · 경계 검사 ' +
-        (counts.boundary_checks ?? 0) +
-        '회 / 실패 ' +
-        (counts.boundary_failures ?? 0) +
-        '회 / ' +
-        (counts.boundary_unsupported ? '실행 불가 ' + counts.boundary_unsupported + '회 / ' : '') +
-        (counts.boundary_environment ? '환경 장애 ' + counts.boundary_environment + '회 / ' : '') +
-        (counts.boundary_unclear ? '판단 보류 ' + counts.boundary_unclear + '건 / ' : '') +
-        (counts.boundary_project ? '프로젝트 환경 ' + counts.boundary_project + '회 / ' : '') +
-        (counts.boundary_evidence
-          ? '기존 테스트 실행 ' +
-            counts.boundary_evidence +
-            '회(인정 ' +
-            (counts.boundary_covered ?? 0) +
-            '건) / '
-          : '') +
-        counts.boundary_ms +
-        'ms / 추가 모델 호출 0회'
-      : '') +
     (counts.manual_ci_scope ? ' · 범위 보류 후 명시 승인 1/1회' : '')
   );
 }

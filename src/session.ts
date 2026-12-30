@@ -77,7 +77,6 @@ export abstract class Session {
       delete this.s.failureKind;
       this.s.reasonCode = reasonCode;
       delete this.s.reasonDetailCode;
-      delete this.s.boundaryHold;
       if (reason) this.s.reason = reason;
       else delete this.s.reason;
     }
@@ -151,10 +150,7 @@ export abstract class Session {
     const label = developmentLabel(issue);
     const grant = label && (await approval(repo, issue, label));
     requireThat(
-      s.scope === scope(issue) &&
-        grant &&
-        grant.id === s.approval &&
-        s.developer === (label === 'ai:develop' ? 'codex' : 'claude'),
+      s.scope === scope(issue) && grant && grant.id === s.approval && s.developer === 'codex',
       'scope_changed',
       '요청 또는 승인 범위가 변경됐습니다.',
     );

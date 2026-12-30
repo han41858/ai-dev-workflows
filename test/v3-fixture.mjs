@@ -3,8 +3,8 @@ import { project } from './fixtures.mjs';
 import { runV3 } from '../src/pipeline.ts';
 import { CheckpointJournal } from '../src/github/checkpoint.ts';
 
-export function fixture(t, name = 'automatic', n = 7) {
-  const { rt, local, hooks } = project(t, name);
+export function fixture(t, name = 'automatic', n = 7, raw) {
+  const { rt, local, hooks } = project(t, name, undefined, raw);
   const api = rt.repo,
     call = api.call;
   rt.issue = local.issue.number = n;
@@ -90,15 +90,22 @@ export function fixture(t, name = 'automatic', n = 7) {
   return { rt, local, run, read, hooks, events };
 }
 
-// Re-signs the record as an engine with another roster would have left it.
-export function resign(f, id) {
+// Update a signed fixture as an older engine would have left it.
+export function updateCheckpoint(f, update) {
   const [head, rest] = f.local.comment.body.split('-ai-state:');
   const [raw, tail] = rest.split(' -->');
   const blob = JSON.parse(Buffer.from(raw, 'base64').toString());
-  const old = blob.engine.approval.models.id;
-  blob.engine.approval.models.id = id;
+  const result = update(blob.engine);
   blob.signature = createHmac('sha256', f.rt.key).update(JSON.stringify(blob.engine)).digest('hex');
   const next = Buffer.from(JSON.stringify(blob)).toString('base64');
   f.local.comment.body = head + '-ai-state:' + next + ' -->' + tail;
-  return old;
+  return result;
+}
+
+export function resign(f, id) {
+  return updateCheckpoint(f, ({ approval }) => {
+    const old = approval.models.id;
+    approval.models.id = id;
+    return old;
+  });
 }

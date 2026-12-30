@@ -287,9 +287,9 @@ for (const [label, bad, type, reason] of [
     f.hooks.runner = () => (checks++, { ok: true, ms: 1 });
     const request = f.hooks.request;
     f.hooks.request = async (...args) => {
-      await request(...args);
+      const response = await (await request(...args)).json();
       return Response.json({
-        status: 'completed',
+        ...response,
         output: [{ type: 'message', content: [{ type: 'output_text', text: raw(bad) }] }],
       });
     };
@@ -555,6 +555,7 @@ test('교정 응답이 출력 한도에서 잘리면 편집 수를 추정하지 
     const r = await request(...args);
     if (++calls === 1) return r;
     return Response.json({
+      ...(await r.json()),
       status: 'incomplete',
       incomplete_details: { reason: 'max_output_tokens' },
       output: [{ type: 'message', content: [{ type: 'output_text', text: raw(invalid) }] }],

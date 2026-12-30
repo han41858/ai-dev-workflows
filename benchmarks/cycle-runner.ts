@@ -86,6 +86,10 @@ export async function runCycle(
   features: Config["features"] | undefined,
   adapter: CycleAdapter,
 ) {
+  assert(
+    !features?.boundary || features.boundary === "off",
+    "use the recorded engine for retired checks",
+  );
   const { problem, evaluate, hash, safeUsage, price, image } = adapter;
   const requirement = adapter.requirement(id);
   const { Development } = await load("development");
@@ -107,7 +111,6 @@ export async function runCycle(
   );
   const config = {
     limits,
-    boundaryChecks: features?.boundary === "node",
     allow: input.allowedPaths,
     protect: input.protectedPaths,
     reviewReadOnly: input.protectedPaths,

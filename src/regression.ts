@@ -1,10 +1,7 @@
-import { isDeepStrictEqual } from 'node:util';
 import * as fs from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
-import { exercise, type Probe } from './boundary.ts';
 import { approved, open, seal } from './repair-context.ts';
-import { boundaryHolds } from './boundary-reasons.ts';
 import { allowed, hash, Halt, proof, requireThat, type Policy, type State } from './policy.ts';
 import { regularFiles } from './tree.ts';
 import { docker, type Runner, type Snapshot } from './workspace.ts';
@@ -12,13 +9,9 @@ import { docker, type Runner, type Snapshot } from './workspace.ts';
 type History = {
   scope: string;
   suites: { head: string; digest: string }[];
-  probes: Probe[];
-  // Conditions a review of an earlier candidate declared without a usable check, by digest of
-  // function and input. '' stands for one that names neither, which only a person can settle.
-  open?: string[];
 };
 function history(s: State, key: string): History {
-  if (!s.regressions) return { scope: s.scope, suites: [], probes: [] };
+  if (!s.regressions) return { scope: s.scope, suites: [] };
   const h = open<History>(key, s, 'regression', s.regressions);
   requireThat(h.scope === s.scope, 'scope_changed', '기존 검사 승인 범위를 확인하세요.');
   return h;
@@ -39,14 +32,7 @@ function suite(dir: string, c: Policy) {
   );
   return { paths, digest };
 }
-export function remember(
-  s: State,
-  key: string,
-  c: Policy,
-  work: Snapshot,
-  required: Probe[],
-  review: { open?: string[]; answered?: string[]; passed?: boolean } = {},
-) {
+export function remember(s: State, key: string, c: Policy, work: Snapshot) {
   requireThat(
     s.head && s.base && s.validated === proof(s.base, s.head),
     'candidate_changed',
@@ -56,36 +42,12 @@ export function remember(
   const { paths, digest } = suite(work.dir, c);
   if (paths.length && !h.suites.some((x) => x.digest === digest))
     h.suites.push({ head: s.head, digest });
-  for (const probe of required) {
-    const old = h.probes.find(
-      (p) =>
-        p.path === probe.path &&
-        p.entry === probe.entry &&
-        JSON.stringify(p.args) === JSON.stringify(probe.args),
-    );
-    if (old)
-      requireThat(
-        isDeepStrictEqual(old.expected, probe.expected),
-        'regression_unclear',
-        '기대값이 바뀌어 계약 확인이 필요합니다.',
-      );
-    else h.probes.push(probe);
+  if (!h.suites.length) {
+    delete s.regressions;
+    return;
   }
-  // Only the same function and input answers a condition. Another input does not, however many
-  // of them pass, and neither does repairing another defect or a review that says nothing.
-  const answered = new Set(review.answered);
-  const left = [...new Set([...(h.open ?? []), ...(review.open ?? [])])].filter(
-    (id) => !id || !answered.has(id),
-  );
-  // Beyond the stored limit the conditions are no longer told apart.
-  if (left.length) h.open = left.length > 12 ? [''] : left;
-  else delete h.open;
-  if (h.open && review.passed)
-    throw Object.assign(new Halt('boundary_unverified', boundaryHolds.condition_unresolved), {
-      detail: 'condition_unresolved',
-    });
-  if (!h.suites.length && !h.probes.length && !h.open) return;
-  const data = seal(key, s, 'regression', h);
+  // Older engines iterate probes when replaying a candidate after a rollback.
+  const data = seal(key, s, 'regression', { scope: h.scope, suites: h.suites, probes: [] });
   requireThat(
     data.length <= 10000,
     'regression_capacity',
@@ -104,7 +66,7 @@ export function replay(
   runner: Runner = docker,
   base = s.base,
 ) {
-  if (!s.regressions) return [];
+  if (!s.regressions) return;
   const h = history(s, key);
   const grant = approved(key, s);
   const current = suite(candidate, c);
@@ -162,34 +124,10 @@ export function replay(
       }
     });
   }
-  // Run every stored condition. A reproduced regression must reach the repair even when
-  // another condition cannot run on this candidate.
-  let broken = false;
-  let unavailable: unknown;
-  for (const p of h.probes) {
-    try {
-      if (!exercise(candidate, c, s, p, runner)) broken = true;
-    } catch (error) {
-      if (
-        !(error instanceof Halt) ||
-        !['validation_timeout', 'validation_unavailable'].includes(error.code)
-      )
-        throw error;
-      unavailable ??= error;
-    }
-  }
-  if (broken) failed();
-  if (unavailable) throw unavailable;
-  return h.probes;
 }
 
-// Keep the sealed test history out of model prompts. Replay is authoritative even
-// if only a subset of the public entry points fits into the handoff.
+// Keep the sealed test history out of model prompts.
 export function preservation(s: State, key: string) {
   const h = history(s, key);
-  return {
-    publicSuites: h.suites.length,
-    probes: h.probes.length,
-    entries: [...new Set(h.probes.map((p) => p.path + '#' + p.entry))].slice(0, 12),
-  };
+  return { publicSuites: h.suites.length };
 }

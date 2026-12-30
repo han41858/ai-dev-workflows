@@ -32,7 +32,6 @@ import {
 } from '../policy.ts';
 import { publicModelText } from '../review-report.ts';
 import { holdMessage, reasonDetail } from '../model/hold.ts';
-import { boundaryDetail, boundaryReason } from '../boundary-reasons.ts';
 import { authorPattern, modelId, steps } from '../model/profile.ts';
 import {
   editDiagnostics,
@@ -59,13 +58,11 @@ type Snapshot = {
     | 'phase'
     | 'reasonCode'
     | 'reasonDetailCode'
-    | 'boundaryHold'
     | 'failureKind'
     | 'lastRepair'
     | 'lastFinding'
     | 'ciScopeHold'
     | 'ciGrant'
-    | 'boundaryProof'
     | 'regressions'
     | 'priorReview'
     | 'comparison'
@@ -117,7 +114,7 @@ const fixedReasons: Record<string, string> = {
   validation_timeout: '격리 검증 제한 시간을 초과했습니다.',
   regression_unclear: '변경된 계약·기준과 과거 검사 근거를 확인하세요.',
   regression_capacity: '누적 검사 근거 저장 한도를 확인하세요.',
-  boundary_unverified: '경계 조건의 계약·실행 환경 또는 검사 근거를 확인하세요.',
+  boundary_unverified: '이전 엔진의 별도 검사에서 보류된 후보입니다. 독립 리뷰를 다시 요청하세요.',
   validation_unavailable: '격리 검증 환경을 실행할 수 없습니다.',
   format_scope: '포매터가 변경 대상 외 파일을 수정했습니다.',
   repeated_validation: '같은 검증 실패가 반복되어 자동 보완을 중단했습니다.',
@@ -339,11 +336,6 @@ function project(s: State): Snapshot {
     reasonCode === 'developer_blocked' || reasonCode === 'review_blocked'
       ? reasonDetail(s.reasonDetailCode)
       : undefined;
-  // Kept only with the reasons a boundary check ends in, and only as a known code.
-  const boundaryHold =
-    reasonCode === 'boundary_unverified' || reasonCode === 'validation_unavailable'
-      ? boundaryDetail({ detail: s.boundaryHold })
-      : undefined;
   if (s.failureKind !== undefined) valid(failureKinds.has(s.failureKind));
   const lastRepair = validRepair(s.lastRepair);
   if (s.ciScopeHold !== undefined)
@@ -382,16 +374,6 @@ function project(s: State): Snapshot {
     );
   }
   if (s.lastFinding !== undefined) valid(/^[a-f0-9]{64}$/.test(s.lastFinding));
-  if (s.boundaryProof) {
-    const { head, base, checks, failures, covered } = s.boundaryProof;
-    valid(
-      isSha(head) &&
-        isSha(base) &&
-        [checks, failures, covered].every((n) => Number.isSafeInteger(n) && n >= 0) &&
-        failures <= checks &&
-        Object.keys(s.boundaryProof).length === 5,
-    );
-  }
   if (s.regressions !== undefined) valid(/^[a-zA-Z0-9_-]{40,10000}$/.test(s.regressions));
   if (s.priorReview !== undefined) valid(/^[a-zA-Z0-9_-]{40,40000}$/.test(s.priorReview));
   const compared = s.comparison;
@@ -427,13 +409,11 @@ function project(s: State): Snapshot {
       phase,
       reasonCode,
       reasonDetailCode,
-      boundaryHold,
       failureKind: interrupted(status) ? s.failureKind : undefined,
       lastRepair,
       lastFinding: s.lastFinding,
       ciScopeHold: s.ciScopeHold,
       ciGrant: s.ciGrant,
-      boundaryProof: s.boundaryProof,
       regressions: s.regressions,
       priorReview: s.priorReview,
       comparison: s.comparison,
@@ -526,7 +506,6 @@ function next(previous: Checkpoint | undefined, s: State): Checkpoint {
 function displayState(c: Checkpoint): State {
   const { request, approval, execution, evidence, usage } = c;
   const { reasonCode, reasonDetailCode } = execution;
-  const boundary = boundaryReason(execution.boundaryHold);
   const reason =
     execution.reservation && reasonCode === 'operation_uncertain'
       ? '동작 결과를 확인하지 못했습니다. 예약과 사용량을 보존합니다. 예약 ID `' +
@@ -539,7 +518,6 @@ function displayState(c: Checkpoint): State {
           : [limitMessage(reasonCode, execution.phase, c.limit), resultErrorMessage(c.resultError)]
               .filter(Boolean)
               .join(' · 교정하지 못한 응답 · ') ||
-            boundary ||
             (reasonCode ? fixedReasons[reasonCode] : undefined);
   const { preview, ...candidate } = evidence;
   return {
@@ -844,7 +822,6 @@ export class CheckpointJournal extends CommentStore {
     e.status = 'needs_human';
     e.reasonCode = 'operation_uncertain';
     delete e.reasonDetailCode;
-    delete e.boundaryHold;
     e.updatedAt = new Date().toISOString();
     await this.#persist(c, rt.config.limits);
   }

@@ -200,10 +200,10 @@ export function decide(x: Input) {
   const label = developmentLabel(issue);
   const grant = label && granted(o.events, label, writers);
   if (!grant || (!record && x.trigger !== grant)) return hold('unapproved');
-  const developer = label === 'ai:develop' ? 'codex' : 'claude';
+  const developer = 'codex';
   Object.assign(target, { developer, approval: grant });
   if (a && (a.event !== grant || a.developer !== developer)) return hold('approval_changed');
-  otherModels = !!a?.models && a.models.id !== profileFor(c, developer)?.id;
+  otherModels = !!a?.models && a.models.id !== profileFor(c).id;
   const terminal =
     e?.status === 'completed' && issue.state === 'closed' && issue.state_reason === 'completed';
   if (a && a.policy !== x.policy && !terminal) return human('policy_changed');
@@ -394,7 +394,7 @@ export function decide(x: Input) {
     )
       return human('resume_required');
     if (
-      left < requiredRepairRequests(a ? a.models : profileFor(c, developer)) ||
+      left < requiredRepairRequests(a ? a.models : profileFor(c)) ||
       (!extra && runs >= c.limits.attempts)
     )
       return human('budget_exhausted');

@@ -29,9 +29,8 @@ test('adaptive 승인과 실행 전략 분리, 전환 후에도 작성자 검사
   const c = parsePolicy(
     JSON.stringify({ ...JSON.parse(readConfig('automatic')), modelProfile: 'adaptive' }),
   );
-  const models = profileFor(c, 'codex');
-  assert.notEqual(models.id, profileFor({ modelProfile: 'fast' }, 'codex').id);
-  assert.equal(profileFor(c, 'claude'), undefined);
+  const models = profileFor(c);
+  assert.notEqual(models.id, profileFor({ modelProfile: 'fast' }).id);
   const s = { models, developer: 'codex', authors: ['codex:' + sol] };
   const route = () => activeSteps(models).map((step) => assignment(s, step).model);
   assert.deepEqual(route(), [sol, sol, terra, luna, sol]);

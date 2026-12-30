@@ -79,9 +79,6 @@ export function metrics(rows: Result[]) {
         const d = (r: Result) => r.evidence.detail;
         const count = (k: string) => filter((r) => d(r)[k] === true).length;
         const units = (k: string) => sum(all.map((r) => Number(d(r)[k] ?? 0)));
-        const independent = filter((r) => d(r).independent);
-        const observed = filter((r) => d(r).control && r.evidence.executed);
-        const fallbacks = filter((r) => d(r).fallback);
         const escalation =
           participant === "adaptive" ? filter((r) => !d(r).control).length : 0;
         const review = count("review") === n;
@@ -185,34 +182,6 @@ export function metrics(rows: Result[]) {
             recovered: recovered(),
             handoff: recovered("handoff"),
             rebuild: recovered("rebuild"),
-            boundary: {
-              executable: rate(
-                independent.filter((r) => r.evidence.executed).length,
-                independent.length,
-              ),
-              detection: rate(
-                observed.filter((r) => d(r).mutant === "defect").length,
-                filter((r) => d(r).control).length,
-              ),
-              falseBlock: rate(
-                observed.filter((r) => d(r).normal === "defect").length,
-                filter((r) => d(r).control).length,
-              ),
-              reuse: rate(
-                filter((r) => d(r).existing && r.evidence.executed).length,
-                count("existing"),
-              ),
-              fallback: rate(
-                fallbacks.filter((r) => r.evidence.executed).length,
-                fallbacks.length,
-              ),
-              unsupported: rate(count("unsupported"), n),
-              unnecessary: rate(
-                up.filter((r) => d(r).unsupported).length,
-                escalation,
-              ),
-              ms: units("boundaryMs"),
-            },
             review: {
               components,
               subtotal,
@@ -240,28 +209,4 @@ function countEvidence(rows: Result[], key: "executed" | "approved") {
     rows.filter((r) => r.evidence[key]).length,
     rows.filter((r) => r.evidence[key] !== null).length,
   );
-}
-export function paired(base: Result[], next: Result[]) {
-  const id = (r: Result) => JSON.stringify([r.task, r.participant, r.repeat]);
-  const old = new Map(base.map((r) => [id(r), r]));
-  assert.equal(old.size, base.length);
-  assert.equal(next.length, base.length);
-  return next.map((r) => {
-    const a = old.get(id(r));
-    assert(a, "unmatched condition");
-    old.delete(id(r));
-    const x = cost(a),
-      y = cost(r);
-    return {
-      task: r.task,
-      participant: r.participant,
-      repeat: r.repeat,
-      deltaMs: r.ms - a.ms,
-      boundaryMs:
-        Number(r.evidence.detail.boundaryMs ?? 0) -
-        Number(a.evidence.detail.boundaryMs ?? 0),
-      deltaRequests: r.calls.length - a.calls.length,
-      deltaNanoUSD: x === null || y === null ? null : y - x,
-    };
-  });
 }

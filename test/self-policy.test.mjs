@@ -24,7 +24,6 @@ test('자기 개발은 고정 실행 환경을 유지하고 엔진 소스와 기
     'test/self-policy.test.mjs',
     'test/safety.test.mjs',
     'test/adoption.test.mjs',
-    'test/boundary-runtime.test.mjs',
     'docs/operations.md',
     'README.md',
     'docs/model-runtime.md',
@@ -61,7 +60,7 @@ test('자기 개발은 고정 실행 환경을 유지하고 엔진 소스와 기
   ])
     assert(!allowed(p, c), p);
   assert.equal(c.modelProfile, 'adaptive');
-  assert(c.sequential && !c.preview && !c.boundaryChecks);
+  assert(c.sequential && !c.preview);
   assert.deepEqual(
     [c.limits.requests, c.limits.repairs, c.limits.stageRepairs, c.limits.progressRepairs],
     [160, 6, 3, 1],

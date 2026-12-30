@@ -33,7 +33,8 @@ export type Config = {
   taskRepeats?: Record<string, number>;
   engine: string;
   features: {
-    boundary: "off" | "node" | "project";
+    /** Only retained to verify the hashes of previously recorded plans. */
+    boundary?: "off" | "node" | "project";
     progressRepairs: number;
     ci: "note" | "approved";
   };
@@ -114,9 +115,14 @@ export function compile(input: Config, material: string) {
         (["review45", "review48"].includes(c.suite) &&
           c.scoring === c.suite + "-verified")),
   );
-  exact(c.features, "boundary progressRepairs ci");
+  exact(
+    c.features,
+    "progressRepairs ci" +
+      (Object.hasOwn(c.features, "boundary") ? " boundary" : ""),
+  );
   assert(
-    ["off", "node", "project"].includes(c.features.boundary) &&
+    (c.features.boundary === undefined ||
+      ["off", "node", "project"].includes(c.features.boundary)) &&
       ["note", "approved"].includes(c.features.ci),
   );
   number(c.features.progressRepairs, 2);
@@ -144,7 +150,7 @@ export function compile(input: Config, material: string) {
     );
   else
     assert.deepEqual(c.features, {
-      boundary: "off",
+      ...(c.features.boundary === "off" ? { boundary: "off" } : {}),
       progressRepairs: 0,
       ci: "note",
     });
@@ -361,6 +367,10 @@ export function journal(root: string, plan: Plan, key: Buffer) {
     return sample;
   };
   async function run(adapter: (slot: Slot) => Promise<Sample>) {
+    assert(
+      !c.features.boundary || c.features.boundary === "off",
+      "use the recorded engine for retired checks",
+    );
     verify();
     for (const slot of p.slots) {
       const id = token(slot);

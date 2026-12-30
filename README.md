@@ -12,7 +12,7 @@
 
 ## 동작
 
-1. 쓰기 권한자의 `ai:develop`은 Codex 개발, `ai:develop:claude`는 Claude 개발을 승인합니다. 함께 있으면 Codex가 우선합니다. 후보는 자격 증명과 네트워크를 차단한 Docker에서 검사합니다.
+1. 쓰기 권한자의 `ai:develop`은 개발과 독립 리뷰를 승인합니다. 기본 모델 프로필은 `adaptive`입니다. 후보는 자격 증명과 네트워크를 차단한 Docker에서 검사합니다.
 2. Draft PR을 열고 개발과 다른 모델이 독립 리뷰합니다. 기본 구성은 다른 공급자가, 선택 구성에서는 같은 공급자의 다른 모델이 맡습니다. [모델 프로필](docs/configuration.md#모델-프로필)에서 `balanced`, `fast`, Sol과 Astra가 병렬로 검토하는 `quality`, 반복 실패 시 전략을 한 번 상향하는 `adaptive`를 선택할 수 있습니다. 차단 지적만 한도 안에서 보완합니다.
 3. 필수 CI와 독립 리뷰를 확인합니다. `preview`가 있으면 작업 브랜치 결과물을 제공하고 사람 확인을 기다립니다. 자동 머지는 대상 브랜치별로 직렬화하고 기준 갱신 시 다시 검사합니다.
 4. 개발·CI·프리뷰 게시가 끝나거나 PR이 머지되면 [후속 작업 대조](docs/operations.md#후속-작업-대조)가 현재 이슈·PR을 확인합니다. 예약은 없으며 이벤트 누락과 장애는 수동으로 복구합니다. 머지가 확인되면 이슈의 완료 종료까지 확인합니다.
@@ -28,7 +28,7 @@
 
 - [도입과 권한 설정](docs/adoption.md) · [설정 참고](docs/configuration.md) · [운영](docs/operations.md) · [장애 대응](docs/troubleshooting.md) · [버전 갱신과 복귀](docs/updates.md) · [공통 동기화](docs/sync.md)
 - 엔진 기여자용 [검토 지침](docs/engine-review.md) · [v3 설계 제안](docs/v3-design.md) · [엔진 교체와 수동 처리](docs/v3-transition.md)
-- [수동 머지 예제](examples/manual/ai-development.json)는 `ai:manual-merge`와 `ai:develop:claude`를 함께 사용하는 시나리오입니다. [자동 머지 예제](examples/automatic/ai-development.json)는 `ai:develop`을 사용합니다. 두 예제 모두 실제 역할과 보류 여부는 이슈 라벨로 결정합니다.
+- [수동 머지 예제](examples/manual/ai-development.json)는 `ai:manual-merge`와 `ai:develop`을 함께 사용하는 시나리오입니다. [자동 머지 예제](examples/automatic/ai-development.json)는 `ai:develop`을 사용합니다. 두 예제 모두 실제 역할과 보류 여부는 이슈 라벨로 결정합니다.
 - 자동화 코드는 이 저장소에서 관리합니다. 소비 저장소에는 프로젝트 정책과 CI, [호출부](templates)만 둡니다.
 
 ## 개발

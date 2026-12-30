@@ -5,9 +5,8 @@ import { project } from './fixtures.mjs';
 import { parsePolicy } from '../src/policy.ts';
 
 for (const format of ['sha1', 'sha256']) {
-  test(format + ' · 두 승인 중 Codex 우선, 별도 머지 승인 없이 종료', async (t) => {
+  test(format + ' · Codex 승인으로 별도 머지 승인 없이 종료', async (t) => {
     const { local, rt, hooks } = project(t, 'automatic', format);
-    local.issue.labels.unshift({ name: 'ai:develop:claude' });
     hooks.runner = () => ({ ok: true });
     const s = await run(rt, 'develop', hooks);
     assert.equal(s.developer, 'codex');
@@ -16,18 +15,6 @@ for (const format of ['sha1', 'sha256']) {
     assert.equal(local.closeCount, 1);
   });
 }
-test('Claude 단독 승인과 실행 중 승인 교체', async (t) => {
-  const { local, rt, hooks } = project(t, 'automatic');
-  local.issue.labels = [{ name: 'ai:develop:claude' }];
-  rt.triggerLabel = 'ai:develop:claude';
-  hooks.runner = () => ({ ok: true });
-  const s = await run(rt, 'develop', hooks);
-  assert.equal(s.developer, 'claude');
-  assert.equal(s.status, 'waiting_merge');
-  local.issue.labels.push({ name: 'ai:develop' });
-  assert.equal((await run(rt, 'complete', hooks)).reasonCode, 'scope_changed');
-  assert.equal(local.mergeCount, 0);
-});
 test('이전 설정을 자동 머지로 승격하지 않는다', (t) => {
   const { rt } = project(t, 'automatic');
   assert.throws(() => parsePolicy(JSON.stringify({ ...rt.config, version: 1 })));
@@ -172,11 +159,10 @@ test('미승인 작업은 보류 해제로 시작하지 않고 수동 보류만 
 
 test('상태 없는 기존 승인에는 수동 재개·재실행·다른 라벨로 개발을 시작하지 않는다', async (t) => {
   const { rt, local, hooks } = project(t, 'automatic');
-  local.issue.labels.push({ name: 'ai:develop:claude' });
   for (const options of [
     { triggerLabel: undefined, resume: true },
     { triggerLabel: 'ai:develop', attempt: 2, resume: false },
-    { triggerLabel: 'ai:develop:claude', attempt: 1 },
+    { triggerLabel: 'bug', attempt: 1 },
   ]) {
     assert.equal(await run({ ...rt, ...options }, 'develop', hooks), undefined);
   }

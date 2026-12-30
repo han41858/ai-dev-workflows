@@ -773,20 +773,9 @@ export function has(issue: Json, name: string) {
   requireThat(Array.isArray(issue.labels), 'api_contract', '이슈 라벨을 확인할 수 없습니다.');
   return issue.labels.some((l: Json) => l.name === name);
 }
-export const labels = [
-  'ai:develop',
-  'ai:develop:claude',
-  'ai:sequential',
-  'preview',
-  'ai:manual-merge',
-  'ai:stop',
-];
+export const labels = ['ai:develop', 'ai:sequential', 'preview', 'ai:manual-merge', 'ai:stop'];
 export function developmentLabel(issue: Json) {
-  return has(issue, 'ai:develop')
-    ? 'ai:develop'
-    : has(issue, 'ai:develop:claude')
-      ? 'ai:develop:claude'
-      : undefined;
+  return has(issue, 'ai:develop') ? 'ai:develop' : undefined;
 }
 export async function approval(api: GitHub, issue: Json, label: string) {
   if (!has(issue, label)) return;
