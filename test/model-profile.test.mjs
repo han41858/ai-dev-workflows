@@ -420,17 +420,24 @@ test('단계별 요약은 재시도·실패·시간과 확인된 비용을 한 �
   );
   tracker.record(row('development', terra, tokens(1000000 / 10, 0, 0, 1000), { attempt: 2 }));
   tracker.record(row('review', sol, tokens(1000, 0, 500, 100)));
+  tracker.record(row('review', sol, tokens(1000, 0, 500, 100), { agent: 'openai' }));
+  tracker.record(row('review', sol, tokens(1000, 0, 500, 100), { agent: 'xai' }));
+  tracker.record(row('review', sol, tokens(1000, undefined, 0, 100)));
+  tracker.record(row('review', sol, tokens(1000, 0, 0, 100)));
   const text = tracker.summary();
+  assert.match(text, /\| 추정 비용 \| OpenAI 캐시 쓰기 관측·비용 미확인 \|/);
   assert.match(
     text,
-    /최초 개발 · 요청 gpt-6\.1-terra · 응답 미확인 \| 1 \| 0 \| 0 \| 1 \| 1\.5 \| 미확인 \|/,
+    /최초 개발 · 요청 gpt-6\.1-terra · 응답 미확인 \| 1 \| 0 \| 0 \| 1 \| 1\.5 \| 미확인 \| 0 \|/,
   );
   assert.match(
     text,
-    /최초 개발 · 요청 gpt-6\.1-terra · 응답 gpt-6\.1-terra \| 1 \| 1 \| 1 \| 0 \| 1\.5 \| \$0\.105000 \|/,
+    /최초 개발 · 요청 gpt-6\.1-terra · 응답 gpt-6\.1-terra \| 1 \| 1 \| 1 \| 0 \| 1\.5 \| \$0\.105000 \| 0 \|/,
   );
-  // A cache write leaves the cost unknown rather than zero.
-  assert.match(text, /독립 리뷰 .* \| 1 \| 0 \| 1 \| 0 \| 1\.5 \| 미확인 \|/);
+  assert.match(
+    text,
+    /독립 리뷰 .* \| 5 \| 0 \| 5 \| 0 \| 7\.5 \| \$0\.003000 \(1\/5건만 확인\) \| 2 \|/,
+  );
   assert.doesNotMatch(text, /리뷰 반영/);
 });
 
