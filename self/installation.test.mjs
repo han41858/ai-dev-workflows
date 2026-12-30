@@ -22,8 +22,8 @@ const files = ['ai-development', 'ai-reconcile', 'ai-compatibility'].map(
 );
 const config = '.github/ai-development.json';
 const repo = 'han41858/ai-dev-workflows';
-function verify(root, upgrading = false) {
-  const result = check(root, upgrading);
+function verify(root) {
+  const result = check(root);
   assert.equal(result.pin, pin);
   assert.deepEqual(JSON.parse(read(join(root, config))), configuration(result.config.image));
   const development = read(join(root, files[0]));
@@ -31,7 +31,7 @@ function verify(root, upgrading = false) {
   assert.equal(result.config.repository, repo);
   assert.equal(result.config.base, 'main');
   assert.deepEqual(result.config.ci, { workflow: 'ci.yml', jobs: ['엔진 및 회귀 테스트'] });
-  if (!upgrading) execFileSync(process.execPath, ['scripts/adopt.ts', root, '--check']);
+  execFileSync(process.execPath, ['scripts/adopt.ts', root, '--check']);
 }
 test('현재 CI 계약과 전체 SHA를 사용한 임시 설치 및 변조 거부', (t) => {
   assert.match(pin, /^[a-f0-9]{64}$/);
@@ -65,5 +65,5 @@ test('현재 CI 계약과 전체 SHA를 사용한 임시 설치 및 변조 거�
 test('실제 호출부는 구성과 함께 설치되고 승인된 엔진을 유지한다', (t) => {
   const installed = [config, ...files].filter((p) => existsSync(p));
   if (!installed.length) return t.skip('실제 호출부 설치 전');
-  verify('.', true);
+  verify('.');
 });
