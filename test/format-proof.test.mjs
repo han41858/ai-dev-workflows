@@ -187,3 +187,27 @@ test('일반적인 .gitignore는 명령에 명시한 폭을 지우지 않는다'
   assert.equal(file.printWidth, 100);
   assert.equal(file.ignored, null);
 });
+
+test('포맷 도구와 정형 스크립트는 호출만 식별하고 규칙이나 CI 결과는 추정하지 않는다', async (t) => {
+  for (const [command, expected] of [
+    ['eslint --fix "$@"', 'eslint --fix'],
+    ['rustfmt --check "$@"', 'rustfmt --check'],
+    ['npm run format:changed -- "$@"', 'npm run format:changed'],
+    ['node scripts/format.mjs "$@"', 'node project format script'],
+    ['eslint --fix "$@" && echo hidden-token', null],
+  ]) {
+    const f = setup(t, command);
+    assert.equal((await f.run()).action, 'queue_merge');
+    const evidence = f.requests[0];
+    assert.equal(evidence.format.command, expected);
+    assert.equal(evidence.format.files[0].printWidth, null);
+    assert.equal(evidence.format.files[0].ignored, null);
+    assert.deepEqual(evidence.postSubmissionCI, {
+      workflow: f.rt.config.ci.workflow,
+      requiredJobs: f.rt.config.ci.jobs,
+      evidence: 'separate',
+    });
+    assert.match(evidence.instructions, /파일·요구사항별 검증 범위는 추정하지/);
+    assert.doesNotMatch(JSON.stringify(evidence.format), /hidden-token/);
+  }
+});

@@ -317,7 +317,11 @@ function fingerprint(path: string) {
   const a = fs.lstatSync(path);
   return createHash('sha256').update(fs.readFileSync(path)).update(String(a.mode)).digest('hex');
 }
-export type Runner = typeof docker;
+export type ValidationScope =
+  'format' | 'candidate' | 'baseline' | 'regression' | 'regression_baseline';
+export type Runner = (
+  ...args: [...Parameters<typeof docker>, scope?: ValidationScope]
+) => ReturnType<typeof docker>;
 
 function checkFailure(name: string, result: ReturnType<Runner>) {
   return Object.assign(new Halt('check_' + name, result.diagnosis), {
@@ -352,7 +356,7 @@ export function validate(
     const fingerprints = new Map(files(candidate).map((p) => [p, fingerprint(join(candidate, p))]));
     const evidence = onFormat && formatRun(candidate, changed, fingerprints, c, previous);
     if (changed.length) {
-      const check = runner(candidate, c.image, c.format, changed, true);
+      const check = runner(candidate, c.image, c.format, changed, true, 'format');
       if (!check.ok) throw checkFailure(c.format.name, check);
     }
     const paths = files(candidate);
@@ -379,9 +383,9 @@ export function validate(
       final.set(p, data);
     }
     for (const check of c.checks) {
-      const result = runner(candidate, c.image, check, changed);
+      const result = runner(candidate, c.image, check, changed, false, 'candidate');
       if (result.ok) continue;
-      const baseline = runner(baseDir, c.image, check, changed);
+      const baseline = runner(baseDir, c.image, check, changed, false, 'baseline');
       if (!baseline.ok)
         throw new Halt('baseline_failed', check.name + ' 기준 검사도 실패했습니다.');
       throw checkFailure(check.name, result);

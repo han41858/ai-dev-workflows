@@ -108,11 +108,11 @@ export function replay(
         }
         for (const stage of stages) {
           s.counts.regression_checks = (s.counts.regression_checks ?? 0) + 1;
-          if (!runner(overlay, c.image, stage, previous.paths).ok) {
+          if (!runner(overlay, c.image, stage, previous.paths, false, 'regression').ok) {
             // A broken or flaky historical suite cannot establish a new regression.
             s.counts.regression_checks++;
             requireThat(
-              runner(old, c.image, stage, previous.paths).ok,
+              runner(old, c.image, stage, previous.paths, false, 'regression_baseline').ok,
               'regression_unclear',
               '이전 후보의 검사도 실패했습니다.',
             );

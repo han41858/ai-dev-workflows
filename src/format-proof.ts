@@ -3,7 +3,7 @@ import { dirname, join, matchesGlob, relative, basename } from 'node:path';
 import { allowed, hash, safePath, type Policy } from './policy.ts';
 
 // Only literal invocations are described. Never run config code or echo arbitrary shell text.
-function command(s: string) {
+function prettierCommand(s: string) {
   const m =
     /^(?:npx |\.\/node_modules\/\.bin\/)?prettier ((?:--(?:write|check|print-width(?:=| )[1-9]\d{0,4}|config(?:=| )[a-zA-Z0-9._/-]+) )+)"\$@"$/.exec(
       s,
@@ -77,7 +77,7 @@ export function formatRun(
   c: Policy,
   previous: string[] = [],
 ): FormatRun {
-  const cmd = command(c.format.command);
+  const cmd = prettierCommand(c.format.command);
   const cache = new Map<string, unknown>();
   function configAt(path: string) {
     if (!safePath(path) || !all.has(path)) return;
@@ -159,7 +159,21 @@ export function formatRun(
   };
 }
 export const formatGuide =
-  'candidateValidation.format은 해당 base와 head 검증에서 실행한 포맷 단계입니다. targeted는 이번 명령에 전달한 경로인지 표시하며 개별 파일 처리 성공을 보증하지 않습니다. printWidth는 설정상 권장 폭이며 ignored가 null이면 파일 제외 여부와 실제 적용은 미확인입니다. 미확인 설정은 80자 등 임의의 기본값으로 가정하지 마세요. 서식 차단에는 실제 적용 규칙과 위반 근거가 필요합니다. 선호는 권고로 남기고 기능 결함과 별도 명시 규칙 위반은 독립적으로 검사하세요.';
+  'candidateValidation.format은 해당 base와 head 검증에서 실행한 포맷 단계입니다. targeted는 이번 명령에 전달한 경로인지 표시하며 개별 파일 처리 성공을 보증하지 않습니다. command는 정책에 등록된 정형 명령을 식별한 값입니다. 프로젝트 스크립트의 내부 도구와 ESLint·rustfmt의 적용 규칙은 이 정보로 판단하지 마세요. printWidth는 설정상 권장 폭이며 ignored가 null이면 파일 제외 여부와 실제 적용은 미확인입니다. 미확인 설정은 80자 등 임의의 기본값으로 가정하지 마세요. 서식 차단에는 실제 적용 규칙과 위반 근거가 필요합니다. 선호는 권고로 남기고 기능 결함과 별도 명시 규칙 위반은 독립적으로 검사하세요.';
+// Identify the outer command only. A wrapper's implementation or tool rules are unknown.
+function formatCommand(command: string) {
+  const prettier = prettierCommand(command);
+  if (prettier) return prettier.tool;
+  const linter = /^(?:npx |\.\/node_modules\/\.bin\/)?eslint( --fix)? "\$@"$/.exec(command);
+  if (linter) return linter[1] ? 'eslint --fix' : 'eslint';
+  const rust = /^rustfmt( --check)? "\$@"$/.exec(command);
+  if (rust) return rust[1] ? 'rustfmt --check' : 'rustfmt';
+  const script = /^npm run ((?:fmt|format)(?:[:_-][a-z0-9_-]{1,24})?) -- "\$@"$/.exec(command);
+  if (script) return 'npm run ' + script[1];
+  if (/^node (?:\.\/)?(?:scripts\/)?(?:format|fmt)\.(?:mjs|cjs|js|ts) "\$@"$/.test(command))
+    return 'node project format script';
+  return null;
+}
 export function describeFormat(c: Policy, run: FormatRun | undefined, paths: string[]) {
   const names = new Map(paths.map((p) => [hash(p), p]));
   const files =
@@ -168,7 +182,7 @@ export function describeFormat(c: Policy, run: FormatRun | undefined, paths: str
     ) ?? [];
   return {
     name: c.format.name,
-    command: command(c.format.command)?.tool ?? null,
+    command: formatCommand(c.format.command),
     result: !run ? 'unknown' : run.skipped || !run.total ? 'skipped' : 'passed',
     files,
     omitted: run ? paths.length - files.length : undefined,
