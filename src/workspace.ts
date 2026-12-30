@@ -417,7 +417,7 @@ export class Snapshot {
       this.gitDir,
     ]);
   }
-  git(args: string[], input?: string, network = false) {
+  git(args: string[], input?: string, network = false, onConflict?: (output: string) => void) {
     try {
       return execFileSync('git', ['--git-dir=' + this.gitDir, '--work-tree=' + this.dir, ...args], {
         cwd: this.dir,
@@ -445,7 +445,16 @@ export class Snapshot {
             : {}),
         },
       });
-    } catch {
+    } catch (error) {
+      if (
+        onConflict &&
+        error instanceof Error &&
+        'status' in error &&
+        error.status === 1 &&
+        'stdout' in error &&
+        typeof error.stdout === 'string'
+      )
+        onConflict(error.stdout);
       throw new Halt('git_failed', 'Git 작업 결과와 작업 브랜치를 확인하세요.');
     }
   }
@@ -494,12 +503,21 @@ export class Snapshot {
     this.git(['read-tree', tree]);
     this.git(['checkout-index', '--all', '--force']);
   }
-  mergeTree(head: string, base: string) {
-    try {
-      return this.git(['merge-tree', '--write-tree', head, base]).trim();
-    } catch {
-      throw new Halt('base_conflict', '기준 변경 충돌을 확인하세요.');
-    }
+  mergeTree(head: string, base: string, onConflict?: (paths: string[]) => void) {
+    return this.git(
+      ['merge-tree', '--write-tree', '--name-only', '-z', head, base],
+      undefined,
+      false,
+      (output) => {
+        const fields = output.split('\0');
+        const end = fields.indexOf('', 1);
+        if (!isSha(fields[0]) || end === -1) return;
+        onConflict?.([...new Set(fields.slice(1, end))]);
+        throw new Halt('base_conflict', '기준 변경 충돌을 확인하세요.');
+      },
+    )
+      .split('\0', 1)[0]
+      .trim();
   }
   tree(changes: Changes) {
     for (const [p, data] of changes) {
