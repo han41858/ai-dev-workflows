@@ -68,3 +68,74 @@ test("리뷰 보완 뒤에도 최초 검사 통과를 유지한다", async (t) =
   assert.equal(result.first, true);
   assert.equal(result.repairs, 1);
 });
+
+test("실제 사이클 실행기가 후보를 벤치마크 평가기에 전달한다", async () => {
+  const { runCycle } = await import("./cycle-runner.ts");
+  const { hash } = await import("../src/policy.ts");
+  const path = "src/sum.mjs";
+  const before = "export const sum = (a, b) => a - b;\n";
+  const after = "export const sum = (a, b) => a + b;\n";
+  const edits = [{ path, before, after }];
+  const files = { [path]: before };
+  const task = {
+    baseSha: hash(before),
+    input: {
+      files,
+      title: "합계 수정",
+      body: "두 정수를 더합니다.",
+      projectRules: "기존 테스트를 유지합니다.",
+      editRules: "합계 함수만 수정합니다.",
+      allowedPaths: [path],
+      protectedPaths: [],
+    },
+    fixture: { base: files, public: "" },
+  };
+  const diff = "합계 함수 수정";
+  const evaluations = [];
+  const result = await runCycle(
+    "fixture",
+    "fast",
+    () => assert.fail("복원된 후보는 모델을 호출하지 않습니다."),
+    {
+      edits,
+      diff,
+      review: {
+        status: "pass",
+        verdict: "approve",
+        summary: "통과",
+        findings: [],
+      },
+    },
+    (name) => import(`../src/${name}.ts`),
+    { edits: 5 },
+    undefined,
+    {
+      problem: () => task,
+      evaluate: (candidateTask, candidateEdits) => {
+        assert.equal(candidateTask, task);
+        evaluations.push(candidateEdits);
+        const pass = { code: "pass", pass: 1, tests: 1 };
+        return {
+          reason: "success",
+          diagnosis: "",
+          diff,
+          run: {
+            formatted: { [path]: after },
+            acceptance: pass,
+            regression: pass,
+          },
+        };
+      },
+      hash,
+      safeUsage: () => null,
+      price: () => null,
+      image: "benchmark-test-image",
+      requirement: () => undefined,
+    },
+  );
+
+  assert.deepEqual(evaluations, [edits]);
+  assert.equal(result.card.reason, "success");
+  assert.equal(result.card.success, true);
+  assert.equal(result.calls, 0);
+});

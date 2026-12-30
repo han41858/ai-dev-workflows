@@ -7,6 +7,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { parsePolicy, requireThat, hash, Halt, positive } from './policy.ts';
 import { GitHub } from './github/client.ts';
 import { runV3 } from './pipeline.ts';
+import { validationTimings } from './validation-timing.ts';
 import { decisionReason, reconcileSignal, reconcileV3 } from './reconcile.ts';
 
 const env = process.env;
@@ -19,6 +20,7 @@ const summary = (body: string) => {
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, body + '\n');
 };
 const counts = new HttpCounts();
+const validation = validationTimings();
 const trace = new EngineTrace(
   Number(env.GITHUB_RUN_ID),
   Number(env.GITHUB_RUN_ATTEMPT),
@@ -184,6 +186,7 @@ async function main() {
       abandon,
     },
     first ? 'issue' : stage === 'v3-merge' ? 'merge' : 'followup',
+    { measureValidation: validation.measure },
   );
   if (env.GITHUB_OUTPUT)
     appendFileSync(env.GITHUB_OUTPUT, 'ready=' + (d.action === 'queue_merge') + '\n');
@@ -210,4 +213,20 @@ main()
   .finally(() => {
     console.log(JSON.stringify(counts.summary()));
     summary(trace.summary());
+    const timings = validation.measurements();
+    if (timings.length) {
+      console.log(JSON.stringify({ event: 'validation_timing', stages: timings }));
+      summary(
+        [
+          '### 격리 검사 단계별 소요 시간',
+          '',
+          '| 구분 | 검사 | 실행 | 실패 | 합계(ms) |',
+          '| --- | --- | ---: | ---: | ---: |',
+          ...timings.map(
+            ({ scope, name, runs, failures, ms }) =>
+              `| ${scope} | ${name} | ${runs} | ${failures} | ${ms} |`,
+          ),
+        ].join('\n'),
+      );
+    }
   });

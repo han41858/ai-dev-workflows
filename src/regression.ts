@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { approved, open, seal } from './repair-context.ts';
 import { allowed, hash, Halt, proof, requireThat, type Policy, type State } from './policy.ts';
 import { regularFiles } from './tree.ts';
+import { withoutValidationTiming } from './validation-timing.ts';
 import { docker, type Runner, type Snapshot } from './workspace.ts';
 
 type History = {
@@ -65,6 +66,7 @@ export function replay(
   candidate: string,
   runner: Runner = docker,
   base = s.base,
+  measure = withoutValidationTiming,
 ) {
   if (!s.regressions) return;
   const h = history(s, key);
@@ -108,11 +110,15 @@ export function replay(
         }
         for (const stage of stages) {
           s.counts.regression_checks = (s.counts.regression_checks ?? 0) + 1;
-          if (!runner(overlay, c.image, stage, previous.paths).ok) {
+          if (
+            !measure('regression', stage, () => runner(overlay, c.image, stage, previous.paths)).ok
+          ) {
             // A broken or flaky historical suite cannot establish a new regression.
             s.counts.regression_checks++;
             requireThat(
-              runner(old, c.image, stage, previous.paths).ok,
+              measure('regression_baseline', stage, () =>
+                runner(old, c.image, stage, previous.paths),
+              ).ok,
               'regression_unclear',
               '이전 후보의 검사도 실패했습니다.',
             );
