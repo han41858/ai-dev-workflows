@@ -355,6 +355,9 @@ export class Development {
                 : '')
             : build(config.limits.edits) +
               (config.developmentReadOnly?.length ? '\n' + readOnlyGuide : '')) +
+          (config.editPolicy === 'defaultAllow'
+            ? '\neditPolicy가 defaultAllow이면 일반 경로의 파일을 수정하거나 생성할 수 있습니다. 내장 보호, protectedPaths와 조회 전용 목록은 우선 적용되며 도구의 경로 제한을 따르세요.'
+            : '') +
           (rebuild
             ? '\n승인된 원본에서 독립적으로 다시 구현하세요. 직전 후보의 공개 검사와 경계 조건을 보존하고 계약과 충돌하면 needs_human으로 보류하세요.'
             : phase === 'revision'
@@ -367,6 +370,7 @@ export class Development {
           body: issue.body,
           projectRules: rules,
           allowedPaths: config.allow,
+          editPolicy: config.editPolicy,
           protectedPaths: config.protect,
           reviewReadOnly: candidate ? config.reviewReadOnly : undefined,
           developmentReadOnly:
