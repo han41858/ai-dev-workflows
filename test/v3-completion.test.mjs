@@ -22,7 +22,9 @@ function setup(t, f = handoverFixture()) {
   t.mock.timers.enable({ apis: ['Date'], now: now - 600000 });
   Object.assign(f.prev, { policy, parentOrder: order });
 
-  const { list } = f.api;
+  const { list, call } = f.api;
+  f.api.call = async (path, ...args) =>
+    path.startsWith('/contents/.github/ai-handovers/') ? null : call(path, ...args);
   let rows = [];
   f.api.list = async (path) =>
     path === '/issues/17/comments' ? structuredClone(rows) : list(path);
@@ -211,4 +213,42 @@ test('진행 중인 선행은 중단 이력 오류 대신 완료 대기를 표�
   f.prev.status = 'developing';
   await f.save();
   assert.match((await f.check()).reason, /엔진 완료를 기다리고/);
+});
+
+test('보호된 기준의 개별 인계 기록은 지정된 HEAD와 머지 커밋만 인정한다', async (t) => {
+  const f = setup(t);
+  f.policy.dependencies.githubCompletion = false;
+  await f.save();
+  const call = f.api.call;
+  const entry = {
+    issue: 17,
+    pr: f.engine.number,
+    previousHead: f.prev.head,
+    head: f.engine.head.sha,
+    mergedSha: f.engine.merge_commit_sha,
+  };
+  let approved = false;
+  f.api.call = async (path, ...args) => {
+    if (!path.startsWith('/contents/.github/ai-handovers/')) return call(path, ...args);
+    assert.equal(path, '/contents/.github/ai-handovers/17.json?ref=' + (await f.api.head('main')));
+    return approved
+      ? {
+          type: 'file',
+          encoding: 'base64',
+          content: Buffer.from(JSON.stringify(entry)).toString('base64'),
+        }
+      : null;
+  };
+  assert.equal((await f.check()).allowed, false);
+  approved = true;
+  await completionOnly(f, 'handover');
+  const { head, mergedSha } = entry;
+  entry.head = entry.previousHead;
+  assert.equal((await f.check()).allowed, false);
+  entry.head = head;
+  entry.mergedSha = entry.previousHead;
+  assert.equal((await f.check()).allowed, false);
+  entry.mergedSha = mergedSha;
+  f.jobs[0].conclusion = 'failure';
+  assert.equal((await f.check()).allowed, false);
 });

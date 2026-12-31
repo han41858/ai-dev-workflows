@@ -266,6 +266,8 @@ export type CompletionRecord = Pick<
   | 'mergedSha'
 >;
 
+export type HandoverTarget = { head: string; mergedSha: string };
+
 export type ChildEvidence<T extends CompletionRecord> =
   | { source: 'engine'; record: T }
   | { source: 'handover' | 'direct' | 'github'; record?: T }
@@ -280,6 +282,7 @@ export async function assessCompletion<T extends CompletionRecord>(
   order: string | undefined,
   githubCompletion: boolean,
   predecessor: T | undefined,
+  handover?: HandoverTarget,
 ): Promise<ChildEvidence<T>> {
   const wait = (detail: string): ChildEvidence<T> => ({
     source: undefined,
@@ -291,7 +294,7 @@ export async function assessCompletion<T extends CompletionRecord>(
     return wait('stopped 상태는 수동 인계 대상에 포함되지 않습니다.');
   if (
     predecessor?.status !== 'completed' &&
-    (!githubCompletion ||
+    ((!githubCompletion && !handover) ||
       // Read-only parent verifiers may expose only the signed completion APIs.
       typeof repo.closingPulls !== 'function' ||
       typeof repo.head !== 'function' ||
@@ -322,7 +325,11 @@ export async function assessCompletion<T extends CompletionRecord>(
     if (predecessor?.pullNumber) {
       const prior = await repo.call('/pulls/' + predecessor.pullNumber);
       if (prior.merged === true) {
-        if (!(await manualHandover(repo, config, prevIssue, predecessor, prior)))
+        if (
+          (handover &&
+            (prior.head?.sha !== handover.head || prior.merge_commit_sha !== handover.mergedSha)) ||
+          !(await manualHandover(repo, config, prevIssue, predecessor, prior))
+        )
           return wait(
             '엔진 PR #' +
               predecessor.pullNumber +
@@ -341,7 +348,7 @@ export async function assessCompletion<T extends CompletionRecord>(
             '의 인계 머지 또는 별도 PR을 위한 미머지 종료를 확인하세요.',
         );
     }
-    if (!(await completedOnGitHub(repo, config, prevIssue, predecessor)))
+    if (!githubCompletion || !(await completedOnGitHub(repo, config, prevIssue, predecessor)))
       return wait(
         predecessor
           ? '중단 후 이슈를 종료한 별도 PR의 기준 브랜치 머지를 확인할 수 없습니다.'

@@ -1,13 +1,53 @@
-import { assessCompletion, type CompletionRecord } from '../dependencies.ts';
+import { assessCompletion, type CompletionRecord, type HandoverTarget } from '../dependencies.ts';
 import { CheckpointJournal } from '../github/checkpoint.ts';
 import { has, type GitHub } from '../github/client.ts';
-import { Halt, isSha, positive, requireThat, type Policy } from '../policy.ts';
+import { allowed, Halt, isSha, positive, requireThat, type Policy } from '../policy.ts';
 
 type Use = 'dependency' | 'close_parent';
 type Result =
   | { source: 'engine' | 'handover' | 'direct' | 'github'; allowed: boolean }
   | { source: undefined; allowed: false; reason: string };
 const wait = (reason: string): Result => ({ source: undefined, allowed: false, reason });
+
+// A protected main-branch record can name one exact handover without changing the
+// approval-bound project policy or enabling completion by separate PRs.
+async function approvedHandover(
+  repo: GitHub,
+  config: Policy,
+  issue: number,
+  record: CompletionRecord,
+): Promise<HandoverTarget | undefined> {
+  if (
+    typeof repo.head !== 'function' ||
+    !positive(record.pullNumber) ||
+    !isSha(record.head) ||
+    record.pending ||
+    record.mergedSha ||
+    !['needs_human', 'failed', 'ci_failed'].includes(record.status)
+  )
+    return;
+  const path = '.github/ai-handovers/' + issue + '.json';
+  if (allowed(path, config)) return;
+  const base = await repo.head(config.base);
+  if (!isSha(base)) return;
+  const file = await repo.call('/contents/' + path + '?ref=' + base, 'GET', undefined, true);
+  if (file?.type !== 'file' || file.encoding !== 'base64' || typeof file.content !== 'string')
+    return;
+  try {
+    const data = JSON.parse(Buffer.from(file.content, 'base64').toString('utf8'));
+    if (
+      data?.issue === issue &&
+      data.pr === record.pullNumber &&
+      data.previousHead === record.head &&
+      isSha(data.head) &&
+      data.head !== record.head &&
+      isSha(data.mergedSha)
+    )
+      return { head: data.head, mergedSha: data.mergedSha };
+  } catch {
+    // Unparseable optional approval cannot attest a handover.
+  }
+}
 
 // Only evaluate this child's contribution to the requested check. No caller
 // receives the old head, review, approval, or a resumable state.
@@ -85,14 +125,18 @@ export async function completion(
       record.head = stop.head;
     }
   }
+  const githubCompletion = config.dependencies?.githubCompletion === true;
+  const handover =
+    !githubCompletion && record ? await approvedHandover(repo, config, issue, record) : undefined;
   const result = await assessCompletion(
     repo,
     config,
     policy,
     issue,
     order,
-    config.dependencies?.githubCompletion === true,
+    githubCompletion,
     record,
+    handover,
   );
   if (!result.source) return wait(result.reason);
   return { source: result.source, allowed: use === 'dependency' || use === 'close_parent' };
