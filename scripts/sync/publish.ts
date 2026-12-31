@@ -11,8 +11,19 @@ import { createHash } from 'node:crypto';
 import { guidanceChecks } from './guidance.ts';
 import { Blocked, diagnostic, GitHubFailure, rejected } from './diagnostics.ts';
 import { strict as assert } from 'node:assert';
-import { type Api, clock, prefix, owner, engine, native, head, snapshot } from './github.ts';
+import {
+  verifyReleaseSources,
+  type Api,
+  clock,
+  prefix,
+  owner,
+  engine,
+  native,
+  head,
+  snapshot,
+} from './github.ts';
 import type { Files, Sources } from './plan.ts';
+import { lookupReleases } from './releases.ts';
 import { isSha, positive } from '../../src/policy.ts';
 
 type CI = { workflow: string; jobs: string[] };
@@ -23,6 +34,7 @@ export type Change = {
   changes: Files;
   ci?: CI;
   guidanceOnly?: boolean;
+  releaseKind?: 'keep' | 'auto-candidate' | 'pr-only';
   actor: string;
   pat?: boolean;
 };
@@ -43,8 +55,19 @@ export function owned(pr: any, change: Change, ref: string) {
   );
 }
 export async function fresh(get: Api, change: Change, s: Sources) {
-  assert((await head(get, engine, 'main')) === s.engine.sha, 'source-changed');
-  assert((await head(get, native, 'main')) === s.native.sha, 'source-changed');
+  assert((await head(get, engine, 'main')) === (s.execution ?? s.engine.sha), 'source-changed');
+  if (s.selection !== 'engine')
+    assert((await head(get, native, 'main')) === s.native.sha, 'source-changed');
+  if (s.release) {
+    const { catalog, read } = s.release;
+    const known = new Map(catalog.releases.map(({ tag, sha }) => [tag, sha]));
+    const next = await lookupReleases(read, known);
+    assert(
+      next?.latest.tag === catalog.latest.tag && next.latest.sha === catalog.latest.sha,
+      'source-changed',
+    );
+    await verifyReleaseSources(get, s);
+  }
   if ((await head(get, change.repo, change.branch)) !== change.base)
     throw new Blocked('base-advanced');
 }
@@ -425,6 +448,8 @@ export async function merge(
   onStage?: (stage: 'checks' | 'merge') => void,
   d: Detail = {},
 ) {
+  if (p.releaseKind === 'pr-only' || (s.release && !p.guidanceOnly && !p.releaseKind))
+    throw new Blocked('release-manual');
   onStage?.('checks');
   if (!(await checks(get, p, d))) return false;
   onStage?.('merge');

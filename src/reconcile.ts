@@ -364,6 +364,18 @@ export async function reconcileV3(
       }
       const e = state.execution;
       if (e.status === 'completed') continue;
+      if (
+        options?.automatic === false &&
+        item.state === 'closed' &&
+        item.state_reason === 'completed' &&
+        ['needs_human', 'failed', 'ci_failed'].includes(e.status)
+      ) {
+        const result = await completion(reader, c, key, policy, id, 'dependency');
+        if (result.allowed && (result.source === 'handover' || result.source === 'direct')) {
+          note('완료 · 수동 인계 증거 검증');
+          continue;
+        }
+      }
       if ((e.retryAt ?? 0) > now) {
         note('GitHub 한도 초기화 대기');
         continue;

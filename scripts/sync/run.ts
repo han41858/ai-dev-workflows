@@ -16,6 +16,8 @@ import {
   type Api,
 } from './github.ts';
 import { publish, merge } from './publish.ts';
+import type { Selection } from './plan.ts';
+import { waitingTarget, type WaitingTarget } from './followup.ts';
 
 import { applied, observe, proposal, rollout, uncertain, writeRollout } from './rollout.ts';
 
@@ -24,6 +26,7 @@ const services = { credentials, api, sources, verifyMergedSources, snapshot, pub
 export async function run(
   { credentials, api, sources, verifyMergedSources, snapshot, publish, merge } = services,
   env = process.env,
+  selection: Selection = 'both',
 ) {
   const mode = env.MODE || 'preview';
   assert(
@@ -37,8 +40,9 @@ export async function run(
       ? reader(path, ...args)
       : product(path, ...args);
   stage = 'sources';
-  const src = await sources(get);
-  assert(src.engine.sha === env.GITHUB_SHA, 'source-changed');
+  assert(['both', 'engine', 'guidance'].includes(selection), 'invalid-selection');
+  const src = await sources(get, reader.readRelease, selection);
+  assert((src.execution ?? src.engine.sha) === env.GITHUB_SHA, 'source-changed');
   const apply = mode === 'auto' || mode === 'merge';
   if (apply) await verifyMergedSources(reader, src);
   stage = 'targets';
@@ -46,6 +50,8 @@ export async function run(
   assert(repos.length > 0, 'no-targets');
   const rows = new Map<number, ReturnType<typeof rollout>>();
   const pending: NonNullable<Awaited<ReturnType<typeof publish>>>[] = [];
+  const updated = new Set<string>();
+  const followups: WaitingTarget[] = [];
   let current = 0,
     changed = 0,
     waiting = 0,
@@ -87,6 +93,7 @@ export async function run(
         adopted,
         config,
         guidanceOnly,
+        releaseKind,
         rollout: version,
       } = await snapshot(get, repo, base, src);
       if (!adopted || (metadata.fork && !config)) {
@@ -109,22 +116,37 @@ export async function run(
       }
       changed++;
       if (mode === 'preview') continue;
+      if (mode === 'merge' && releaseKind === 'pr-only') {
+        row.manual = true;
+        manual++;
+        continue;
+      }
       stage = mode === 'merge' ? 'inspect' : 'publish';
+      let previous: string | undefined;
       const pr = await publish(
         get,
-        { repo, branch, base, changes, ci, actor, pat, guidanceOnly },
+        { repo, branch, base, changes, ci, actor, pat, guidanceOnly, releaseKind },
         src,
         mode === 'merge',
-        (pr, created) => proposal(row, pr, created),
+        (pr, created) => {
+          if (!created) previous = pr?.head?.sha;
+          proposal(row, pr, created);
+        },
       );
       if (!pr) {
         record(stage, i + 1, { code: 'absent' });
         absent++;
         continue;
       }
-      if (apply) {
+      if (releaseKind === 'pr-only') {
+        row.manual = true;
+        manual++;
+      } else if (apply) {
         if (!ci && !guidanceOnly) hold(i + 1, 'no-ci');
-        else pending.push(pr);
+        else {
+          pending.push(pr);
+          if (mode === 'auto' && previous !== pr.sha) updated.add(repo);
+        }
       }
     } catch (error) {
       if (stage === 'snapshot' && error instanceof Halt && error.code === 'caller') {
@@ -169,6 +191,7 @@ export async function run(
         applied(rows.get(index)!);
       } else {
         waiting++;
+        if (updated.has(item.repo)) followups.push(waitingTarget(item, src));
         record(stage, index, { code: 'waiting' }, false, d);
         console.log({ index, stage, code: 'waiting' });
       }
@@ -180,6 +203,7 @@ export async function run(
   writeRollout([...rows.values()], mode);
   console.log({ current, changed, merged, waiting, manual, absent, blocked, errors, holds });
   if (errors || blocked) process.exitCode = 1;
+  return followups;
 }
 if (import.meta.main)
   run().catch((error) => {
