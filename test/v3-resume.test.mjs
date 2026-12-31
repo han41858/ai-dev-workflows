@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { CheckpointJournal } from '../src/github/checkpoint.ts';
 import { fixture } from './v3-fixture.mjs';
 
 const resume = { actor: 'maintainer', resume: true, runId: 124 };
@@ -236,4 +237,82 @@ test('CI 실패 뒤 중단 확인은 실패를 유지하며 같은 HEAD의 최�
   f.local.ci = 'pass';
   assert.equal((await f.run('issue', { runId: 126 })).action, 'queue_merge');
   assert.equal(f.local.modelCalls, 2);
+});
+
+async function interruptedPublication(f) {
+  const { repo, key } = f.rt;
+  const head = repo.head;
+  let unseen = false;
+  const snapshot = f.hooks.snapshot;
+  f.hooks.snapshot = () => {
+    const work = snapshot();
+    const push = work.push.bind(work);
+    work.push = (branch, sha) => {
+      push(branch, sha);
+      unseen = true;
+      throw Error('lost push response');
+    };
+    return work;
+  };
+  repo.head = async (branch) => {
+    if (unseen && branch === 'ai/issue-7') {
+      unseen = false;
+      return null;
+    }
+    return head(branch);
+  };
+  await f.run();
+  f.hooks.snapshot = snapshot;
+  repo.head = head;
+  const held = await f.read();
+  assert.equal(held.execution.phase, 'publication', held.execution.reasonCode);
+  assert.equal(held.execution.reasonCode, 'operation_uncertain');
+  assert.equal(held.execution.pending.kind, 'push');
+  const book = new CheckpointJournal(repo, 7, key);
+  await book.load();
+  await book.recover(f.rt);
+  const recovered = await f.read();
+  assert.equal(recovered.execution.status, 'developing');
+  assert.equal(recovered.evidence.head, held.execution.pending.sha);
+  assert.equal(recovered.evidence.pullNumber, undefined);
+  assert.equal(recovered.evidence.validated, undefined);
+  return recovered.evidence.head;
+}
+
+for (const baseAdvanced of [false, true])
+  test(
+    '푸시 확인 뒤 PR 없는 후보를 재개하고 독립 리뷰한다 · ' +
+      (baseAdvanced ? '기준 갱신' : '동일 기준'),
+    async (t) => {
+      const f = fixture(t);
+      const head = await interruptedPublication(f);
+      assert.equal((await f.run('issue', { runId: 124 })).reason, 'candidate_missing');
+      assert.equal(
+        (await f.run('issue', { ...resume, actor: 'reader' })).reason,
+        'manual_authority',
+      );
+      if (baseAdvanced) f.local.advance();
+      assert.equal((await f.run('issue', resume)).action, 'queue_merge');
+      const result = await f.read();
+      assert.equal(result.evidence.validated, result.evidence.reviewed);
+      assert.equal(result.evidence.base, f.local.git('rev-parse', 'main'));
+      assert.equal(f.local.prCount, 1);
+      assert.equal(f.local.modelCalls, 2);
+      assert.equal(result.usage.development_runs, 1);
+      assert.equal(result.usage.write_push, baseAdvanced ? 2 : 1);
+      if (baseAdvanced) assert.equal(f.local.git('rev-parse', result.evidence.head + '^1'), head);
+      else assert.equal(result.evidence.head, head);
+    },
+  );
+
+test('게시 복구에서 기록과 다른 작업 브랜치로 PR을 만들지 않는다', async (t) => {
+  const f = fixture(t);
+  const head = await interruptedPublication(f);
+  f.local.git('update-ref', 'refs/heads/ai/issue-7', 'main');
+  await f.run('issue', resume);
+  const result = await f.read();
+  assert.equal(result.evidence.head, head);
+  assert.equal(result.execution.reasonCode, 'head_changed');
+  assert.equal(f.local.prCount, 0);
+  assert.equal(f.local.modelCalls, 1);
 });

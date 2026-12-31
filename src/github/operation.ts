@@ -22,7 +22,10 @@ export async function singleWriter<T>(repo: string, issue: number, fn: () => Pro
   }
 }
 
-export function identify(c: Checkpoint, op: Operation): Reservation {
+export function identify(
+  c: Checkpoint,
+  op: Pick<Operation, 'kind' | 'sha' | 'sequence'>,
+): Reservation {
   const { repo, issue } = c.request;
   const { kind, sha, sequence } = op;
   requireThat(

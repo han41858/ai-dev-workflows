@@ -364,6 +364,28 @@ export function decide(x: Input) {
   const runs = usage.development_runs ?? 0;
   const stopped = e && ['needs_human', 'failed', 'ci_failed', 'stopped'].includes(e.status);
   if (!candidate) {
+    // A confirmed push can outlive the worker that was going to validate and open its PR.
+    // Only the matching receipt from this approval can recover a published candidate.
+    if (
+      resume &&
+      e?.status === 'developing' &&
+      e.phase === 'publication' &&
+      isSha(f?.base) &&
+      isSha(f?.head) &&
+      !f.pullNumber &&
+      positive(usage.write_push) &&
+      e.receipts?.includes(
+        identify(record!, { kind: 'push', sha: f.head, sequence: usage.write_push }).id,
+      )
+    ) {
+      target.head = f.head;
+      if (
+        left < reviewRequests(a?.models) ||
+        (f.base !== base && (usage.base_refresh ?? 0) >= c.limits.refreshes)
+      )
+        return human('budget_exhausted');
+      return result(f.base === base ? 'validate' : 'refresh', 'publication_resume', 'result');
+    }
     if (
       !manual &&
       e?.retryAt &&
