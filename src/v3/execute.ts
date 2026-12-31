@@ -256,7 +256,8 @@ async function work(ctx: IssueSession, live: Live, hooks: Hooks) {
   } else if (action === 'review' && rt.reviewHead) charge(s, 'manual_review', 1);
   else if (action === 'develop' || action === 'review')
     charge(s, 'development_runs', c.limits.attempts);
-  await ctx.save('developing', 'preflight');
+  const resumePublication = live.decision.reason === 'publication_resume';
+  await ctx.save('developing', resumePublication ? 'publication' : 'preflight');
   await ctx.beginPhase(live);
   requireThat(
     (await ctx.pub.access(c.base, true)) === target.base,
@@ -266,11 +267,16 @@ async function work(ctx: IssueSession, live: Live, hooks: Hooks) {
   const dev = new Development(ctx, hooks);
   try {
     await dev.source();
+    if (resumePublication) {
+      requireThat(!(await ctx.findPull()), 'existing_pr', '기존 PR을 확인하세요.');
+      s.title = '자동 개발 #' + s.issue;
+      s.summary = '게시된 후보를 복구하고 격리 검사와 독립 리뷰를 다시 확인합니다.';
+    }
     if (action === 'refresh') return await dev.refresh(target.base!);
     requireThat(s.base === target.base, 'base_moved', '기준이 변경됐습니다.');
     if (action === 'validate') {
       await dev.revalidate();
-      if (!s.pullNumber) {
+      if (!s.pullNumber && !resumePublication) {
         s.title = '자동 개발 #' + s.issue;
         s.summary = 'GitHub 한도 초기화 후 기존 후보를 다시 검증했습니다.';
       }
