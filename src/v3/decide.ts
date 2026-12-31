@@ -467,9 +467,17 @@ export function decide(x: Input) {
       pr!.draft === false &&
       pr!.base.sha === base &&
       (e.status === 'stopped' || (confirmingStop && !stopped) || abandonedMerge);
+    const manualMerge = has(issue, 'ai:manual-merge');
+    const refreshManual =
+      resume &&
+      manualMerge &&
+      reviewed &&
+      pr!.draft === false &&
+      (pr!.base.sha === base || pr!.base.sha === f.base) &&
+      ['waiting_ci', 'waiting_merge'].includes(e.status);
     if (
-      ((stopped || manual) && !restart && !restored) ||
-      has(issue, 'ai:manual-merge') ||
+      ((stopped || manual) && !restart && !restored && !refreshManual) ||
+      (manualMerge && !refreshManual) ||
       has(issue, 'preview')
     )
       return hold('base_changed');
