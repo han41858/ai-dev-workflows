@@ -406,3 +406,24 @@ for (const moved of [false, true]) {
     },
   );
 }
+
+test('수동 머지 후보가 뒤처지면 담당자 재개로만 갱신하고 머지는 보류한다', async (t) => {
+  const f = fixture(t);
+  f.local.issue.labels.push({ name: 'ai:manual-merge' });
+  assert.equal((await f.run()).reason, 'manual_merge');
+  const previous = await f.read();
+  f.local.advance();
+  assert.equal((await f.run('issue', { runId: 124 })).reason, 'base_changed');
+  assert.equal((await f.run('issue', { ...resume, actor: 'reader' })).reason, 'manual_authority');
+  assert.equal(f.local.modelCalls, 2);
+  assert.equal((await f.run('issue', resume)).reason, 'manual_merge');
+  const current = await f.read();
+  assert.equal(f.local.git('rev-parse', current.evidence.head + '^1'), previous.evidence.head);
+  assert.equal(current.evidence.base, f.local.git('rev-parse', 'main'));
+  assert.equal(current.evidence.reviewed, current.evidence.validated);
+  assert.equal(current.usage.base_refresh, 1);
+  assert.equal(f.local.modelCalls, 3);
+  assert.equal(f.local.prCount, 1);
+  assert.equal(f.local.mergeCount, 0);
+  assert.equal((await f.run('merge', { runId: 125 })).reason, 'manual_merge');
+});
