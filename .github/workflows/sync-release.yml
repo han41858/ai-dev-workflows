@@ -1,0 +1,23 @@
+name: 정식 엔진 릴리스 전파 요청
+on:
+  release:
+    types: [published]
+permissions:
+  actions: write
+jobs:
+  dispatch:
+    if: >-
+      github.repository == 'han41858/ai-dev-workflows' &&
+      !github.event.release.draft && !github.event.release.prerelease
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: 보호된 main의 전파 실행 요청
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        run: |
+          jq -n --arg tag "$RELEASE_TAG" --arg id "$RELEASE_ID" \
+            '{ref:"main",inputs:{mode:"auto",selection:"engine",release_tag:$tag,release_id:$id}}' |
+            gh api --method POST repos/han41858/ai-dev-workflows/actions/workflows/sync.yml/dispatches --input -

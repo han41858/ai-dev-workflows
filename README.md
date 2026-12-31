@@ -51,3 +51,5 @@ node scripts/adopt.ts ../project --check
 [전체 문서](docs/README.md) · [버전 갱신과 복귀](docs/updates.md) · [변경 이력](CHANGELOG.md) · [공통 벤치마크](benchmarks/README.md)
 
 공급자 요청 처리와 사용량 집계는 [commit-trail의 공개 구현](https://github.com/han41858/commit-trail/tree/9900d42920e92b754626cbd78b57454f7873d9d4/.github/scripts/ai-development)을 바탕으로 수정했습니다. [원저작권과 MIT 고지](src/model/LICENSE.md)를 유지합니다.
+
+정식 릴리스의 엔진 갱신과 ai-native의 공통 지침 변경은 독립적으로 요청됩니다. 지원 범위, 필수 검사, 중단 및 복귀는 [공통 동기화](docs/sync.md)를 참고하세요.

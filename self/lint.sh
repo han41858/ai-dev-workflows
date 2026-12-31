@@ -6,7 +6,7 @@ queued=(templates/ai-development.yml templates/ai-reconcile.yml)
 for file in .github/workflows/*.yml .github/workflows/*.yaml; do
   [[ -f "$file" ]] || continue
   case "$file" in
-    .github/workflows/ai-development.yml|.github/workflows/ai-reconcile.yml) queued+=("$file") ;;
+    .github/workflows/ai-development.yml|.github/workflows/ai-reconcile.yml|.github/workflows/sync.yml) queued+=("$file") ;;
     *) regular+=("$file") ;;
   esac
 done

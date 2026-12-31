@@ -315,6 +315,10 @@ export async function publish(
     if (!(await matchesPlan(get, path, c, previous))) throw new Blocked('stale-proposal');
     return { ...c, number: pr.number, ref, sha: parent, tree: previous };
   }
+  if (pr && s.selection && s.selection !== 'both') {
+    if (!(await matchesPlan(get, path, c, previous))) throw new Blocked('stale-proposal');
+    return { ...c, number: pr.number, ref, sha: parent, tree: previous };
+  }
   const baseTree = (await get(path + 'git/commits/' + c.base)).tree.sha;
   const tree = await writeTree(get, path, baseTree, c.changes);
   let sha = parent;

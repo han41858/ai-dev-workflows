@@ -4,8 +4,19 @@
 
 ## [Unreleased]
 
+## [3.1.0]
+
+### Added
+
+- 정식 엔진 릴리스와 공통 지침 변경을 보호된 중앙 실행에 독립적으로 연결합니다.
+- 전파 PR의 필수 검사 대기를 제한적으로 재확인하고, 쓰기 전에 저장소 중단 변수를 다시 조회합니다.
+
 ### Changed
 
+- 경로 정책에 보호 경로 외 편집과 PR 전체 변경 기반 수동 머지 판정을 추가했습니다.
+- 승인된 후보 복구, 보류된 리뷰 재개, 선행 PR 수동 인계 및 게시 직후 HEAD 대조를 개선했습니다.
+- 응답 한도가 임박했을 때 분할 제출 안내를 개선하고 동일 입력의 반복 검사 비용과 충돌 유형을 기록합니다.
+- 정식 릴리스의 전체 SHA, SemVer에 따른 자동 적용 범위와 문서만 바뀐 설치 SHA의 동등성을 검증합니다.
 - 표준 호환성 검사와 후속 대조 호출부에 `ubuntu-slim`을 사용합니다. 새 엔진으로 갱신할 때 두 호출부의 러너를 함께 전환합니다.
 
 - 게시 전 검사와 회귀 검사의 소요 시간 및 실패 횟수를 작업 요약에 기록합니다. 독립 리뷰에는 후보의 게시 전 검사 결과와 후속 CI 요구사항을 구분해 제공합니다.
@@ -32,5 +43,6 @@
 - 신규 Claude 전용 개발 라벨과 신규 `legacy` 프로필 선택을 폐지했습니다. 이전 호출부와 실행 처리 순서는 [모델 프로필 전환](docs/updates.md#모델-프로필-전환)을 따릅니다.
 - 엔진의 전용 경계 조건 검사를 제거했습니다. 설정에 남아 있는 `boundaryChecks`와 `boundaryRuntime`은 무시합니다. 경계 조건은 프로젝트 테스트와 필수 CI에서 검증합니다.
 
-[Unreleased]: https://github.com/han41858/ai-dev-workflows/compare/v3.0.0...main
+[Unreleased]: https://github.com/han41858/ai-dev-workflows/compare/v3.1.0...main
+[3.1.0]: https://github.com/han41858/ai-dev-workflows/compare/v3.0.0...v3.1.0
 [3.0.0]: https://github.com/han41858/ai-dev-workflows/releases/tag/v3.0.0
