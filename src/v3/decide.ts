@@ -438,7 +438,7 @@ export function decide(x: Input) {
   if (
     resume &&
     pr!.draft === true &&
-    pr!.base.sha === base &&
+    (pr!.base.sha === base || pr!.base.sha === f.base) &&
     !reviewed &&
     !ciGrant &&
     e.status === 'needs_human' &&

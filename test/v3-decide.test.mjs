@@ -122,6 +122,11 @@ test('후보 재검증은 서명된 Draft, 재개 권한, 보류 사유와 잔�
   o.candidate.pr.draft = false;
   assert.equal(decide(x).reason, 'resume_required');
   o.candidate.pr.draft = true;
+  o.base.commit.sha = 'c'.repeat(64);
+  assert.equal(decide(x).reason, 'revision_resume');
+  o.candidate.pr.base.sha = 'd'.repeat(64);
+  assert.equal(decide(x).reason, 'base_changed');
+  o.candidate.pr.base.sha = base;
   c.usage.requests = x.config.limits.requests;
   assert.equal(decide(x).reason, 'budget_exhausted');
 });
