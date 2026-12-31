@@ -117,6 +117,7 @@ export async function mergedOnBase(
   c: Policy,
   n: number,
   interrupted?: CompletionRecord,
+  authorized?: HandoverTarget,
 ) {
   const pr = await repo.call('/pulls/' + n, 'GET', undefined, true);
   if (
@@ -137,6 +138,28 @@ export async function mergedOnBase(
     !isSha(pr.merge_commit_sha)
   )
     return false;
+  if (authorized) {
+    if (
+      pr.number !== authorized.pullNumber ||
+      pr.base.ref !== c.base ||
+      pr.head?.repo?.full_name !== c.repository ||
+      pr.head.sha !== authorized.head ||
+      pr.merge_commit_sha !== authorized.mergedSha
+    )
+      return false;
+    const run = await repo.ciRun(c, authorized.head, n);
+    if (
+      !run ||
+      run.head_sha !== authorized.head ||
+      run.head_branch !== pr.head.ref ||
+      !(Date.parse(run.created_at) <= Date.parse(pr.merged_at))
+    )
+      return false;
+    for (const actor of [run.actor, pr.merged_by]) {
+      if (actor?.type !== 'User' || !actor.login || !(await repo.writer(actor.login))) return false;
+    }
+    if ((await repo.ciJobs(c, authorized.head, run)) !== 'pass') return false;
+  }
   return reachable(repo, c, pr.merge_commit_sha);
 }
 export async function reachable(repo: GitHub, c: Policy, sha: string) {
@@ -158,6 +181,7 @@ export async function completedOnGitHub(
   c: Policy,
   issue: Json,
   interrupted?: CompletionRecord,
+  authorized?: HandoverTarget,
 ) {
   if (
     !issue.node_id ||
@@ -166,8 +190,13 @@ export async function completedOnGitHub(
     issue.state_reason !== 'completed'
   )
     return false;
-  for (const number of await repo.closingPulls(issue.node_id)) {
-    if (number !== interrupted?.pullNumber && (await mergedOnBase(repo, c, number, interrupted)))
+  const links = [...(await repo.closingPulls(issue.node_id))];
+  if (authorized && (links.length !== 1 || links[0] !== authorized.pullNumber)) return false;
+  for (const number of links) {
+    if (
+      number !== interrupted?.pullNumber &&
+      (await mergedOnBase(repo, c, number, interrupted, authorized))
+    )
       return true;
   }
   return false;
@@ -266,7 +295,7 @@ export type CompletionRecord = Pick<
   | 'mergedSha'
 >;
 
-export type HandoverTarget = { head: string; mergedSha: string };
+export type HandoverTarget = { pullNumber: number; head: string; mergedSha: string };
 
 export type ChildEvidence<T extends CompletionRecord> =
   | { source: 'engine'; record: T }
@@ -327,7 +356,9 @@ export async function assessCompletion<T extends CompletionRecord>(
       if (prior.merged === true) {
         if (
           (handover &&
-            (prior.head?.sha !== handover.head || prior.merge_commit_sha !== handover.mergedSha)) ||
+            (prior.number !== handover.pullNumber ||
+              prior.head?.sha !== handover.head ||
+              prior.merge_commit_sha !== handover.mergedSha)) ||
           !(await manualHandover(repo, config, prevIssue, predecessor, prior))
         )
           return wait(
@@ -348,7 +379,10 @@ export async function assessCompletion<T extends CompletionRecord>(
             '의 인계 머지 또는 별도 PR을 위한 미머지 종료를 확인하세요.',
         );
     }
-    if (!githubCompletion || !(await completedOnGitHub(repo, config, prevIssue, predecessor)))
+    if (
+      (!githubCompletion && (!handover || predecessor?.pullNumber || predecessor?.head)) ||
+      !(await completedOnGitHub(repo, config, prevIssue, predecessor, handover))
+    )
       return wait(
         predecessor
           ? '중단 후 이슈를 종료한 별도 PR의 기준 브랜치 머지를 확인할 수 없습니다.'
