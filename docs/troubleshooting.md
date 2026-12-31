@@ -61,6 +61,12 @@
 | `uncertain_push`, `uncertain_pr`, `uncertain_ready`, `uncertain_merge`, `close_unconfirmed` | 실제 브랜치, PR 대상·HEAD, Draft 여부, 머지 SHA와 완료 종료를 확인                                                                            |
 | `manual_merge`, `ci_running`, `ci_unknown`, `required_ci_failed`                            | 수동 머지 여부, 해당 HEAD의 최신 PR 실행과 필수 Job 확인                                                                                      |
 
+## 푸시 직후 PR 조회
+
+원격 작업 브랜치에서 엔진의 푸시가 확인됐지만, 연결된 열린 PR이 기록된 이전 HEAD만 반환하면 250ms와 750ms 간격으로 최대 두 번 재조회합니다. 첫 불일치 확인 후 전체 재조회 시간은 최대 5초입니다. 매번 승인·중단·원격 작업 브랜치·기준과 PR 연결을 대조합니다. 다른 HEAD, 대상 변경, PR 종료, 확인 실패는 보류하며 쓰기를 재전송하지 않습니다.
+
+`pr_mismatch` 로그의 `code`로 번호(`number`), 응답 규격(`response`), 저장소(`head_repository`, `base_repository`), 작업·기준 브랜치(`head_branch`, `base_branch`), HEAD(`head`), 연결 표식(`marker`), PR 상태(`state`)를 구분합니다. `pr_publication`의 `result`는 재조회(`retry`), 회복(`recovered`), 보류(`held`)를 나타내며 `retries`는 시작한 재조회 횟수입니다. 두 로그에는 응답 원문을 남기지 않습니다.
+
 ## 모델 응답 오류
 
 응답 오류는 기존 한도 안에서 한 번만 교정을 요청합니다. 교정 후에도 오류가 있으면 적용·게시 없이 중단하고 진행 댓글에 유형을 표시합니다. 교정 중 요청·입력·출력 한도에 도달하면 해당 한도 코드를 유지하고 교정하지 못한 유형을 함께 표시합니다. 응답 원문은 기록하지 않습니다. 사람 확인 요청(`needs_human`)은 편집이 비어 있어도 오류로 처리하지 않고 `developer_blocked`로 보류합니다.

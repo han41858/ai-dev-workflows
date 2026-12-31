@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
+import { Halt, proof } from '../src/policy.ts';
 import { fixture } from './v3-fixture.mjs';
 test('이슈에서 검증과 독립 리뷰를 마친 뒤 차례에서 조건부 머지만 하고 종료는 이슈에서 수행한다', async (t) => {
   const f = fixture(t);
@@ -22,6 +23,110 @@ test('이슈에서 검증과 독립 리뷰를 마친 뒤 차례에서 조건부 
   assert.equal(f.local.closeCount, 1);
   assert.equal(f.local.modelCalls, 2);
 });
+for (const [scenario, reason, retries, detail] of [
+  ['fresh', undefined, 0],
+  ['stale_then_fresh', undefined, 1],
+  ['stale', 'pr_changed', 2, 'head'],
+  ['remote_changed', 'head_changed', 1],
+  ['base_changed', 'base_moved', 1],
+  ['approval_removed', 'stopped', 1],
+  ['closed', 'pr_changed', 0, 'state'],
+  ['third_head', 'pr_changed', 0, 'head'],
+  ['other_branch', 'pr_changed', 0, 'head_branch'],
+  ['other_base', 'pr_changed', 0, 'base_branch'],
+  ['other_repo', 'pr_changed', 0, 'head_repository'],
+  ['other_number', 'api_contract', 0, 'number'],
+  ['missing_marker', 'pr_changed', 0, 'marker'],
+  ['malformed', 'api_contract', 0, 'response'],
+  ['api_error', 'github_503', 1],
+  ['timeout', 'pr_changed', 1],
+]) {
+  test('확정된 푸시 뒤 PR 조회: ' + scenario, async (t) => {
+    const f = fixture(t);
+    await f.run();
+    const old = await f.read();
+    const previous = old.evidence.head;
+    assert.equal(old.evidence.reviewed, old.evidence.validated);
+    f.local.advance();
+    const api = f.rt.repo;
+    const base = await api.head(f.rt.config.base);
+    const call = api.call;
+    const head = api.head;
+    const branch = 'ai/issue-7';
+    const third = await head(f.rt.config.base);
+    let postPushReads = 0;
+    api.head = async (ref) => {
+      if (postPushReads && scenario === 'remote_changed' && ref === branch) return third;
+      if (postPushReads && scenario === 'base_changed' && ref === f.rt.config.base)
+        return old.evidence.base;
+      return head(ref);
+    };
+    api.call = async (path, ...args) => {
+      const pr = await call(path, ...args);
+      if (path !== '/pulls/8' || pr.head.sha === previous) return pr;
+      postPushReads++;
+      if (scenario === 'api_error' && postPushReads === 2) throw new Halt('github_503', 'mock');
+      if (scenario === 'timeout' && postPushReads === 2) return new Promise(() => {});
+      if (scenario === 'fresh' || (scenario === 'stale_then_fresh' && postPushReads > 1)) return pr;
+      pr.head.sha = previous;
+      if (scenario === 'approval_removed') f.local.issue.labels.length = 0;
+      if (scenario === 'closed') pr.state = 'closed';
+      if (scenario === 'third_head') pr.head.sha = third;
+      if (scenario === 'other_branch') pr.head.ref = 'another-branch';
+      if (scenario === 'other_base') pr.base.ref = 'another-base';
+      if (scenario === 'other_repo') pr.head.repo.full_name = 'another/repository';
+      if (scenario === 'other_number') pr.number++;
+      if (scenario === 'missing_marker') pr.body = 'unrelated';
+      if (scenario === 'malformed') pr.draft = 'invalid';
+      return pr;
+    };
+    const request = f.hooks.request;
+    f.hooks.request = async (...args) => {
+      const during = await f.read();
+      assert.notEqual(during.evidence.head, previous);
+      assert.equal(during.evidence.validated, proof(base, during.evidence.head));
+      assert.equal(during.evidence.reviewed, undefined);
+      return request(...args);
+    };
+    const logs = t.mock.method(console, 'error', () => {});
+    const decision = await f.run('followup');
+    const next = await f.read();
+    assert.notEqual(next.evidence.head, previous);
+    assert.equal(next.evidence.head, await head(branch));
+    assert.equal(next.evidence.base, base);
+    assert.equal(next.evidence.pullNumber, old.evidence.pullNumber);
+    assert.equal(next.evidence.validated, proof(base, next.evidence.head));
+    assert.equal(next.usage.write_push, old.usage.write_push + 1);
+    assert.equal(next.usage.write_ready, old.usage.write_ready);
+    assert.equal(next.execution.pending, undefined);
+    assert.equal(next.execution.reservation, undefined);
+    assert.equal(f.local.prCount, 1);
+    assert.equal(f.local.mergeCount, 0);
+    assert.equal(f.local.modelCalls, reason ? 2 : 3);
+    if (reason) {
+      assert.equal(decision.reason, reason);
+      assert.equal(next.execution.reasonCode, reason);
+      assert.equal(next.execution.status, reason === 'stopped' ? 'stopped' : 'needs_human');
+      assert.equal(next.evidence.reviewed, undefined);
+    } else {
+      assert.equal(decision.action, 'queue_merge');
+      assert.equal(next.execution.status, 'waiting_merge');
+      assert.equal(next.evidence.reviewed, next.evidence.validated);
+    }
+    const events = logs.mock.calls
+      .map(({ arguments: args }) => args[0])
+      .filter((line) => line.startsWith('{'))
+      .map((line) => JSON.parse(line));
+    const publication = events.filter(({ event }) => event === 'pr_publication');
+    assert.equal(publication.filter(({ result }) => result === 'retry').length, retries);
+    assert.equal(publication.at(-1)?.result, reason ? 'held' : retries ? 'recovered' : undefined);
+    if (scenario === 'timeout') assert.equal(publication.at(-1).code, 'deadline');
+    if (detail)
+      assert.ok(events.some(({ event, code }) => event === 'pr_mismatch' && code === detail));
+    assert.ok(!JSON.stringify(publication).includes(previous));
+  });
+}
+
 test('기준 변경은 차례를 반환하고 갱신·재검증은 다른 이슈의 머지를 막지 않는다', async (t) => {
   const a = fixture(t),
     b = fixture(t, 'automatic', 17);
