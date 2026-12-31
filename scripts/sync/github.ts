@@ -15,9 +15,9 @@ import { isSha, safePath } from '../../src/policy.ts';
 import { documentPath, plan, type Files, type Selection, type Sources } from './plan.ts';
 import { lookupReleases, type ReadReleaseEvidence } from './releases.ts';
 
-export const owner = 'han41858';
-export const engine = 'ai-dev-workflows',
-  native = 'ai-native';
+import { engine, native, owner, prefix } from './repository.ts';
+
+export { engine, native, owner, prefix };
 type Entry = { path: string; mode: string; type: string; sha: string };
 export type Api = (path: string, method?: string, body?: unknown) => Promise<any>;
 export const clock = { sleep: (ms: number): Promise<unknown> => sleep(ms) };
@@ -88,10 +88,6 @@ export function api(token: string, write = false): Api & { readRelease: ReadRele
     },
   );
 }
-export const prefix = (repo: string) => {
-  assert(/^[a-z0-9][a-z0-9_.-]*$/i.test(repo));
-  return 'repos/' + owner + '/' + repo + '/';
-};
 export async function head(get: Api, repo: string, branch: string) {
   const sha = (await get(prefix(repo) + 'commits/' + encodeURIComponent(branch))).sha;
   assert(isSha(sha));
