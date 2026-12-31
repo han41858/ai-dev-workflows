@@ -149,6 +149,29 @@ test('건너뛴 페이지, 중복 버전·커밋, 움직인 태그와 달라진 
   assert.equal(await lookupReleases(f.read, new Map([['v3.1.0', base]])), undefined);
 });
 
+test('조회한 페이지와 양립할 수 없는 Link 증거는 보류한다', async () => {
+  for (const [query, relation] of [
+    ['per_page=50&page=2', 'next'],
+    ['per_page=100&per_page=50&page=2', 'next'],
+    ['per_page=100&page=1', 'prev'],
+    ['per_page=100&page=2', 'first'],
+  ]) {
+    const f = releaseFixture(['v3.0.0', 'v2.0.0'], [old, base]);
+    f.bodies.set(releasePage + '1', f.rows.slice(0, 1));
+    f.bodies.set(releasePage + '2', f.rows.slice(1));
+    f.links.set(
+      releasePage + '1',
+      `<https://api.github.com/${releaseRepo}releases?${query}>; rel="${relation}"`,
+    );
+    assert.equal(await lookupReleases(f.read), undefined);
+    f.links.set(
+      releasePage + '1',
+      `<https://api.github.com/${releaseRepo}${releasePage}2>; rel="next"`,
+    );
+    assert.equal((await lookupReleases(f.read)).latest.tag, 'v3.0.0');
+  }
+});
+
 test('설치 SHA와 안정 버전으로 유지·자동 후보·PR 전용·보류를 구분한다', async (t) => {
   const { root } = installed(t);
   for (const [tag, pin, kind] of [
@@ -213,6 +236,28 @@ test('직전 단일 부모에서 완전한 문서 전용 차이만 동등 버전
   }
   f.bodies.set(nextTreePath, { ...treeResponse, tree: [file('README.md', base, '100755')] });
   assert.equal((await decide()).kind, 'hold');
+  const directory = (sha) => ({ path: 'docs', type: 'tree', mode: '040000', sha });
+  const priorResponse = f.bodies.get('git/trees/' + priorTree + '?recursive=1');
+  f.bodies.set('git/trees/' + priorTree + '?recursive=1', {
+    ...priorResponse,
+    tree: [...priorResponse.tree, directory(old), file('docs/guide.md', old)],
+  });
+  f.bodies.set(nextTreePath, {
+    ...treeResponse,
+    tree: [...treeResponse.tree, directory(base), file('docs/guide.md', base)],
+  });
+  assert.equal((await decide()).kind, 'auto-candidate');
+  f.bodies.set(nextTreePath, {
+    ...treeResponse,
+    tree: [...treeResponse.tree, directory(base), file('docs/guide.md', old)],
+  });
+  assert.equal((await decide()).kind, 'hold');
+  f.bodies.set(nextTreePath, {
+    ...treeResponse,
+    tree: [...treeResponse.tree, directory(old), file('docs/guide.md', base)],
+  });
+  assert.equal((await decide()).kind, 'hold');
+  f.bodies.set('git/trees/' + priorTree + '?recursive=1', priorResponse);
   f.bodies.set(nextTreePath, { ...treeResponse, truncated: true });
   assert.equal((await decide()).kind, 'hold');
   f.bodies.set(nextTreePath, treeResponse);

@@ -49,16 +49,22 @@ function pagination(link: string | null, page: number) {
     const url = new URL(match[1]);
     const [number, ...extra] = url.searchParams.getAll('page');
     const target = Number(number);
+    const pageSizes = url.searchParams.getAll('per_page');
     evidence(
       url.origin === 'https://api.github.com' &&
         (url.pathname === '/' + repo + 'releases' ||
           /^\/repositories\/[0-9]+\/releases$/.test(url.pathname)) &&
         positive(target) &&
         String(target) === number &&
-        extra.length === 0,
+        extra.length === 0 &&
+        pageSizes.length === 1 &&
+        pageSizes[0] === String(pageSize),
     );
     relations.set(match[2], target);
   }
+  evidence(!relations.has('first') || relations.get('first') === 1);
+  evidence(!relations.has('prev') || (page > 1 && relations.get('prev') === page - 1));
+  evidence(!relations.has('last') || relations.get('last')! >= page);
   evidence(!relations.has('next') || relations.get('next') === page + 1);
   return relations;
 }
@@ -204,6 +210,8 @@ async function onlyDocumentation(read: ReadReleaseEvidence, pin: string, release
   const commit = await readCommit(read, pin);
   const before = await readTree(read, commit.tree);
   const after = await readTree(read, release.tree);
+  const changedDirectories = new Set<string>();
+  const documentAncestors = new Set<string>();
   let changedDocument = false;
   for (const path of new Set([...before.keys(), ...after.keys()])) {
     const a = before.get(path);
@@ -211,11 +219,23 @@ async function onlyDocumentation(read: ReadReleaseEvidence, pin: string, release
     if (a?.sha === b?.sha && a?.mode === b?.mode) continue;
     const mode = a?.mode ?? b?.mode;
     if (a && b && a.mode !== b.mode) return false;
-    if (mode === '040000' && documentDirectory.test(path)) continue;
+    if (mode === '040000' && documentDirectory.test(path)) {
+      changedDirectories.add(path);
+      continue;
+    }
     if (mode !== '100644' || !document.test(path)) return false;
     changedDocument = true;
+    const segments = path.split('/');
+    while (segments.length > 1) {
+      segments.pop();
+      documentAncestors.add(segments.join('/'));
+    }
   }
-  return changedDocument;
+  return (
+    changedDocument &&
+    [...changedDirectories].every((path) => documentAncestors.has(path)) &&
+    [...documentAncestors].every((path) => changedDirectories.has(path))
+  );
 }
 
 export async function decideReleaseUpdate(
