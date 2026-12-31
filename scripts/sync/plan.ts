@@ -4,10 +4,18 @@ import { isSha } from '../../src/policy.ts';
 import { strict as assert } from 'node:assert';
 
 import { format } from 'prettier';
+import { decideReleaseUpdate, type lookupReleases, type ReadReleaseEvidence } from './releases.ts';
 
 export type Files = Map<string, string>;
 export type Version = { sha: string; changed: (old: string) => Promise<boolean> };
+export type Selection = 'both' | 'engine' | 'guidance';
 export type Sources = {
+  selection?: Selection;
+  execution?: string;
+  release?: {
+    catalog: NonNullable<Awaited<ReturnType<typeof lookupReleases>>>;
+    read: ReadReleaseEvidence;
+  };
   engine: Version;
   native: Version & { read: (sha: string) => Promise<string> };
 };
@@ -94,7 +102,16 @@ export async function plan(
   const workflows = [...files].filter(([path]) => path.startsWith('.github/workflows/'));
   const usesEngine = workflows.some(([, body]) => body.includes('han41858/ai-dev-workflows@'));
   const policy = usesEngine ? check(root, true) : undefined;
-  const upgrade = policy && policy.pin !== engine.sha && (await engine.changed(policy.pin));
+  const release =
+    sources.selection !== 'guidance' && policy && sources.release
+      ? await decideReleaseUpdate(sources.release.read, root, sources.release.catalog)
+      : undefined;
+  if (release?.kind === 'hold') throw new Blocked(release.reason);
+  const upgrade =
+    sources.selection !== 'guidance' &&
+    policy &&
+    policy.pin !== engine.sha &&
+    (release ? release.kind !== 'keep' : await engine.changed(policy.pin));
   if (policy && upgrade) {
     for (const [path, body] of workflows) {
       const current = migrateCaller(path.slice('.github/workflows/'.length), body);
@@ -119,7 +136,7 @@ export async function plan(
   }
   const enginePin = upgrade ? policy?.pin : undefined;
   const doc = files.get('AGENTS.md') ?? '';
-  const next = await guidelines(doc, native);
+  const next = sources.selection === 'engine' ? doc : await guidelines(doc, native);
   const nativePin = next !== doc ? doc.match(begin)![1] : undefined;
   if (nativePin) changes.set('AGENTS.md', updateReferences(next, nativePin, native.sha));
   if (enginePin || nativePin) {
@@ -144,6 +161,7 @@ export async function plan(
       events: true,
     },
     changes,
+    releaseKind: release?.kind,
     guidanceOnly:
       !usesEngine &&
       !files.has('.github/ai-development.json') &&

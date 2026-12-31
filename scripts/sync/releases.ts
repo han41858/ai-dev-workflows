@@ -1,6 +1,6 @@
 import { isSha, positive, safePath } from '../../src/policy.ts';
 import { check } from '../installation.ts';
-import { engine, prefix } from './github.ts';
+import { engine, prefix } from './repository.ts';
 
 export type ReadReleaseEvidence = (path: string) => Promise<{ data: unknown; link: string | null }>;
 type Version = readonly [bigint, bigint, bigint];

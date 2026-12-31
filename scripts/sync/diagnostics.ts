@@ -11,7 +11,12 @@ export class Blocked extends Error {
       | 'pat-pr-changed'
       | 'review-requested'
       | 'review-limit'
-      | 'document-pin-conflict',
+      | 'document-pin-conflict'
+      | 'installation'
+      | 'release-evidence'
+      | 'release-manual'
+      | 'unverified-pin'
+      | 'downgrade',
   ) {
     super(reason);
   }
@@ -38,6 +43,9 @@ const codes = new Set([
   'no-targets',
   'token-missing',
   'invalid-mode',
+  'invalid-selection',
+  'release-evidence',
+  'release-not-on-main',
 ]);
 export function diagnostic(error: unknown) {
   if (error instanceof Blocked) return error.message;

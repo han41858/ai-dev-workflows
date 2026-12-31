@@ -12,17 +12,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isSha, safePath } from '../../src/policy.ts';
-import { documentPath, plan, type Files, type Sources } from './plan.ts';
+import { documentPath, plan, type Files, type Selection, type Sources } from './plan.ts';
+import { lookupReleases, type ReadReleaseEvidence } from './releases.ts';
 
-export const owner = 'han41858';
-export const engine = 'ai-dev-workflows',
-  native = 'ai-native';
+import { engine, native, owner, prefix } from './repository.ts';
+
+export { engine, native, owner, prefix };
 type Entry = { path: string; mode: string; type: string; sha: string };
 export type Api = (path: string, method?: string, body?: unknown) => Promise<any>;
 export const clock = { sleep: (ms: number): Promise<unknown> => sleep(ms) };
 // A read is repeated at most twice, and never starts again after this much time.
 const retryWindow = 30000;
-export function api(token: string, write = false): Api {
+export function api(token: string, write = false): Api & { readRelease: ReadReleaseEvidence } {
   assert(token, 'token-missing');
   async function send(path: string, method: string, body: unknown) {
     let r, text;
@@ -55,9 +56,9 @@ export function api(token: string, write = false): Api {
       throw new GitHubFailure('invalid-response', operation, 'body');
     if (!complete(operation, path, data))
       throw new GitHubFailure('invalid-response', operation, 'fields');
-    return data;
+    return { data, link: r.headers.get('link') };
   }
-  return async (path, method = 'GET', body) => {
+  async function request(path: string, method = 'GET', body?: unknown) {
     assert(method === 'GET' || write);
     const started = Date.now();
     for (let i = 0; ; i++) {
@@ -75,12 +76,18 @@ export function api(token: string, write = false): Api {
         await clock.sleep(wait);
       }
     }
-  };
+  }
+  return Object.assign(
+    async (path: string, method?: string, body?: unknown) =>
+      (await request(path, method, body)).data,
+    {
+      readRelease: async (path: string) => {
+        assert(path.startsWith(prefix(engine)));
+        return request(path);
+      },
+    },
+  );
 }
-export const prefix = (repo: string) => {
-  assert(/^[a-z0-9][a-z0-9_.-]*$/i.test(repo));
-  return 'repos/' + owner + '/' + repo + '/';
-};
 export async function head(get: Api, repo: string, branch: string) {
   const sha = (await get(prefix(repo) + 'commits/' + encodeURIComponent(branch))).sha;
   assert(isSha(sha));
@@ -106,6 +113,45 @@ export async function targets(get: Api, pat = false) {
     if (repositories.length < 100) return [...new Set(repos)];
   }
 }
+async function verifyEngineCI(get: Api, sha: string, workflow: string, job: string) {
+  const path = prefix(engine);
+  const { workflow_runs: runs } = await get(
+    path + 'actions/workflows/' + workflow + '/runs?event=push&branch=main&head_sha=' + sha,
+  );
+  const run = runs[0];
+  assert(
+    run?.head_sha === sha &&
+      run.head_repository?.full_name === owner + '/' + engine &&
+      run.event === 'push' &&
+      run.head_branch === 'main' &&
+      run.path === '.github/workflows/' + workflow,
+    'source-ci',
+  );
+  assert(
+    !(
+      run.conclusion == null &&
+      ['queued', 'in_progress', 'waiting', 'pending', 'requested'].includes(run.status)
+    ),
+    'source-ci-pending',
+  );
+  assert(run.status === 'completed' && run.conclusion === 'success', 'source-ci');
+  const { jobs, total_count: total } = await get(
+    path + 'actions/runs/' + run.id + '/jobs?per_page=100',
+  );
+  // The same evidence as a product check: the whole list, with one job of this run,
+  // this attempt and this commit. A new run of one commit starts again at attempt 1.
+  const required = jobs.filter((j: any) => j.name === job);
+  assert(
+    total === jobs.length &&
+      required.length === 1 &&
+      required[0].status === 'completed' &&
+      required[0].conclusion === 'success' &&
+      required[0].head_sha === sha &&
+      required[0].run_id === run.id &&
+      required[0].run_attempt === run.run_attempt,
+    'source-ci',
+  );
+}
 export async function source(
   get: Api,
   repo: string,
@@ -115,44 +161,7 @@ export async function source(
 ) {
   const path = prefix(repo);
   const sha = await head(get, repo, 'main');
-  if (repo === engine) {
-    const { workflow_runs: runs } = await get(
-      path + 'actions/workflows/' + workflow + '/runs?event=push&branch=main&head_sha=' + sha,
-    );
-    const run = runs[0];
-    assert(
-      run?.head_sha === sha &&
-        run.head_repository?.full_name === owner + '/' + repo &&
-        run.event === 'push' &&
-        run.head_branch === 'main' &&
-        run.path === '.github/workflows/' + workflow,
-      'source-ci',
-    );
-    assert(
-      !(
-        run.conclusion == null &&
-        ['queued', 'in_progress', 'waiting', 'pending', 'requested'].includes(run.status)
-      ),
-      'source-ci-pending',
-    );
-    assert(run.status === 'completed' && run.conclusion === 'success', 'source-ci');
-    const { jobs, total_count: total } = await get(
-      path + 'actions/runs/' + run.id + '/jobs?per_page=100',
-    );
-    // The same evidence as a product check: the whole list, with one job of this run,
-    // this attempt and this commit. A new run of one commit starts again at attempt 1.
-    const required = jobs.filter((j: any) => j.name === job);
-    assert(
-      total === jobs.length &&
-        required.length === 1 &&
-        required[0].status === 'completed' &&
-        required[0].conclusion === 'success' &&
-        required[0].head_sha === sha &&
-        required[0].run_id === run.id &&
-        required[0].run_attempt === run.run_attempt,
-      'source-ci',
-    );
-  }
+  if (repo === engine) await verifyEngineCI(get, sha, workflow, job);
   const cache = new Map<string, boolean>();
   return {
     sha,
@@ -174,10 +183,11 @@ export async function source(
 }
 // Auto-apply trusts a merged PR at each exact tip, never a direct push.
 export async function verifyMergedSources(get: Api, sources: Sources) {
-  for (const [repo, sha] of [
-    [engine, sources.engine.sha],
-    [native, sources.native.sha],
-  ]) {
+  const checks = [[engine, sources.execution ?? sources.engine.sha]];
+  if (sources.selection !== 'engine') checks.push([native, sources.native.sha]);
+  if (sources.release && sources.engine.sha !== sources.execution)
+    checks.push([engine, sources.engine.sha]);
+  for (const [repo, sha] of checks) {
     assert(isSha(sha));
     const pulls = await get(prefix(repo) + 'commits/' + sha + '/pulls?per_page=100');
     assert(
@@ -192,7 +202,17 @@ export async function verifyMergedSources(get: Api, sources: Sources) {
     );
   }
 }
-export async function sources(get: Api): Promise<Sources> {
+export async function verifyReleaseSources(get: Api, sources: Sources) {
+  await verifyMergedSources(get, sources);
+  if (sources.release) {
+    await verifyEngineCI(get, sources.engine.sha, 'ci.yml', '엔진 및 회귀 테스트');
+  }
+}
+export async function sources(
+  get: Api,
+  readRelease?: ReadReleaseEvidence,
+  selection: Selection = 'both',
+): Promise<Sources> {
   const e = await source(
     get,
     engine,
@@ -219,8 +239,24 @@ export async function sources(get: Api): Promise<Sources> {
           (f: Entry & { size: number }) => f.path === link && f.mode === '100644' && f.size > 0,
         ),
     );
-  return {
-    engine: e,
+  let releases: Sources['release'];
+  if (readRelease && selection !== 'guidance') {
+    const catalog = await lookupReleases(readRelease);
+    assert(catalog, 'release-evidence');
+    if (catalog.latest.sha !== e.sha) {
+      const diff = await get(prefix(engine) + 'compare/' + catalog.latest.sha + '...' + e.sha);
+      assert(
+        diff.status === 'ahead' && diff.merge_base_commit?.sha === catalog.latest.sha,
+        'release-not-on-main',
+      );
+    }
+    releases = { catalog, read: readRelease };
+  }
+  const result: Sources = {
+    selection,
+    execution: e.sha,
+    release: releases,
+    engine: releases ? { ...e, sha: releases.catalog.latest.sha } : e,
     native: {
       ...n,
       async read(sha: string) {
@@ -231,6 +267,8 @@ export async function sources(get: Api): Promise<Sources> {
       },
     },
   };
+  if (releases) await verifyReleaseSources(get, result);
+  return result;
 }
 export async function snapshot(get: Api, repo: string, sha: string, sources: Sources) {
   const path = prefix(repo);

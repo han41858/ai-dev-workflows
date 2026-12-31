@@ -1254,3 +1254,25 @@ test('표준 러너를 설치와 동기화에서 함께 전환하고 사용자 �
   assert.equal(check(root).pin, version);
   assert.equal(install(root, version), 0);
 });
+
+test('정식 메이저 릴리스는 PR 전용이며 지침 요청은 엔진 고정을 유지한다', async (t) => {
+  const { root, files } = installed(t);
+  const f = releaseFixture(['v3.0.0', 'v4.0.0'], [old, version]);
+  const catalog = await lookupReleases(f.read);
+  const release = { catalog, read: f.read };
+  const source = { ...src, release, execution: base, selection: 'engine' };
+  const enginePlan = await plan(root, files, source);
+  assert.equal(enginePlan.releaseKind, 'pr-only');
+  assert.equal(enginePlan.changes.size, 3);
+  assert([...enginePlan.changes.values()].every((body) => body.includes(version)));
+  const guidancePlan = await plan(root, files, { ...source, selection: 'guidance' });
+  assert.equal(guidancePlan.changes.size, 0);
+  await assert.rejects(
+    merge(
+      async () => assert.fail('메이저 PR은 API 호출 전에 보류해야 합니다.'),
+      { ...pending, releaseKind: 'pr-only' },
+      source,
+    ),
+    /release-manual/,
+  );
+});
