@@ -273,6 +273,13 @@ async function work(ctx: IssueSession, live: Live, hooks: Hooks) {
       s.summary = '게시된 후보를 복구하고 격리 검사와 독립 리뷰를 다시 확인합니다.';
     }
     if (action === 'refresh') return await dev.refresh(target.base!);
+    if (live.decision.reason === 'revision_resume') {
+      const refreshBase = s.base === target.base ? undefined : target.base;
+      if (refreshBase) dev.work.git(['merge-base', '--is-ancestor', s.base!, refreshBase]);
+      requireThat((await ctx.pull()).draft, 'pr_changed', '기존 Draft PR을 확인하세요.');
+      await dev.revalidate();
+      return await dev.review(refreshBase);
+    }
     requireThat(s.base === target.base, 'base_moved', '기준이 변경됐습니다.');
     if (action === 'validate') {
       await dev.revalidate();
