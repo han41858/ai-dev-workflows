@@ -316,3 +316,93 @@ test('게시 복구에서 기록과 다른 작업 브랜치로 PR을 만들지 �
   assert.equal(f.local.prCount, 0);
   assert.equal(f.local.modelCalls, 1);
 });
+
+async function interruptedRevision(f) {
+  f.local.respond = (dev, result) => {
+    if (dev && f.local.prCount)
+      return { ...result, status: 'needs_human', reasonDetailCode: 'missing_context', edits: [] };
+    if (dev) return result;
+    return {
+      ...result,
+      status: 'changes_requested',
+      verdict: 'minor',
+      findings: [
+        {
+          level: 'blocker',
+          path: 'src/sum.mjs',
+          line: 2,
+          defect: '뺄셈 범위 누락',
+          evidence: '음수 입력의 테스트 없음',
+          impact: '회귀 확인 불가',
+          fix: '음수 입력 테스트 추가',
+        },
+      ],
+    };
+  };
+  await f.run();
+  const held = await f.read();
+  assert.equal(held.execution.phase, 'revision');
+  assert.equal(held.execution.reasonCode, 'developer_blocked');
+  assert.equal(held.execution.reasonDetailCode, 'missing_context');
+  assert.equal(held.evidence.reviewed, undefined);
+  assert.equal(f.local.pr.draft, true);
+  return held;
+}
+
+for (const moved of [false, true]) {
+  test(
+    '리뷰 반영 보류는 기존 Draft HEAD부터 재검증한다 · ' + (moved ? '기준 전진' : '동일 기준'),
+    async (t) => {
+      const f = fixture(t);
+      const before = await interruptedRevision(f);
+      const { head } = before.evidence;
+      f.local.issue.labels.push({ name: 'ai:manual-merge' });
+      if (moved) {
+        f.local.advance();
+        const { repo } = f.rt;
+        const call = repo.call;
+        repo.call = async (path, ...args) => {
+          const value = await call(path, ...args);
+          if (path === '/pulls/8' && value.head.sha === head) {
+            value.base.sha = before.evidence.base;
+          }
+          return value;
+        };
+      }
+      const calls = f.local.modelCalls;
+      await f.run('issue', { runId: 124 });
+      await f.run('issue', { ...resume, actor: 'reader' });
+      assert.equal(f.local.modelCalls, calls);
+      let checks = 0;
+      const runner = f.hooks.runner;
+      f.hooks.runner = (...args) => {
+        checks++;
+        return runner(...args);
+      };
+      const reviewed = [];
+      f.local.respond = (dev, result) => {
+        assert.equal(dev, false);
+        assert.ok(checks > reviewed.length);
+        assert.equal(f.local.pr.draft, true);
+        reviewed.push(f.local.git('rev-parse', 'ai/issue-7'));
+        return result;
+      };
+      assert.equal((await f.run('issue', resume)).reason, 'manual_merge');
+      const after = await f.read();
+      assert.equal(reviewed[0], head);
+      assert.equal(f.local.prCount, 1);
+      assert.equal(f.local.mergeCount, 0);
+      assert.equal(after.usage.repairs, before.usage.repairs);
+      assert.equal(after.usage.development_runs, before.usage.development_runs);
+      assert.equal(after.evidence.reviewed, after.evidence.validated);
+      if (moved) {
+        assert.equal(f.local.git('rev-parse', after.evidence.head + '^1'), head);
+        assert.deepEqual(reviewed, [head, after.evidence.head]);
+        assert.equal(after.evidence.base, f.local.git('rev-parse', 'main'));
+      } else {
+        assert.deepEqual(reviewed, [head]);
+        assert.equal(after.evidence.head, head);
+      }
+    },
+  );
+}
