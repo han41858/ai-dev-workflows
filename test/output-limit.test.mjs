@@ -60,13 +60,16 @@ for (const name of ['manual', 'automatic']) {
     local.respond = (dev, _result, body) => {
       if (!dev) return;
       bodies.push(body);
-      return bodies.length === 1 ? partial([first]) : done([second]);
+      if (bodies.length === 1) return partial([first]);
+      if (bodies.length === 2) return partial([second]);
+      return done([]);
     };
     const s = await run(rt, 'develop', hooks);
     assert.equal(s.status, 'waiting_merge');
-    assert.equal(local.modelCalls, 3);
+    assert.equal(local.modelCalls, 4);
     assert.equal(local.prCount, 1);
     assert.match(bodies[1], /in_progress로 제출한 편집 1개는 순서대로 누적됐습니다/);
+    assert.match(bodies[2], /in_progress로 제출한 편집 2개는 순서대로 누적됐습니다/);
     const file = local.git('show', 'ai/issue-7:src/sum.mjs');
     assert.match(file, /subtract/);
     assert.match(file, /negate/);
@@ -129,7 +132,13 @@ test('중간 제출 없이 잘리면 확인된 진행 범위가 없다고 알린
 test('마지막 허용 턴까지 중간 제출만 하면 적용 없이 진행 범위와 함께 중단한다', async (t) => {
   const { local, rt, hooks } = project(t, 'automatic');
   rt.config.limits.turns = 2;
-  local.respond = (dev) => (dev ? partial([first]) : undefined);
+  local.respond = (dev, _result, body) => {
+    if (!dev) return;
+    if (local.modelCalls === 1) return partial([first]);
+    assert.match(body, /이번 요청 포함 개발 1회 · 추가 편집 \d+개/);
+    assert.match(body, /in_progress로 끝내지 말고/);
+    return partial([second]);
+  };
   const s = await run(rt, 'develop', hooks);
   assert.equal(s.reasonCode, 'budget_exhausted');
   assert.equal(local.modelCalls, 2);

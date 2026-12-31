@@ -78,6 +78,34 @@ function scenario(agent, mode, inputBytes, replies, lookup = inspect, revision =
   };
 }
 const hold = { status: 'needs_human', summary: privateText, reasonDetailCode: 'none' };
+const outputHint = / \(출력 상한 [^)]+\)/g;
+for (const agent of ['codex', 'claude']) {
+  test(
+    agent + ' 개발 첫 요청과 도구 결과 다음 요청에 출력 상한과 분할 안내를 전달한다',
+    async () => {
+      const run = scenario(agent, 'development', 100000, [
+        [['read_diff', { line: 1, count: 1 }]],
+        { ...hold, title: '', edits: [] },
+      ]);
+      assert.equal((await run.go()).status, 'needs_human');
+      assert.equal(run.bodies.length, 2);
+      for (const [index, serialized] of run.bodies.entries()) {
+        const body = JSON.parse(serialized);
+        const guidance =
+          agent === 'codex'
+            ? body.input.at(-1).content
+            : index === 0
+              ? body.messages.at(-1).content
+              : body.messages.at(-1).content.at(-1).text;
+        assert.equal(agent === 'codex' ? body.max_output_tokens : body.max_tokens, 1000);
+        assert.match(guidance, /출력 상한 1000토큰/);
+        assert.ok(guidance.includes(`이번 요청 포함 개발 ${8 - index}회`));
+        assert.match(guidance, /in_progress로 먼저 제출/);
+      }
+      assert.equal(run.logs[1].inputBudget.tools.read_diff.calls, 1);
+    },
+  );
+}
 for (const [agent, mode, extra] of [
   ['claude', 'review', { verdict: 'hold', findings: [] }],
   ['codex', 'development', { title: '', edits: [] }],
@@ -141,12 +169,12 @@ for (const [agent, mode, extra] of [
     assert.ok(near.logs.every((r) => !r.requireResult));
     assert.match(near.bodies[0], /안내 추가 전 입력 여유/);
     const note = near.bodies[0].match(/ \(안내 추가 전 입력 여유 [0-9]+B\)/)[0];
-    const bare = size - Buffer.byteLength(note);
-    assert.ok(note.includes(String(12000 - bare)));
+    assert.ok(note.includes(String(12000 - size + Buffer.byteLength(note))));
+    const bare = Buffer.byteLength(near.bodies[0].replace(note, '').replace(outputHint, ''));
     const omitted = scenario(agent, mode, bare + 1, [end]);
     await omitted.go();
     assert.equal(omitted.logs[0].inputBudget.remaining, 1);
-    assert.doesNotMatch(omitted.bodies[0], /입력 여유/);
+    assert.doesNotMatch(omitted.bodies[0], /입력 여유|출력 상한/);
     assert.equal(omitted.logs[0].requireResult, false);
     const failedCorrection = scenario(agent, mode, bare + 120, [{ ...end, summary: '' }]);
     await assert.rejects(failedCorrection.go(), { code: 'input_limit' });
@@ -530,8 +558,8 @@ for (const agent of ['codex', 'claude']) {
   test(agent + ' 최종 제출 안내는 그 전에 전송할 수 있던 요청을 막지 않는다', async () => {
     const roomy = scenario(agent, 'development', 400000, [readB, finish], big());
     await roomy.go();
-    // Exactly the size that was sent before any reserve handling applied.
-    const limit = Buffer.byteLength(roomy.bodies[1]);
+    // Size the request without the optional output notes, including those in Claude's history.
+    const limit = Buffer.byteLength(roomy.bodies[1].replace(outputHint, ''));
     assert.equal(JSON.parse(roomy.bodies[1]).tool_choice, undefined);
     const run = scenario(agent, 'development', limit, [readB, finish], big());
     assert.equal((await run.go()).status, 'needs_human');
@@ -545,10 +573,9 @@ for (const agent of ['codex', 'claude']) {
     assert.doesNotMatch(run.bodies[1], /입력 여유가 최종 제출과 형식 교정에/);
     assert.ok(run.bodies[1].includes('b'.repeat(23000)));
     assert.ok(run.logs.every((row) => row.event === 'model_usage_attempt'));
-    // Dropping the optional room hints saves a few dozen bytes at most. Below that the
-    // instructions, the issue context and the latest lookup alone exceed the limit.
+    // Below the minimum, even omitting optional guidance cannot save the request.
     const smallest = Buffer.byteLength(
-      run.bodies[1].replaceAll(/ \(안내 추가 전 입력 여유 [0-9]+B\)/g, ''),
+      run.bodies[1].replace(outputHint, '').replaceAll(/ \(안내 추가 전 입력 여유 [0-9]+B\)/g, ''),
     );
     const tight = scenario(agent, 'development', smallest - 1, [readB, finish], big());
     await assert.rejects(tight.go(), { code: 'input_limit' });

@@ -61,18 +61,25 @@ for (const ready of [true, false]) {
 
 test('중단 뒤 기준이 바뀌면 담당자가 재개한 경우에만 새 HEAD를 검증하고 리뷰한다', async (t) => {
   const f = fixture(t);
+  f.local.respond = (dev, result) => {
+    if (!dev) return;
+    if (f.local.modelCalls === 1) return { ...result, status: 'in_progress', title: '' };
+    return { ...result, edits: [] };
+  };
   await f.run();
   const prior = await f.read();
+  const candidateFile = f.local.git('show', `${prior.evidence.head}:src/sum.mjs`);
+  assert.match(candidateFile, /export const subtract/);
   const release = stop(f);
   await f.run();
   f.local.advance();
   release();
   assert.equal((await f.run()).reason, 'stop_confirmation');
-  assert.equal(f.local.modelCalls, 2);
+  assert.equal(f.local.modelCalls, 3);
   f.local.issue.labels.push({ name: 'ai:manual-merge' });
   assert.equal((await f.run('issue', resume)).action, 'hold');
   f.local.issue.labels.pop();
-  assert.equal(f.local.modelCalls, 2);
+  assert.equal(f.local.modelCalls, 3);
   assert.equal((await f.run('issue', resume)).action, 'queue_merge');
   const next = await f.read();
   assert.equal(next.approval.confirmedStop, 2);
@@ -80,7 +87,8 @@ test('중단 뒤 기준이 바뀌면 담당자가 재개한 경우에만 새 HEA
   assert.equal(next.evidence.base, await f.rt.repo.head(f.rt.config.base));
   assert.notEqual(next.evidence.head, prior.evidence.head);
   assert.equal(next.evidence.reviewed, next.evidence.validated);
-  assert.equal(f.local.modelCalls, 3);
+  assert.equal(f.local.git('show', `${next.evidence.head}:src/sum.mjs`), candidateFile);
+  assert.equal(f.local.modelCalls, 4);
   assert.equal(f.local.mergeCount, 0);
 });
 

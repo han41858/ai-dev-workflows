@@ -545,10 +545,28 @@ export function createModels({
               }
             }
           }
+          let optional = '';
+          if (mode === 'development') {
+            const output = `출력 상한 ${limits.outputTokens}토큰`;
+            const budgetHint = pendingMetadata
+              ? ` (${output})`
+              : ` (${output} · 이번 요청 포함 개발 ${room}회 · 추가 편집 ${limits.edits - submitted.length}개. ${
+                  room <= 1
+                    ? '마지막 요청이면 in_progress로 끝내지 말고 completed 또는 needs_human을 반환하세요.'
+                    : '도구 호출 없이 결과만 요청된 턴에도, 응답에 다 담기 어려우면 완성된 작은 단위만 in_progress로 먼저 제출하세요.'
+                })`;
+            // Leave the input reserve and the result-only fallback unchanged.
+            const bytes = Buffer.byteLength(budgetHint);
+            if (remaining - bytes >= reserve) {
+              optional = budgetHint;
+              remaining -= bytes;
+            }
+          }
           const hint = ' (안내 추가 전 입력 여유 ' + remaining + 'B)';
-          if (remaining >= Buffer.byteLength(hint)) {
+          if (remaining >= Buffer.byteLength(hint)) optional += hint;
+          if (optional) {
             const original = body;
-            body = build(hint);
+            body = build(optional);
             if (!isCodex) withoutHint.set(body.messages.at(-1), original.messages.at(-1));
           }
           const inputBudget = meter.snapshot(correcting);

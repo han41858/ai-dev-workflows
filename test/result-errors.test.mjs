@@ -226,6 +226,17 @@ test('마지막 턴의 정상 중간 제출은 형식 교정 실패로 남기지
   }
 });
 
+for (const agent of ['codex', 'claude']) {
+  test(agent + ' 부분 JSON은 무효이며 교정 후 수락된 편집만 이어서 적용한다', async () => {
+    const tail = { ...edit, before: edit.after, after: edit.after + '\n// 이어진 변경' };
+    const cut = JSON.stringify(partial([tail])).slice(0, -1);
+    const run = develop(agent, [partial([edit]), cut, done([tail])]);
+    assert.deepEqual((await run.go()).edits, [edit, tail]);
+    assert.equal(run.bodies.length, 3);
+    assert.match(feedback(agent, run.bodies[2]), /유효한 JSON/);
+  });
+}
+
 test('교정 뒤 정상 중간 제출을 받으면 이후 한도 중단에 이전 오류 유형을 남기지 않는다', async () => {
   const settled = develop('codex', [done([]), partial([edit]), partial([])], { turns: 3 });
   await assert.rejects(settled.go(), (error) => {
