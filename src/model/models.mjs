@@ -511,10 +511,10 @@ export function createModels({
                   })),
                 };
           };
-          // Keep Claude's cached history unless previous optional hints alone prevent sending.
+          // Prefer dropping Claude's optional history hints to spending the development reserve.
           let body = build();
           let remaining = limits.inputBytes - Buffer.byteLength(serializeRequest(body));
-          if (!isCodex && remaining < 0) {
+          if (!isCodex && (remaining < 0 || (reserve && remaining < reserve))) {
             input = input.map((message) => withoutHint.get(message) ?? message);
             body = build();
             remaining = limits.inputBytes - Buffer.byteLength(serializeRequest(body));

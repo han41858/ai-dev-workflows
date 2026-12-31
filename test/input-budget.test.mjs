@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createModels } from '../src/model/models.mjs';
-import { inputMeter } from '../src/model/input-budget.mjs';
+import { inputMeter, inputReserve } from '../src/model/input-budget.mjs';
 import { createModelUsageTracker } from '../src/model/model-usage.mjs';
 import { explorer } from '../src/workspace.ts';
 import { parsePolicy } from '../src/policy.ts';
@@ -404,6 +404,33 @@ function paired(agent, body) {
         ];
   return calls === results && calls;
 }
+for (const reads of [[readB], [readA, readB]]) {
+  test(`Claude 선택 안내는 조회 ${reads.length}건의 예비 공간을 침범하기 전에 제거한다`, async () => {
+    const replies = () => [...reads, finish];
+    const roomy = scenario('claude', 'development', 400000, replies(), big());
+    await roomy.go();
+    const bare = roomy.bodies
+      .at(-1)
+      .replace(outputHint, '')
+      .replaceAll(/ \(안내 추가 전 입력 여유 [0-9]+B\)/g, '');
+    const size = Buffer.byteLength(bare);
+    let limit = size + 8096;
+    while (limit !== size + inputReserve({ inputBytes: limit, outputTokens: 1000 }))
+      limit = size + inputReserve({ inputBytes: limit, outputTokens: 1000 });
+
+    const run = scenario('claude', 'development', limit, replies(), big());
+    assert.equal((await run.go()).status, 'needs_human');
+    assert.match(run.bodies[0], /출력 상한 1000토큰/);
+    const last = run.bodies.at(-1);
+    assert.doesNotMatch(last, /출력 상한|이전 조회 결과 생략|입력 여유가 최종 제출/);
+    assert.equal(JSON.parse(last).tool_choice, undefined);
+    assert.equal(paired('claude', last), reads.length);
+    assert.ok(last.includes('b'.repeat(23000)));
+    if (reads.length === 2) assert.ok(last.includes('a'.repeat(18000)));
+    assert.equal(run.logs.at(-1).inputBudget.compactedResults, 0);
+  });
+}
+
 for (const agent of ['codex', 'claude']) {
   test(agent + ' 누적 이력이 큰 교정 요청은 오래된 조회 결과를 줄여 전송한다', async () => {
     const replies = () => [readB, readA, readA, { ...finish, summary: '' }, finish];
