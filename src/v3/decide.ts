@@ -435,6 +435,26 @@ export function decide(x: Input) {
     !stopped
   )
     return human('state_conflict');
+  if (
+    resume &&
+    pr!.draft === true &&
+    pr!.base.sha === base &&
+    !reviewed &&
+    !ciGrant &&
+    e.status === 'needs_human' &&
+    e.phase === 'revision' &&
+    e.reasonCode === 'developer_blocked' &&
+    e.reasonDetailCode === 'missing_context'
+  ) {
+    const moved = f.base !== base;
+    if (
+      left < reviewRequests(a?.models) * (moved ? 2 : 1) ||
+      runs >= c.limits.attempts ||
+      (moved && (usage.base_refresh ?? 0) >= c.limits.refreshes)
+    )
+      return human('budget_exhausted');
+    return result('validate', 'revision_resume', 'result');
+  }
   if (f.base !== base) {
     if (x.turn) return result('release', 'base_changed', 'observation');
     const exhausted =

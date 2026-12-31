@@ -95,6 +95,36 @@ function checkpoint(x, evidence = {}, status = 'needs_human') {
   return x.checkpoint;
 }
 const action = (x, expected) => assert.equal(decide(x).action, expected, JSON.stringify(decide(x)));
+test('후보 재검증은 서명된 Draft, 재개 권한, 보류 사유와 잔여 한도를 확인한다', () => {
+  const x = fixture(true);
+  const { checkpoint: c, observation: o } = x;
+  o.candidate.pr.draft = true;
+  delete c.evidence.reviewed;
+  delete c.evidence.validated;
+  Object.assign(c.execution, {
+    status: 'needs_human',
+    phase: 'revision',
+    reasonCode: 'developer_blocked',
+    reasonDetailCode: 'missing_context',
+  });
+  assert.equal(decide(x).reason, 'resume_required');
+  x.manual = { kind: 'resume', actor: 'writer' };
+  assert.equal(decide(x).reason, 'revision_resume');
+  action(x, 'validate');
+
+  const other = structuredClone(x);
+  other.observation.candidate.pr.head.sha = 'b'.repeat(64);
+  assert.equal(decide(other).reason, 'state_conflict');
+
+  c.execution.reasonDetailCode = 'edit_scope';
+  assert.equal(decide(x).reason, 'resume_required');
+  c.execution.reasonDetailCode = 'missing_context';
+  o.candidate.pr.draft = false;
+  assert.equal(decide(x).reason, 'resume_required');
+  o.candidate.pr.draft = true;
+  c.usage.requests = x.config.limits.requests;
+  assert.equal(decide(x).reason, 'budget_exhausted');
+});
 test('신규 개별 승인과 폐지된 라벨, 이벤트 순서 및 불변성', () => {
   const x = fixture(),
     o = x.observation;

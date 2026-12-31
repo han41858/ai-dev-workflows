@@ -664,7 +664,7 @@ export class Development {
     });
     requireThat(s.pullNumber, 'uncertain_pr', 'PR 상태를 확인하세요.');
   }
-  async review() {
+  async review(refreshBase?: string) {
     const { ctx } = this,
       { s, config: c } = ctx;
     for (;;) {
@@ -712,6 +712,12 @@ export class Development {
       await ctx.guard(true, result.status === 'pass' && reviewed.draft ? 'review' : undefined);
       remember(s, ctx.rt.key, c, this.work);
       recordReview(ctx, result, this.work);
+      // A review of a preserved draft against its old base is not approval of the new base.
+      if (refreshBase && (result.status === 'pass' || result.status === 'changes_requested')) {
+        requireThat(reviewed.draft, 'pr_changed', '기존 Draft PR을 확인하세요.');
+        await ctx.save();
+        return await this.refresh(refreshBase);
+      }
       if (result.status === 'pass') {
         if (old)
           s.comparison = {
