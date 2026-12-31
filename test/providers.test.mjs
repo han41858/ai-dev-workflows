@@ -164,6 +164,25 @@ test('입력 초과와 모델 누락은 요청 전 거부, 출력 한도와 끊�
   assert.equal(lost.rows[0].usage.input_tokens, 3);
   assert.equal(lost.rows[0].complete, false);
 });
+for (const agent of ['codex', 'claude']) {
+  test(agent + ' 출력 한도 신호가 있으면 완전한 JSON도 무효로 보고 사용량은 기록한다', async () => {
+    const data = await (agent === 'codex' ? codex(pass) : claude(pass)).json();
+    const limits = { outputTokens: 1000 };
+    const cut = Response.json({
+      ...data,
+      usage: { output_tokens: 17 },
+      ...(agent === 'codex'
+        ? { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } }
+        : { stop_reason: 'max_tokens' }),
+    });
+    const run = harness(agent, [cut], limits);
+    await assert.rejects(run.go(), { code: 'output_limit', limit: limits.outputTokens });
+    assert.equal(run.bodies.length, 1);
+    assert.equal(run.rows.length, 1);
+    assert.equal(run.rows[0].usage.output_tokens, 17);
+  });
+}
+
 test('응답 대기 제한은 진행 중인 호출도 중단한다', async () => {
   const wait = (signal) =>
     new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
