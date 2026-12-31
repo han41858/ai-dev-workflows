@@ -19,7 +19,7 @@ jobs:
           sparse-checkout: .github
           sparse-checkout-cone-mode: false
       - name: 워크플로 연결과 필수 검사 확인
-        uses: han41858/ai-dev-workflows@e0ce635bc6b2b375fbe1ea1e29fd99596ea827488e63b832b843223777716d53
+        uses: han41858/ai-dev-workflows@8133444054d8b3b24ac5d33b715e6483effba2e27d54b8f115e3c42d96f2c1f9
         with:
           stage: check
         env:

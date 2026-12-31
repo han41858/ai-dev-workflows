@@ -849,6 +849,7 @@ export class Development {
       '🔄 자동 개발: 최신 기준 반영 및 재검증',
     );
     work.checkout(s.head!);
+    await this.draft();
     await this.review();
   }
 }

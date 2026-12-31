@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { decide, relationHash } from '../src/v3/decide.ts';
 import { scope } from '../src/dependencies.ts';
 import { proof, hash } from '../src/policy.ts';
+import { identify } from '../src/github/operation.ts';
 import {
   state,
   issue,
@@ -475,4 +476,24 @@ test('자기 저장소는 라벨 누락·해제 후에도 자동 머지를 예�
       }
     }
   }
+});
+
+test('게시 복구는 현재 후보의 푸시 확인 기록과 명시적 재개를 요구한다', () => {
+  const x = fixture();
+  checkpoint(x, { base, head }, 'developing');
+  const c = x.checkpoint;
+  c.execution.phase = 'publication';
+  c.usage.write_push = 1;
+  c.execution.receipts = [identify(c, { kind: 'push', sha: head, sequence: 1 }).id];
+  assert.equal(decide(x).reason, 'candidate_missing');
+  x.manual = { kind: 'resume', actor: 'writer' };
+  assert.equal(decide(x).action, 'validate');
+  assert.equal(decide(x).target.head, head);
+  x.observation.base.commit.sha = 'f'.repeat(40);
+  assert.equal(decide(x).action, 'refresh');
+  c.usage.base_refresh = x.config.limits.refreshes;
+  assert.equal(decide(x).reason, 'budget_exhausted');
+  c.usage.base_refresh = 0;
+  c.execution.receipts = [identify(c, { kind: 'push', sha: head, sequence: 2 }).id];
+  assert.equal(decide(x).reason, 'candidate_missing');
 });
