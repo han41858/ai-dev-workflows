@@ -65,7 +65,7 @@ export function validationIdentity(
       ]);
       let files = 0;
       let bytes = 0;
-      function visit(path: string) {
+      function visit(path: string): boolean {
         const file = join(dir, path);
         const stat = lstatSync(file);
         if (++files > 20000) return false;
