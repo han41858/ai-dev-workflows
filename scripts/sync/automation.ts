@@ -43,7 +43,10 @@ export async function currentSignal(
 ) {
   const { SYNC_RELEASE_TAG: tag, SYNC_RELEASE_ID: id, SYNC_GUIDANCE_SHA: sha } = env;
   if (tag || id) {
-    assert(selection === 'engine' && !sha && tag && id && /^[1-9][0-9]*$/.test(id), 'invalid-signal');
+    assert(
+      selection === 'engine' && !sha && tag && id && /^[1-9][0-9]*$/.test(id),
+      'invalid-signal',
+    );
     if (tag !== src.release?.catalog.latest.tag) return false;
     const release = await get(prefix(engine) + 'releases/' + id);
     assert(
@@ -57,7 +60,9 @@ export async function currentSignal(
   if (sha) {
     assert(selection === 'guidance' && isSha(sha), 'invalid-signal');
     if (sha !== src.native.sha) {
-      const diff = await get(prefix(native) + 'compare/' + sha + '...' + src.native.sha + '?per_page=1');
+      const diff = await get(
+        prefix(native) + 'compare/' + sha + '...' + src.native.sha + '?per_page=1',
+      );
       return diff.status === 'ahead' && diff.merge_base_commit?.sha === sha;
     }
   }

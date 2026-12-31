@@ -16,7 +16,8 @@ export class Blocked extends Error {
       | 'release-evidence'
       | 'release-manual'
       | 'unverified-pin'
-      | 'downgrade',
+      | 'downgrade'
+      | 'stopped',
   ) {
     super(reason);
   }

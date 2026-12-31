@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { currentSignal, guardedWrites, managedTargets, recheckWaiting, switchState } from '../scripts/sync/automation.ts';
+import {
+  currentSignal,
+  guardedWrites,
+  managedTargets,
+  recheckWaiting,
+  switchState,
+} from '../scripts/sync/automation.ts';
 
 const sha = 'a'.repeat(40);
 const next = 'b'.repeat(40);
@@ -21,9 +27,15 @@ test('draft, prerelease and obsolete release dispatches cannot start deployment'
     return release;
   };
   assert.equal(await currentSignal(get, env, 'engine', source), true);
-  assert.equal(await currentSignal(get, { ...env, SYNC_RELEASE_TAG: 'v3.0.0' }, 'engine', source), false);
+  assert.equal(
+    await currentSignal(get, { ...env, SYNC_RELEASE_TAG: 'v3.0.0' }, 'engine', source),
+    false,
+  );
   for (const change of [{ draft: true }, { prerelease: true }, { id: 41 }]) {
-    await assert.rejects(currentSignal(async () => ({ ...release, ...change }), env, 'engine', source), /invalid-signal/);
+    await assert.rejects(
+      currentSignal(async () => ({ ...release, ...change }), env, 'engine', source),
+      /invalid-signal/,
+    );
   }
 });
 
@@ -31,7 +43,10 @@ test('guidance queued behind another merged change follows the current verified 
   const env = { SYNC_GUIDANCE_SHA: sha };
   const compare = async () => ({ status: 'ahead', merge_base_commit: { sha } });
   assert.equal(await currentSignal(compare, env, 'guidance', source), true);
-  assert.equal(await currentSignal(async () => ({ status: 'diverged' }), env, 'guidance', source), false);
+  assert.equal(
+    await currentSignal(async () => ({ status: 'diverged' }), env, 'guidance', source),
+    false,
+  );
   await assert.rejects(currentSignal(compare, env, 'engine', source), /invalid-signal/);
 });
 
@@ -43,12 +58,18 @@ test('each write checks the live switch, and unavailable settings fail closed', 
     if (!value) throw new Error('variables unavailable');
     return { name: 'SYNC_ENABLED', value };
   };
-  const get = guardedWrites(async (path, method) => sent.push([path, method]), () => switchState(control));
+  const get = guardedWrites(
+    async (path, method) => sent.push([path, method]),
+    () => switchState(control),
+  );
   await get('product', 'GET');
   await get('product', 'POST');
   await assert.rejects(get('product', 'PUT'), /stopped/);
   await assert.rejects(get('product', 'PATCH'), /unavailable/);
-  assert.deepEqual(sent, [['product', 'GET'], ['product', 'POST']]);
+  assert.deepEqual(sent, [
+    ['product', 'GET'],
+    ['product', 'POST'],
+  ]);
 });
 
 test('long CI is retried only for still-waiting proposals and the retry budget ends', async () => {
@@ -69,6 +90,13 @@ test('long CI is retried only for still-waiting proposals and the retry budget e
     async (delay) => delays.push(delay),
   );
   assert.deepEqual([...attempts.values()], [3, 1, 4]);
-  assert.deepEqual(results, [[2, 'blocked'], [1, 'applied'], [3, 'timed-out']]);
-  assert.equal(delays.reduce((sum, delay) => sum + delay, 0), 720_000);
+  assert.deepEqual(results, [
+    [2, 'blocked'],
+    [1, 'applied'],
+    [3, 'timed-out'],
+  ]);
+  assert.equal(
+    delays.reduce((sum, delay) => sum + delay, 0),
+    720_000,
+  );
 });

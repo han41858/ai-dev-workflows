@@ -18,7 +18,13 @@ import {
 import { publish, merge } from './publish.ts';
 import type { Selection } from './plan.ts';
 import { followup, waitingTarget, type WaitingTarget } from './followup.ts';
-import { currentSignal, guardedWrites, managedTargets, recheckWaiting, switchState } from './automation.ts';
+import {
+  currentSignal,
+  guardedWrites,
+  managedTargets,
+  recheckWaiting,
+  switchState,
+} from './automation.ts';
 
 import { applied, observe, proposal, rollout, uncertain, writeRollout } from './rollout.ts';
 
@@ -252,7 +258,9 @@ export async function run(
             hold(index, result.code ?? 'stale-proposal');
           } else {
             errors++;
-            record(stage, index, { code: result.code ?? result.status }, false, { label: row.label });
+            record(stage, index, { code: result.code ?? result.status }, false, {
+              label: row.label,
+            });
           }
         }
         console.log({ index, stage, ...result });
@@ -265,7 +273,12 @@ export async function run(
   return followups;
 }
 if (import.meta.main)
-  run(services, process.env, (process.env.SYNC_SELECTION || 'both') as Selection, process.env.SYNC_MANAGED_ROLLOUT === 'true').catch((error) => {
+  run(
+    services,
+    process.env,
+    (process.env.SYNC_SELECTION || 'both') as Selection,
+    process.env.SYNC_MANAGED_ROLLOUT === 'true',
+  ).catch((error) => {
     const info = failure(error);
     record(stage, undefined, info);
     if (info.code === 'source-ci-pending') {
