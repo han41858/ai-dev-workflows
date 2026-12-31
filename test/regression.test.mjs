@@ -15,6 +15,7 @@ const evidence = '// SEVEN_PUBLIC_CHECKS\n';
 for (const scenario of ['targeted', 'weaken', 'delete', 'unstable', 'unavailable', 'limit']) {
   test('직전 후보의 7건 중 2건 회귀 차단 ' + scenario, async (t) => {
     const f = fixture(t);
+    const log = t.mock.method(console, 'error', () => {});
     f.rt.config.modelProfile = 'balanced';
     if (scenario === 'targeted') f.rt.config.checks[0].command = 'node check.mjs "$@"';
     if (scenario === 'limit') f.rt.config.limits.repairs = 1;
@@ -84,6 +85,11 @@ for (const scenario of ['targeted', 'weaken', 'delete', 'unstable', 'unavailable
     };
     await f.run();
     const c = await f.read();
+    const logs = log.mock.calls.map(({ arguments: [line] }) => String(line)).join('\n');
+    if (scenario !== 'unavailable') {
+      assert.match(logs, /overlay_failed|historical_baseline_failed/);
+      assert.doesNotMatch(logs, /hidden-original|SEVEN_PUBLIC_CHECKS/);
+    }
     assert(!JSON.stringify(c).includes('SEVEN_PUBLIC_CHECKS'));
     assert(!JSON.stringify(c).includes('hidden-original'));
     if (['unstable', 'unavailable', 'limit'].includes(scenario)) {

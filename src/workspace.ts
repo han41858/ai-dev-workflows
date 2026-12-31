@@ -1,6 +1,10 @@
 import { diagnoseCheck, diagnosticCodes, diagnosticLocations } from './check-diagnosis.ts';
 import { regularFiles } from './tree.ts';
-import { withoutValidationTiming } from './validation-timing.ts';
+import {
+  validationConflict,
+  validationIdentity,
+  withoutValidationTiming,
+} from './validation-timing.ts';
 import { formatRun, type FormatRun } from './format-proof.ts';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -384,12 +388,26 @@ export function validate(
       final.set(p, data);
     }
     for (const check of c.checks) {
-      const result = measure('candidate', check, () => runner(candidate, c.image, check, changed));
+      const result = measure(
+        'candidate',
+        check,
+        () => runner(candidate, c.image, check, changed),
+        validationIdentity(candidate, c, check, changed, runner === docker),
+      );
       if (result.ok) continue;
-      const baseline = measure('baseline', check, () => runner(baseDir, c.image, check, changed));
-      if (!baseline.ok)
+      const baseline = measure(
+        'baseline',
+        check,
+        () => runner(baseDir, c.image, check, changed),
+        validationIdentity(baseDir, c, check, changed, runner === docker),
+      );
+      if (!baseline.ok) {
+        validationConflict('candidate_baseline_failed', check);
         throw new Halt('baseline_failed', check.name + ' 기준 검사도 실패했습니다.');
-      throw checkFailure(check.name, result);
+      }
+      throw Object.assign(checkFailure(check.name, result), {
+        validation: validationConflict('candidate_failed', check),
+      });
     }
     replay?.(candidate);
     if (evidence) onFormat!(evidence);
