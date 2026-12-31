@@ -363,8 +363,9 @@ for (const moved of [false, true]) {
         const call = repo.call;
         repo.call = async (path, ...args) => {
           const value = await call(path, ...args);
-          if (path === '/pulls/8' && value.head.sha === head)
+          if (path === '/pulls/8' && value.head.sha === head) {
             value.base.sha = before.evidence.base;
+          }
           return value;
         };
       }
