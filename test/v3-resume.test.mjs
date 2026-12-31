@@ -357,7 +357,17 @@ for (const moved of [false, true]) {
       const before = await interruptedRevision(f);
       const { head } = before.evidence;
       f.local.issue.labels.push({ name: 'ai:manual-merge' });
-      if (moved) f.local.advance();
+      if (moved) {
+        f.local.advance();
+        const { repo } = f.rt;
+        const call = repo.call;
+        repo.call = async (path, ...args) => {
+          const value = await call(path, ...args);
+          if (path === '/pulls/8' && value.head.sha === head)
+            value.base.sha = before.evidence.base;
+          return value;
+        };
+      }
       const calls = f.local.modelCalls;
       await f.run('issue', { runId: 124 });
       await f.run('issue', { ...resume, actor: 'reader' });
