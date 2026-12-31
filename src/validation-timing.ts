@@ -23,7 +23,7 @@ type Measurement = {
 export function validationTimings(now = () => performance.now()) {
   const rows = new Map<string, Measurement>();
   const measure: MeasureValidation = (scope, stage, check) => {
-    const name = stageNamePattern.test(stage.name) ? stage.name.slice(0, 64) : 'unknown';
+    const name = stageNamePattern.test(stage.name) ? stage.name : 'unknown';
     const key = scope + ':' + name;
     const row = rows.get(key) ?? { scope, name, runs: 0, failures: 0, ms: 0 };
     const start = now();
@@ -41,6 +41,19 @@ export function validationTimings(now = () => performance.now()) {
   };
   return {
     measure,
-    measurements: () => [...rows.values()].map((row) => ({ ...row, ms: Math.round(row.ms) })),
+    measurements: () => {
+      const longNameIds = new Map<string, number>();
+      return [...rows.values()].map((row) => {
+        let name = row.name;
+        if (name.length > 64) {
+          const id = longNameIds.get(name) ?? longNameIds.size + 1;
+          longNameIds.set(name, id);
+          // The separator cannot appear in a valid stage name.
+          const suffix = `~${id}`;
+          name = name.slice(0, 64 - suffix.length) + suffix;
+        }
+        return { ...row, name, ms: Math.round(row.ms) };
+      });
+    },
   };
 }
