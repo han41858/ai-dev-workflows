@@ -19,8 +19,8 @@ async function approvedHandover(
 ): Promise<HandoverTarget | undefined> {
   if (
     typeof repo.head !== 'function' ||
-    !positive(record.pullNumber) ||
-    !isSha(record.head) ||
+    (record.pullNumber !== undefined && (!positive(record.pullNumber) || !isSha(record.head))) ||
+    (record.pullNumber === undefined && (record.head !== undefined || !isSha(record.base))) ||
     record.pending ||
     record.mergedSha ||
     !['needs_human', 'failed', 'ci_failed'].includes(record.status)
@@ -37,13 +37,14 @@ async function approvedHandover(
     const data = JSON.parse(Buffer.from(file.content, 'base64').toString('utf8'));
     if (
       data?.issue === issue &&
-      data.pr === record.pullNumber &&
-      data.previousHead === record.head &&
+      positive(data.pr) &&
+      (record.pullNumber === undefined || data.pr === record.pullNumber) &&
+      data.previousHead === (record.head ?? null) &&
       isSha(data.head) &&
       data.head !== record.head &&
       isSha(data.mergedSha)
     )
-      return { head: data.head, mergedSha: data.mergedSha };
+      return { pullNumber: data.pr, head: data.head, mergedSha: data.mergedSha };
   } catch {
     // Unparseable optional approval cannot attest a handover.
   }
