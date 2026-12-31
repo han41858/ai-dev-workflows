@@ -517,7 +517,8 @@ test('중앙 동기화는 보호된 실행 설정을 유지하고 workflow_dispa
   assert.equal(
     w.jobs.sync.if,
     "github.repository == 'han41858/ai-dev-workflows' && github.ref == 'refs/heads/main' && " +
-      "github.event_name == 'workflow_dispatch' && (inputs.mode == 'preview' || vars.SYNC_ENABLED == 'true')",
+      "github.ref_protected && github.event_name == 'workflow_dispatch' && " +
+      "(inputs.mode == 'preview' || vars.SYNC_ENABLED == 'true')",
   );
   assert.equal(w.jobs.sync.env.MODE, "${{ inputs.mode || 'preview' }}");
   assert.doesNotMatch(JSON.stringify(w), /github.event.schedule|steps.gate/);
@@ -527,10 +528,26 @@ test('중앙 동기화는 보호된 실행 설정을 유지하고 workflow_dispa
   assert.equal(w.on.workflow_dispatch.inputs.mode.type, 'choice');
   assert.equal(w.permissions['pull-requests'], 'read');
   assert.equal(w.concurrency['cancel-in-progress'], false);
+  assert.equal(w.concurrency.queue, 'max');
+  assert.deepEqual(w.on.workflow_dispatch.inputs.selection.options, ['both', 'engine', 'guidance']);
   assert.equal(w.jobs.sync.environment, 'common-sync');
   const run = w.jobs.sync.steps.at(-1);
   assert.doesNotMatch(JSON.stringify(w), /SYNC_MODE|APPROVED_PAIR/);
   assert.equal(run.run, 'node scripts/sync/run.ts');
+});
+
+test('정식 릴리스 요청은 제품 자격 증명 없이 보호된 main으로 전달된다', () => {
+  const w = parse(readFileSync('.github/workflows/sync-release.yml', 'utf8'));
+  assert.deepEqual(w.on, { release: { types: ['published'] } });
+  assert.deepEqual(w.permissions, { actions: 'write' });
+  const job = w.jobs.dispatch;
+  assert.match(job.if, /!github\.event\.release\.draft && !github\.event\.release\.prerelease/);
+  assert.equal(job.environment, undefined);
+  assert.equal(job.steps.length, 1);
+  const [step] = job.steps;
+  assert.match(step.run, /ref:"main"/);
+  assert.match(step.run, /selection:"engine"/);
+  assert.doesNotMatch(JSON.stringify(w), /secrets\.|uses:|checkout/);
 });
 
 test('지침 변경 때만 README와 docs 직속 문서의 기존 고정 링크 및 검토 기록을 함께 갱신한다', async () => {
