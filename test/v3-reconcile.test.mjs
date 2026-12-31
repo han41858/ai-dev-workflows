@@ -801,3 +801,41 @@ test('REST 잔여 1회면 후속 요청 예약을 쓰지 않고 다음 대조에
   await f.scan();
   assert.equal(f.sent.length, 1);
 });
+
+test('수동 후속 대조는 개별 인계를 읽기 전용으로 검증해 완료를 보고한다', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: now - 600000 });
+  const f = handoverFixture();
+  const policy = hash('config');
+  f.prev.policy = policy;
+  let row;
+  const journal = new CheckpointJournal(
+    {
+      ...f.api,
+      list: async () => [],
+      call: async (_, method, payload) => (row = { ...comment(f.prev), body: payload.body }),
+    },
+    17,
+    key,
+  );
+  await journal.save(f.prev);
+  const { list, call } = f.api;
+  f.api.list = async (path, ...args) => {
+    if (path.includes('/runs?created=')) return [];
+    if (path.startsWith('/issues?state=open')) return [];
+    if (path.startsWith('/issues?state=closed')) return [f.child];
+    if (path === '/issues/17/comments') return [row];
+    return list(path, ...args);
+  };
+  f.api.call = async (path, method, ...args) => {
+    assert.ok(!method || method === 'GET');
+    return call(path, method, ...args);
+  };
+  const messages = [];
+  assert.deepEqual(
+    await reconcileV3(f.api, f.policy, key, policy, (x) => messages.push(x), now, {
+      automatic: false,
+    }),
+    [],
+  );
+  assert(messages.some((message) => message.includes('#17 · 완료 · 수동 인계 증거 검증')));
+});
