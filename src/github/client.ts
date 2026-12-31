@@ -12,6 +12,11 @@ import { isSha, positive, Halt, requireThat, type Policy, type Ci } from '../pol
 const freshReads = new AsyncLocalStorage<boolean>();
 export const unconditional = <T>(fn: () => T) => freshReads.run(true, fn);
 
+// A short consistency check may read, but must not wait for transport or quota retries.
+const readDeadline = new AsyncLocalStorage<AbortSignal>();
+export const boundedReads = <T>(signal: AbortSignal, fn: () => T) =>
+  readDeadline.run(signal, () => unconditional(fn));
+
 type Reply = Pick<Response, 'ok' | 'status' | 'headers' | 'body' | 'json'>;
 
 // A second fetch can reuse another stale pooled socket. Use a one-shot TLS
@@ -131,7 +136,12 @@ export class GitHub {
     const pause = until - this.wallNow();
     if (pause <= 0) return;
     const limit = new RateLimitError(until, 'primary');
-    if (until + timeoutMs >= this.deadline || pause > 2147483647 - timeoutMs) throw limit;
+    if (
+      readDeadline.getStore() ||
+      until + timeoutMs >= this.deadline ||
+      pause > 2147483647 - timeoutMs
+    )
+      throw limit;
     try {
       await this.clock.sleep(pause, AbortSignal.timeout(pause + timeoutMs));
     } catch {
@@ -162,6 +172,11 @@ export class GitHub {
     const elapsed = () => now() - started;
     const safe = method === 'GET' && body === undefined;
     const read = safe || query;
+    const bounded = readDeadline.getStore();
+    if (bounded) {
+      bounded.throwIfAborted();
+      requireThat(read, 'api_contract', '읽기 전용 관측입니다.');
+    }
     if (!read) this.validators.clear();
     const conditional = safe && !freshReads.getStore();
     const prior = conditional ? this.validators.get(path) : undefined;
@@ -179,7 +194,7 @@ export class GitHub {
       body: body === undefined ? undefined : JSON.stringify(body),
       // Never followed. The status separates a redirect from a transport failure.
       redirect: 'manual' as const,
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: bounded ?? AbortSignal.timeout(timeoutMs),
     };
     let response: Reply;
     const operation = graphql
@@ -250,6 +265,7 @@ export class GitHub {
       } catch (error) {
         const code = connectionCode(error);
         if (
+          !bounded &&
           safe &&
           !waited &&
           !fresh &&
@@ -291,7 +307,7 @@ export class GitHub {
       data = graphql && response.ok ? await parse(response, row) : undefined;
       if (graphql) this.counts?.charge(data?.data?.rateLimit?.cost);
       rate = await rateLimit(response, this.wallNow(), data?.errors);
-      if (rate && !waited) {
+      if (rate && !waited && !bounded) {
         const pause = Math.max(0, rate.retryAt - this.wallNow());
         if (rate.retryAt + timeoutMs < this.deadline && pause <= 2147483647 - timeoutMs) {
           void response.body?.cancel().catch(() => {});
@@ -311,7 +327,8 @@ export class GitHub {
           continue;
         }
       }
-      if (waited || !read || ![502, 503, 504].includes(response.status) || retries >= 2) break;
+      if (bounded || waited || !read || ![502, 503, 504].includes(response.status) || retries >= 2)
+        break;
       const pause = 500 * 2 ** retries;
       if (options.signal.aborted || elapsed() + pause >= timeoutMs) break;
       void response.body?.cancel().catch(() => {});

@@ -503,13 +503,14 @@ export class Development {
     requireThat(isSha(sha), 'invalid_commit', '커밋을 확인할 수 없습니다.');
     // Stop early on a visible change. The write below repeats the full check before the push.
     await ctx.guard(true, step ?? 'entry');
-    if (s.pullNumber)
-      requireThat((await ctx.pull()).state === 'open', 'pr_closed', 'PR이 닫혔습니다.');
+    const number = s.pullNumber;
+    if (number) await ctx.pull(true);
     if (ctx.rt.ciAttempt && s.reviewed === s.validated) await ctx.failedCI();
     const formatProof = this.formatRun && { scope: proof(base, sha), run: this.formatRun };
+    const push = { kind: 'push', sha, previous: s.head ?? null, base } as const;
     await ctx.mark('developing', 'publication');
     await ctx.write(
-      { kind: 'push', sha, previous: s.head ?? null, base },
+      push,
       async () => {
         work.push(ctx.branch, sha);
       },
@@ -518,7 +519,7 @@ export class Development {
     );
     requireThat(s.head === sha, 'uncertain_push', '원격 커밋을 확인하세요.');
     s.formatProof = formatProof;
-    if (s.pullNumber) await ctx.pull();
+    if (number) await ctx.pullAfterPush(number, push);
   }
   async develop(phase: DevelopmentPhase, feedback?: unknown) {
     const { work, ctx } = this;
@@ -673,8 +674,7 @@ export class Development {
         'missing_validation',
         '게시 전 검증 근거가 없습니다.',
       );
-      const pr = await ctx.pull();
-      requireThat(pr.state === 'open', 'pr_closed', 'PR이 닫혔습니다.');
+      await ctx.pull(true);
       if (s.reviewed === s.validated) break;
       const old = prior(ctx.rt.key, s);
       const revisionDiff = old && this.work.diff(old.head, s.head);
@@ -706,8 +706,7 @@ export class Development {
           },
         },
       });
-      const reviewed = await ctx.pull();
-      requireThat(reviewed.state === 'open', 'pr_closed', 'PR이 닫혔습니다.');
+      const reviewed = await ctx.pull(true);
       // A passed draft gets the full check below before it is marked ready.
       await ctx.guard(true, result.status === 'pass' && reviewed.draft ? 'review' : undefined);
       remember(s, ctx.rt.key, c, this.work);

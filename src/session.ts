@@ -1,8 +1,10 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { matchesGrantBase } from './repair-context.ts';
 import type { Step } from './model/profile.ts';
 import type { CheckpointJournal } from './github/checkpoint.ts';
 import { scope, branch } from './dependencies.ts';
 import {
+  Halt,
   hash,
   isSha,
   positive,
@@ -20,6 +22,8 @@ import {
   GitHub,
   has,
   matchesPull,
+  boundedReads,
+  unconditional,
   type Json,
 } from './github/client.ts';
 export { scope, branch };
@@ -186,22 +190,104 @@ export abstract class Session {
       '저장소 설정이 바뀌었습니다.',
     );
   }
-  async pull() {
-    const { s } = this;
-    const pr = await this.repo.call('/pulls/' + s.pullNumber);
-    requireThat(
-      pr?.number === s.pullNumber && isSha(pr.head?.sha) && typeof pr.draft === 'boolean',
-      'api_contract',
-      'PR 응답을 확인할 수 없습니다.',
+  private pullMismatch(
+    code: string,
+    reason: 'api_contract' | 'pr_changed' | 'pr_closed' = 'pr_changed',
+  ): never {
+    console.error(JSON.stringify({ event: 'pr_mismatch', code }));
+    throw new Halt(
+      reason,
+      reason === 'api_contract'
+        ? 'PR 응답을 확인할 수 없습니다.'
+        : reason === 'pr_closed'
+          ? 'PR이 닫혔습니다.'
+          : '연결 PR의 대상 또는 HEAD가 다릅니다.',
     );
-    requireThat(
-      !!s.head &&
-        matchesPull(pr, s.repo, this.branch, this.config.base, s.head) &&
-        pr.body?.includes(this.marker),
-      'pr_changed',
-      '연결 PR의 대상 또는 HEAD가 다릅니다.',
-    );
+  }
+  private async readPull(number: number | undefined): Promise<Json> {
+    const pr = await this.repo.call('/pulls/' + number).catch((error) => {
+      if (error instanceof Halt && error.code === 'api_contract')
+        this.pullMismatch('response', 'api_contract');
+      throw error;
+    });
+    if (
+      !positive(number) ||
+      !positive(pr?.number) ||
+      !isSha(pr.head?.sha) ||
+      typeof pr.draft !== 'boolean' ||
+      !['open', 'closed'].includes(pr.state) ||
+      (pr.body != null && typeof pr.body !== 'string')
+    )
+      this.pullMismatch('response', 'api_contract');
+    if (pr.number !== number) this.pullMismatch('number', 'api_contract');
+    if (pr.head.repo?.full_name !== this.s.repo) this.pullMismatch('head_repository');
+    if (pr.head.ref !== this.branch) this.pullMismatch('head_branch');
+    if (pr.base?.repo?.full_name !== this.s.repo) this.pullMismatch('base_repository');
+    if (pr.base.ref !== this.config.base) this.pullMismatch('base_branch');
+    if (!pr.body?.includes(this.marker)) this.pullMismatch('marker');
     return pr;
+  }
+  async pull(open = false) {
+    const pr = await this.readPull(this.s.pullNumber);
+    if (pr.head.sha !== this.s.head) this.pullMismatch('head');
+    if (open && pr.state !== 'open') this.pullMismatch('state', 'pr_closed');
+    return pr;
+  }
+  // Called only after the push reservation has been settled against the remote ref.
+  async pullAfterPush(number: number, push: Extract<Intent, { kind: 'push' }>) {
+    let retries = 0;
+    const log = (result: string, code: string) =>
+      console.error(JSON.stringify({ event: 'pr_publication', result, code, retries }));
+    const read = async () => {
+      if (this.s.pullNumber !== number) this.pullMismatch('number');
+      const pr = await this.readPull(number);
+      if (pr.state !== 'open')
+        this.pullMismatch('state', pr.head.sha === push.sha ? 'pr_closed' : 'pr_changed');
+      if (pr.head.sha === push.sha) return true;
+      if (pr.head.sha !== push.previous) this.pullMismatch('head');
+      return false;
+    };
+    const timeout = new Halt('pr_changed', '제한 시간 내 PR HEAD를 확인하지 못했습니다.');
+    let hold = 'verification_failed';
+    try {
+      if (await unconditional(read)) return;
+      const controller = new AbortController();
+      const { signal } = controller;
+      try {
+        await Promise.race([
+          delay(5000, undefined, { signal }).then(() => {
+            controller.abort(timeout);
+            throw timeout;
+          }),
+          boundedReads(signal, async () => {
+            for (const pause of [250, 750]) {
+              retries++;
+              log('retry', 'previous_head');
+              await delay(pause, undefined, { signal });
+              await this.guard();
+              signal.throwIfAborted();
+              requireThat(
+                (await this.repo.head(this.config.base)) === push.base,
+                'base_moved',
+                '기준이 다시 변경됐습니다.',
+              );
+              signal.throwIfAborted();
+              const fresh = await read();
+              signal.throwIfAborted();
+              if (fresh) return;
+            }
+            hold = 'stale_exhausted';
+            this.pullMismatch('head');
+          }),
+        ]);
+      } finally {
+        controller.abort();
+      }
+      log('recovered', 'expected_head');
+    } catch (error) {
+      log('held', error === timeout ? 'deadline' : hold);
+      throw error;
+    }
   }
   abstract plan(issue: Json, repo?: GitHub): Promise<{ ready: boolean; plan: string }>;
   async failedCI() {
