@@ -48,3 +48,38 @@ test('중단된 회귀 검사를 포함하고 집계에 설정 명령과 원문�
   ]);
   assert.doesNotMatch(JSON.stringify(result), /sensitive|secret|private/);
 });
+
+test('같은 접두사의 긴 검사 이름은 분리하고 같은 이름의 반복은 합산한다', () => {
+  let now = 0;
+  const timing = validationTimings(() => now);
+  const prefix = 'a'.repeat(64);
+  const firstName = `${prefix}_first`;
+  const secondName = `${prefix}_second`;
+  const run = (name, ok, ms) =>
+    timing.measure('candidate', { name, command: 'sensitive command', timeoutSeconds: 10 }, () => {
+      now += ms;
+      return { ok, diagnosis: 'raw output' };
+    });
+
+  run(firstName, true, 2);
+  run(secondName, false, 3);
+  run(firstName, false, 5);
+  run(prefix, true, 7);
+  run('/private/path', false, 11);
+
+  const result = timing.measurements();
+  assert.deepEqual(
+    result.map(({ scope, runs, failures, ms }) => ({ scope, runs, failures, ms })),
+    [
+      { scope: 'candidate', runs: 2, failures: 1, ms: 7 },
+      { scope: 'candidate', runs: 1, failures: 1, ms: 3 },
+      { scope: 'candidate', runs: 1, failures: 0, ms: 7 },
+      { scope: 'candidate', runs: 1, failures: 1, ms: 11 },
+    ],
+  );
+  const names = result.map(({ name }) => name);
+  assert.equal(new Set(names).size, 4);
+  assert.ok(names.every((name) => name.length <= 64));
+  assert.deepEqual(names.slice(2), [prefix, 'unknown']);
+  assert.doesNotMatch(JSON.stringify(result), /sensitive|raw output|private/);
+});
