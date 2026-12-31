@@ -1,5 +1,5 @@
 name: 공통 엔진과 지침 동기화
-run-name: 공통 변경 대조 · ${{ github.event_name }}
+run-name: 공통 변경 대조 · ${{ inputs.selection }} · ${{ inputs.mode }}
 on:
   workflow_dispatch:
     inputs:
@@ -9,6 +9,20 @@ on:
         required: true
         default: preview
         options: [preview, pr, auto, merge]
+      selection:
+        description: 전파 범위
+        type: choice
+        default: both
+        options: [both, engine, guidance]
+      release_tag:
+        description: 발행 이벤트 태그
+        type: string
+      release_id:
+        description: 발행 이벤트 ID
+        type: string
+      guidance_sha:
+        description: 지침 변경이 발행된 main SHA
+        type: string
 permissions:
   contents: read
   actions: read
@@ -16,15 +30,22 @@ permissions:
 concurrency:
   group: sync-common
   cancel-in-progress: false
+  queue: max
 jobs:
   sync:
     if: >-
       github.repository == 'han41858/ai-dev-workflows' &&
       github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
       github.event_name == 'workflow_dispatch' &&
       (inputs.mode == 'preview' || vars.SYNC_ENABLED == 'true')
     env:
       MODE: ${{ inputs.mode || 'preview' }}
+      SYNC_SELECTION: ${{ inputs.selection || 'both' }}
+      SYNC_RELEASE_TAG: ${{ inputs.release_tag }}
+      SYNC_RELEASE_ID: ${{ inputs.release_id }}
+      SYNC_GUIDANCE_SHA: ${{ inputs.guidance_sha }}
+      SYNC_MANAGED_ROLLOUT: 'true'
       SYNC_AUTH: ${{ vars.SYNC_AUTH || 'pat' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
@@ -48,11 +69,13 @@ jobs:
           app-id: ${{ vars.SYNC_APP_ID }}
           private-key: ${{ secrets.SYNC_PRIVATE_KEY }}
           permission-actions: read
+          permission-variables: read
           permission-contents: ${{ env.MODE == 'preview' && 'read' || 'write' }}
           permission-pull-requests: ${{ env.MODE == 'preview' && 'read' || 'write' }}
           permission-workflows: ${{ env.MODE != 'preview' && 'write' || '' }}
       - name: 기본 브랜치 대조 및 갱신
         env:
+          SYNC_CONTROL_TOKEN: ${{ secrets.SYNC_CONTROL_TOKEN }}
           SOURCE_TOKEN: ${{ github.token }}
           AI_GITHUB_TOKEN: ${{ env.SYNC_AUTH == 'pat' && secrets.AI_GITHUB_TOKEN || '' }}
           APP_TOKEN: ${{ steps.app.outputs.token }}
