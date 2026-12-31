@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { parse } from 'yaml';
 import { check, install } from '../scripts/installation.ts';
 import { plan } from '../scripts/sync/plan.ts';
+import { decideReleaseUpdate, lookupReleases } from '../scripts/sync/releases.ts';
 import { api, targets, snapshot, source } from '../scripts/sync/github.ts';
 import { publish, merge } from '../scripts/sync/publish.ts';
 const old = 'a'.repeat(40),
@@ -58,6 +59,214 @@ function installed(t) {
   );
   return { root, files };
 }
+const releaseRepo = 'repos/han41858/ai-dev-workflows/';
+const releasePage = 'releases?per_page=100&page=';
+function releaseFixture(tags, pins) {
+  const rows = tags.map((tag_name, i) => ({
+    id: i + 1,
+    tag_name,
+    draft: false,
+    prerelease: false,
+  }));
+  const bodies = new Map([[releasePage + '1', rows]]);
+  const links = new Map();
+  for (const [i, tag] of tags.entries()) {
+    const sha = pins[i];
+    bodies.set('git/ref/tags/' + tag, { ref: 'refs/tags/' + tag, object: { type: 'commit', sha } });
+    bodies.set('git/commits/' + sha, { sha, tree: { sha: tree }, parents: [] });
+  }
+  return {
+    rows,
+    bodies,
+    links,
+    async read(path) {
+      assert(path.startsWith(releaseRepo));
+      const key = path.slice(releaseRepo.length);
+      assert(bodies.has(key), key);
+      return { data: bodies.get(key), link: links.get(key) ?? null };
+    },
+  };
+}
+
+test('안정 릴리스 전체 페이지를 SemVer로 정렬하고 주석 태그를 전체 SHA까지 해석한다', async () => {
+  const newer = 'f'.repeat(64);
+  const f = releaseFixture(['v3.9.0', 'v3.10.0'], [version, newer]);
+  const [first, second] = f.rows;
+  f.bodies.set(releasePage + '1', [first]);
+  f.bodies.set(releasePage + '2', [
+    second,
+    { ...first, id: 3, tag_name: 'v8.0.0', draft: true },
+    { ...first, id: 4, tag_name: 'v9.0.0', prerelease: true },
+    { ...first, id: 5, tag_name: 'v99.00.0' },
+    { ...first, id: 6, tag_name: 'v99.0.0+build' },
+  ]);
+  f.links.set(
+    releasePage + '1',
+    `<https://api.github.com/${releaseRepo}${releasePage}2>; rel="next"`,
+  );
+  const tagPath = 'git/ref/tags/v3.10.0';
+  const annotated = '1'.repeat(64);
+  f.bodies.get(tagPath).object = { type: 'tag', sha: annotated };
+  f.bodies.set('git/tags/' + annotated, { sha: annotated, object: { type: 'commit', sha: newer } });
+  const catalog = await lookupReleases(f.read);
+  assert.equal(catalog.latest.tag, 'v3.10.0');
+  assert.equal(catalog.latest.sha, newer);
+  assert.equal(catalog.releases.length, 2);
+  f.bodies.delete(releasePage + '2');
+  assert.equal(await lookupReleases(f.read), undefined);
+});
+
+test('건너뛴 페이지, 중복 버전·커밋, 움직인 태그와 달라진 증빙은 보류한다', async () => {
+  for (const damage of [
+    (f) =>
+      f.links.set(
+        releasePage + '1',
+        `<https://api.github.com/${releaseRepo}${releasePage}3>; rel="next"`,
+      ),
+    (f) => f.rows.push({ ...f.rows[0], id: 3 }),
+    (f) => (f.bodies.get('git/ref/tags/v3.0.1').object.sha = old),
+    (f) => (f.rows[1].target_commitish = old),
+    (f) => (f.bodies.get('git/commits/' + base).sha = sha),
+    (f) => (f.bodies.get('git/ref/tags/v3.0.1').object.sha = base.slice(0, 8)),
+  ]) {
+    const f = releaseFixture(['v3.0.0', 'v3.0.1'], [old, base]);
+    damage(f);
+    assert.equal(await lookupReleases(f.read), undefined);
+  }
+  const f = releaseFixture(['v3.0.0'], [old]);
+  for (const key of [releasePage + '1', 'git/ref/tags/v3.0.0']) {
+    let calls = 0;
+    const read = async (path) => {
+      const result = await f.read(path);
+      if (path === releaseRepo + key && ++calls === 2)
+        result.data =
+          key === releasePage + '1' ? [] : { ...result.data, object: { type: 'commit', sha } };
+      return result;
+    };
+    assert.equal(await lookupReleases(read), undefined);
+  }
+  assert.equal(await lookupReleases(f.read, new Map([['v3.0.0', sha]])), undefined);
+  assert.equal(await lookupReleases(f.read, new Map([['v3.1.0', base]])), undefined);
+});
+
+test('조회한 페이지와 양립할 수 없는 Link 증거는 보류한다', async () => {
+  for (const [query, relation] of [
+    ['per_page=50&page=2', 'next'],
+    ['per_page=100&per_page=50&page=2', 'next'],
+    ['per_page=100&page=1', 'prev'],
+    ['per_page=100&page=2', 'first'],
+  ]) {
+    const f = releaseFixture(['v3.0.0', 'v2.0.0'], [old, base]);
+    f.bodies.set(releasePage + '1', f.rows.slice(0, 1));
+    f.bodies.set(releasePage + '2', f.rows.slice(1));
+    f.links.set(
+      releasePage + '1',
+      `<https://api.github.com/${releaseRepo}releases?${query}>; rel="${relation}"`,
+    );
+    assert.equal(await lookupReleases(f.read), undefined);
+    f.links.set(
+      releasePage + '1',
+      `<https://api.github.com/${releaseRepo}${releasePage}2>; rel="next"`,
+    );
+    assert.equal((await lookupReleases(f.read)).latest.tag, 'v3.0.0');
+  }
+});
+
+test('설치 SHA와 안정 버전으로 유지·자동 후보·PR 전용·보류를 구분한다', async (t) => {
+  const { root } = installed(t);
+  for (const [tag, pin, kind] of [
+    ['v3.0.0', old, 'keep'],
+    ['v3.0.1', base, 'auto-candidate'],
+    ['v3.10.0', base, 'auto-candidate'],
+    ['v4.0.0', base, 'pr-only'],
+    ['v2.9.9', base, 'hold'],
+  ]) {
+    const tags = tag === 'v3.0.0' || kind === 'hold' ? [tag] : ['v3.0.0', tag];
+    const pins = tags.length === 1 ? [pin] : [old, pin];
+    const f = releaseFixture(tags, pins);
+    const catalog = await lookupReleases(f.read);
+    const decision = await decideReleaseUpdate(f.read, root, catalog);
+    assert.equal(decision.kind, kind);
+    if (kind !== 'hold') {
+      assert.deepEqual(decision.latest, { tag, sha: pin });
+      assert.equal(decision.installed.pin, old);
+      assert.equal(decision.installed.evidence, 'exact');
+    }
+  }
+  const f = releaseFixture(['v3.0.0'], [old]);
+  const catalog = await lookupReleases(f.read);
+  const caller = join(root, '.github/workflows/ai-reconcile.yml');
+  const original = readFileSync(caller, 'utf8');
+  for (const replacement of [base, old.slice(0, 8)]) {
+    writeFileSync(caller, original.replaceAll(old, replacement));
+    assert.deepEqual(await decideReleaseUpdate(f.read, root, catalog), {
+      kind: 'hold',
+      reason: 'installation',
+    });
+  }
+});
+
+test('직전 단일 부모에서 완전한 문서 전용 차이만 동등 버전으로 인정한다', async (t) => {
+  const { root } = installed(t);
+  const f = releaseFixture(['v3.0.0', 'v3.0.1'], [base, sha]);
+  const priorTree = '1'.repeat(40);
+  const nextTreePath = 'git/trees/' + tree + '?recursive=1';
+  const headCommit = f.bodies.get('git/commits/' + base);
+  headCommit.parents = [{ sha: old }];
+  f.bodies.set('git/commits/' + old, { sha: old, tree: { sha: priorTree }, parents: [] });
+  const file = (path, sha, mode = '100644') => ({ path, sha, mode, type: 'blob' });
+  f.bodies.set('git/trees/' + priorTree + '?recursive=1', {
+    sha: priorTree,
+    truncated: false,
+    tree: [file('README.md', old)],
+  });
+  const treeResponse = { sha: tree, truncated: false, tree: [file('README.md', base)] };
+  f.bodies.set(nextTreePath, treeResponse);
+  const decide = async () => decideReleaseUpdate(f.read, root, await lookupReleases(f.read));
+  const decision = await decide();
+  assert.equal(decision.kind, 'auto-candidate');
+  assert.deepEqual(decision.installed, {
+    pin: old,
+    release: { tag: 'v3.0.0', sha: base },
+    evidence: 'documentation',
+  });
+  for (const path of ['src/run.ts', 'templates/caller.yml', 'package-lock.json', 'docs/run.js']) {
+    f.bodies.set(nextTreePath, { ...treeResponse, tree: [...treeResponse.tree, file(path, sha)] });
+    assert.equal((await decide()).kind, 'hold');
+  }
+  f.bodies.set(nextTreePath, { ...treeResponse, tree: [file('README.md', base, '100755')] });
+  assert.equal((await decide()).kind, 'hold');
+  const directory = (sha) => ({ path: 'docs', type: 'tree', mode: '040000', sha });
+  const priorResponse = f.bodies.get('git/trees/' + priorTree + '?recursive=1');
+  f.bodies.set('git/trees/' + priorTree + '?recursive=1', {
+    ...priorResponse,
+    tree: [...priorResponse.tree, directory(old), file('docs/guide.md', old)],
+  });
+  f.bodies.set(nextTreePath, {
+    ...treeResponse,
+    tree: [...treeResponse.tree, directory(base), file('docs/guide.md', base)],
+  });
+  assert.equal((await decide()).kind, 'auto-candidate');
+  f.bodies.set(nextTreePath, {
+    ...treeResponse,
+    tree: [...treeResponse.tree, directory(base), file('docs/guide.md', old)],
+  });
+  assert.equal((await decide()).kind, 'hold');
+  f.bodies.set(nextTreePath, {
+    ...treeResponse,
+    tree: [...treeResponse.tree, directory(old), file('docs/guide.md', base)],
+  });
+  assert.equal((await decide()).kind, 'hold');
+  f.bodies.set('git/trees/' + priorTree + '?recursive=1', priorResponse);
+  f.bodies.set(nextTreePath, { ...treeResponse, truncated: true });
+  assert.equal((await decide()).kind, 'hold');
+  f.bodies.set(nextTreePath, treeResponse);
+  headCommit.parents = [{ sha: old }, { sha }];
+  assert.equal((await decide()).kind, 'hold');
+  headCommit.parents = [{ sha }];
+  assert.equal((await decide()).kind, 'hold');
+});
+
 test('기존 대조 대기열만 설치와 전파에서 갱신하고 임의 변경은 보류한다', async (t) => {
   const { root, files } = installed(t);
   const path = '.github/workflows/ai-reconcile.yml';
