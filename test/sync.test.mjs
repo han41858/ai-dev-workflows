@@ -9,6 +9,7 @@ import { plan } from '../scripts/sync/plan.ts';
 import { decideReleaseUpdate, lookupReleases } from '../scripts/sync/releases.ts';
 import { api, targets, snapshot, source } from '../scripts/sync/github.ts';
 import { publish, merge } from '../scripts/sync/publish.ts';
+import { followup, waitingTarget } from '../scripts/sync/followup.ts';
 const old = 'a'.repeat(40),
   version = 'b'.repeat(64),
   base = 'c'.repeat(40),
@@ -1275,4 +1276,80 @@ test('정식 메이저 릴리스는 PR 전용이며 지침 요청은 엔진 고�
     ),
     /release-manual/,
   );
+});
+
+test('후속 대조는 같은 후보를 읽기 전용으로 다시 확인하고 머지만 한 번 요청한다', async () => {
+  const { createHash } = await import('node:crypto');
+  const file = { path: 'AGENTS.md', type: 'blob', mode: '100644', sha: old };
+  const applied = {
+    ...file,
+    sha: createHash('sha1')
+      .update('blob ' + Buffer.byteLength(block) + '\0' + block)
+      .digest('hex'),
+  };
+  const f = fixture({ existing: [pr] });
+  const writes = [];
+  const get = async (path, method = 'GET', body) => {
+    if (method !== 'GET') {
+      writes.push([method, path, body]);
+      return {};
+    }
+    if (path.includes('git/trees/'))
+      return { tree: [path.includes(base) ? file : applied], truncated: false };
+    return f.get(path, method, body);
+  };
+  const target = waitingTarget(pending, src);
+  let now = 0;
+  let runs = 0;
+  const control = {
+    enabled: async () => true,
+    attempts: 2,
+    timeoutMs: 100,
+    intervalMs: 10,
+    now: () => now,
+    sleep: async (ms) => (now += ms),
+  };
+  const result = await followup(get, target, change, src, control, async (api, candidate) => {
+    assert.equal(candidate.sha, sha);
+    if (++runs === 1) return false;
+    await api('repos/han41858/sample/pulls/7/merge', 'PUT', { sha, merge_method: 'squash' });
+    return true;
+  });
+  assert.deepEqual(result, { status: 'applied' });
+  assert.deepEqual(writes, [
+    ['PUT', 'repos/han41858/sample/pulls/7/merge', { sha, merge_method: 'squash' }],
+  ]);
+  assert.equal(now, 10);
+  assert.deepEqual(await followup(get, target, change, src, control, async () => false), {
+    status: 'timed-out',
+  });
+  assert.deepEqual(
+    await followup(get, target, change, src, { ...control, enabled: async () => false }),
+    { status: 'blocked', code: 'stopped' },
+  );
+  assert.deepEqual(await followup(get, { ...target, head: old }, change, src, control), {
+    status: 'blocked',
+    code: 'stale-proposal',
+  });
+  assert.equal(writes.length, 1);
+});
+
+test('이미 반영된 후속 후보는 다시 머지하지 않는다', async () => {
+  const target = waitingTarget(pending, src);
+  const result = await followup(
+    async (path, method = 'GET') => {
+      assert.equal(method, 'GET');
+      if (path.endsWith('/pulls/7')) {
+        return { ...pr, state: 'closed', merged: true, merge_commit_sha: version };
+      }
+      if (path.includes('git/commits/')) return { tree: { sha: tree } };
+      return { sha: version };
+    },
+    target,
+    change,
+    src,
+    { enabled: async () => true },
+    async () => assert.fail('이미 머지된 후보'),
+  );
+  assert.deepEqual(result, { status: 'already-applied' });
 });
