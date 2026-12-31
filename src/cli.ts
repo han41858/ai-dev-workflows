@@ -213,6 +213,22 @@ main()
   .finally(() => {
     console.log(JSON.stringify(counts.summary()));
     summary(trace.summary());
+    const repetitions = validation.repetitions();
+    if (repetitions.length) {
+      console.log(JSON.stringify({ event: 'validation_repetition', scopes: repetitions }));
+      summary(
+        [
+          '### 격리 검사 반복 관측',
+          '',
+          '| 구분 | 확인 입력 | 미확인 | 반복 | 반복 시간(ms) | 결과 혼재 | 전부 성공한 반복 묶음 |',
+          '| --- | ---: | ---: | ---: | ---: | ---: | ---: |',
+          ...repetitions.map(
+            ({ scope, observed, unknown, repeated, repeatedMs, mixed, successful }) =>
+              `| ${scope} | ${observed} | ${unknown} | ${repeated} | ${repeatedMs} | ${mixed} | ${successful} |`,
+          ),
+        ].join('\n'),
+      );
+    }
     const timings = validation.measurements();
     if (timings.length) {
       console.log(JSON.stringify({ event: 'validation_timing', stages: timings }));

@@ -617,7 +617,11 @@ export class Development {
           replayedBefore = false;
         }
         s.lastRepair = { phase: 'validation', reason: error.code, result: 'pending' };
-        failed = { edits: next?.mode === 'rebuild' ? undefined : edits, diagnosis: error.message };
+        failed = {
+          edits: next?.mode === 'rebuild' ? undefined : edits,
+          diagnosis: error.message,
+          validation: 'validation' in error ? error.validation : undefined,
+        };
         continue;
       }
       const tree = work.tree(final);

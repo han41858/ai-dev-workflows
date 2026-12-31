@@ -2,9 +2,22 @@ import * as fs from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { approved, open, seal } from './repair-context.ts';
-import { allowed, hash, Halt, proof, requireThat, type Policy, type State } from './policy.ts';
+import {
+  allowed,
+  hash,
+  Halt,
+  proof,
+  requireThat,
+  type Policy,
+  type Stage,
+  type State,
+} from './policy.ts';
 import { regularFiles } from './tree.ts';
-import { withoutValidationTiming } from './validation-timing.ts';
+import {
+  validationConflict,
+  validationIdentity,
+  withoutValidationTiming,
+} from './validation-timing.ts';
 import { docker, type Runner, type Snapshot } from './workspace.ts';
 
 type History = {
@@ -72,8 +85,17 @@ export function replay(
   const h = history(s, key);
   const grant = approved(key, s);
   const current = suite(candidate, c);
-  function failed(): never {
-    if (grant || base !== s.base)
+  const basis =
+    base !== s.base
+      ? grant
+        ? 'base_and_approval_changed'
+        : 'base_changed'
+      : grant
+        ? 'approval_changed'
+        : 'same';
+  function failed(stage: Stage): never {
+    const validation = validationConflict('overlay_failed', stage, basis);
+    if (basis !== 'same')
       throw new Halt(
         'regression_unclear',
         '변경된 기준·추가 승인과 기존 검사의 충돌을 확인하세요.',
@@ -84,7 +106,7 @@ export function replay(
         'check_regression',
         '직전 통과 후보에서 기존 조건과 원래 지적을 함께 만족하도록 회귀를 수정하세요. 원래 지적이 기존 검사의 기대값 변경을 요구해 둘을 함께 만족할 수 없으면 needs_human으로 보류하세요.',
       ),
-      { replayed: true },
+      { replayed: true, validation },
     );
   }
   for (const entry of h.suites) {
@@ -96,11 +118,10 @@ export function replay(
     if (!stages.length) continue;
     work.withBaseline(entry.head, (old) => {
       const previous = suite(old, c);
-      requireThat(
-        previous.digest === entry.digest,
-        'regression_unclear',
-        '이전 검증 파일을 복원할 수 없습니다.',
-      );
+      if (previous.digest !== entry.digest) {
+        validationConflict('historical_suite_mismatch', undefined, basis);
+        throw new Halt('regression_unclear', '이전 검증 파일을 복원할 수 없습니다.');
+      }
       const overlay = fs.mkdtempSync(join(tmpdir(), 'ai-regression-'));
       try {
         fs.cpSync(candidate, overlay, { recursive: true });
@@ -110,20 +131,26 @@ export function replay(
         }
         for (const stage of stages) {
           s.counts.regression_checks = (s.counts.regression_checks ?? 0) + 1;
-          if (
-            !measure('regression', stage, () => runner(overlay, c.image, stage, previous.paths)).ok
-          ) {
-            // A broken or flaky historical suite cannot establish a new regression.
-            s.counts.regression_checks++;
-            requireThat(
-              measure('regression_baseline', stage, () =>
-                runner(old, c.image, stage, previous.paths),
-              ).ok,
-              'regression_unclear',
-              '이전 후보의 검사도 실패했습니다.',
-            );
-            failed();
+          const attempt = measure(
+            'regression',
+            stage,
+            () => runner(overlay, c.image, stage, previous.paths),
+            validationIdentity(overlay, c, stage, previous.paths, runner === docker),
+          );
+          if (attempt.ok) continue;
+          // A broken or flaky historical suite cannot establish a new regression.
+          s.counts.regression_checks++;
+          const baseline = measure(
+            'regression_baseline',
+            stage,
+            () => runner(old, c.image, stage, previous.paths),
+            validationIdentity(old, c, stage, previous.paths, runner === docker),
+          );
+          if (!baseline.ok) {
+            validationConflict('historical_baseline_failed', stage, basis);
+            throw new Halt('regression_unclear', '이전 후보의 검사도 실패했습니다.');
           }
+          failed(stage);
         }
       } finally {
         fs.rmSync(overlay, { recursive: true, force: true });
