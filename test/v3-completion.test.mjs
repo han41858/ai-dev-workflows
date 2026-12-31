@@ -22,7 +22,9 @@ function setup(t, f = handoverFixture()) {
   t.mock.timers.enable({ apis: ['Date'], now: now - 600000 });
   Object.assign(f.prev, { policy, parentOrder: order });
 
-  const { list } = f.api;
+  const { list, call } = f.api;
+  f.api.call = async (path, ...args) =>
+    path.startsWith('/contents/.github/ai-handovers/') ? null : call(path, ...args);
   let rows = [];
   f.api.list = async (path) =>
     path === '/issues/17/comments' ? structuredClone(rows) : list(path);

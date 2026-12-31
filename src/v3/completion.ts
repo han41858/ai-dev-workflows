@@ -30,12 +30,7 @@ async function approvedHandover(
   if (allowed(path, config)) return;
   const base = await repo.head(config.base);
   if (!isSha(base)) return;
-  const file = await repo.call(
-    '/contents/' + path + '?ref=' + base,
-    'GET',
-    undefined,
-    true,
-  );
+  const file = await repo.call('/contents/' + path + '?ref=' + base, 'GET', undefined, true);
   if (file?.type !== 'file' || file.encoding !== 'base64' || typeof file.content !== 'string')
     return;
   try {
