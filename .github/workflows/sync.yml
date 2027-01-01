@@ -75,7 +75,6 @@ jobs:
           permission-workflows: ${{ env.MODE != 'preview' && 'write' || '' }}
       - name: 기본 브랜치 대조 및 갱신
         env:
-          SYNC_CONTROL_TOKEN: ${{ secrets.SYNC_CONTROL_TOKEN }}
           SOURCE_TOKEN: ${{ github.token }}
           AI_GITHUB_TOKEN: ${{ env.SYNC_AUTH == 'pat' && secrets.AI_GITHUB_TOKEN || '' }}
           APP_TOKEN: ${{ steps.app.outputs.token }}

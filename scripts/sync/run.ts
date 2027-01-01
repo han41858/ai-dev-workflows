@@ -43,8 +43,7 @@ export async function run(
   );
   const { product, identify } = credentials(env, mode !== 'preview');
   const reader = api(env.SOURCE_TOKEN ?? '');
-  const control = env.SYNC_CONTROL_TOKEN ? api(env.SYNC_CONTROL_TOKEN) : product;
-  const enabled = () => switchState(control);
+  const enabled = () => switchState(product);
   const destination = managed && mode !== 'preview' ? guardedWrites(product, enabled) : product;
   const get: Api = (path, ...args) =>
     [engine, native].some((repo) => path.startsWith(prefix(repo)))
