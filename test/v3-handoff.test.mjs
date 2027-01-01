@@ -5,6 +5,20 @@ import { join } from 'node:path';
 import { readConfig } from './fixtures.mjs';
 import { fixture } from './v3-fixture.mjs';
 
+function correctCandidate(f, path = 'src/sum.mjs') {
+  const { git, dir } = f.local;
+  git('checkout', '-q', 'ai/issue-7');
+  writeFileSync(
+    join(dir, path),
+    'export const sum = (a, b) => a + b;\nexport const subtract = (a, b) => (a - b);\n',
+  );
+  git('add', path);
+  git('commit', '-qm', 'maintainer correction');
+  const head = git('rev-parse', 'HEAD');
+  git('checkout', '-q', f.rt.config.base);
+  return head;
+}
+
 async function stoppedCandidate(t, name = 'automatic', path = 'src/sum.mjs') {
   const raw =
     name === 'self'
@@ -17,16 +31,7 @@ async function stoppedCandidate(t, name = 'automatic', path = 'src/sum.mjs') {
   f.local.ci = 'failure';
   assert.equal((await f.run()).reason, 'ci_failed');
   const prior = await f.read();
-  const { git, dir } = f.local;
-  git('checkout', '-q', 'ai/issue-7');
-  writeFileSync(
-    join(dir, path),
-    'export const sum = (a, b) => a + b;\nexport const subtract = (a, b) => (a - b);\n',
-  );
-  git('add', path);
-  git('commit', '-qm', 'maintainer correction');
-  const head = git('rev-parse', 'HEAD');
-  git('checkout', '-q', f.rt.config.base);
+  const head = correctCandidate(f, path);
   f.local.ci = 'pass';
   const input = {
     actor: 'maintainer',
@@ -110,6 +115,56 @@ test('중단 라벨이 남아 있으면 보류하고, 해제 뒤 동일 승인�
   f.events.push({ ...f.events[1], id: 3, event: 'unlabeled' });
   assert.equal((await f.run('issue', { ...input, runId: 125 })).reason, 'merge_ready');
   assert.equal((await f.read()).approval.confirmedStop, 2);
+});
+
+test('필수 CI 대기에서 stopped로 저장된 PR을 라벨 해제 후 새 HEAD로 인계한다', async (t) => {
+  const f = fixture(t);
+  const { repo } = f.rt;
+  const call = repo.call;
+  let pending = true;
+  repo.call = async (path, ...args) => {
+    const reply = await call(path, ...args);
+    if (pending && reply?.workflow_runs)
+      for (const run of reply.workflow_runs)
+        Object.assign(run, { status: 'in_progress', conclusion: null });
+    return reply;
+  };
+  assert.equal((await f.run()).reason, 'ci_pending');
+  assert.equal((await f.read()).execution.status, 'waiting_ci');
+
+  const label = { name: 'ai:stop' };
+  f.local.issue.labels.push(label);
+  f.events.push({ ...f.events[0], label, id: 2 });
+  assert.equal((await f.run('issue', { runId: 124 })).reason, 'stopped');
+  const before = await f.read();
+  assert.equal(before.execution.status, 'stopped');
+
+  const head = correctCandidate(f);
+  const options = {
+    actor: 'maintainer',
+    resume: true,
+    reviewHead: head,
+    note: 'handoff-pr:8 human',
+  };
+  assert.equal((await f.run('issue', { ...options, runId: 125 })).reason, 'stopped');
+  f.local.issue.labels.pop();
+  f.events.push({ ...f.events[1], event: 'unlabeled', id: 3 });
+  pending = false;
+
+  assert.equal(
+    (await f.run('issue', { ...options, actor: 'reader', runId: 126 })).reason,
+    'stop_confirmation',
+  );
+  assert.equal(f.local.modelCalls, 2);
+  assert.deepEqual((await f.read()).evidence, before.evidence);
+  assert.equal((await f.run('issue', { ...options, runId: 127 })).reason, 'merge_ready');
+  const next = await f.read();
+  assert.equal(next.approval.event, before.approval.event);
+  assert.equal(next.approval.confirmedStop, 2);
+  assert.equal(next.evidence.head, head);
+  assert.equal(next.evidence.reviewed, next.evidence.validated);
+  assert.equal(f.local.prCount, 1);
+  assert.equal(f.local.modelCalls, 3);
 });
 
 test('인계 후 새 HEAD의 필수 CI 실패로 머지를 보류한다', async (t) => {

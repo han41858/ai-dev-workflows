@@ -287,8 +287,9 @@ export function decide(x: Input) {
     !(
       authorized &&
       e &&
-      ((resume &&
-        ['stopped', 'waiting_dependency', 'waiting_ci', 'waiting_merge'].includes(e.status)) ||
+      ((manual.kind === 'handoff' && e.status === 'stopped') ||
+        (resume &&
+          ['stopped', 'waiting_dependency', 'waiting_ci', 'waiting_merge'].includes(e.status)) ||
         (['needs_human', 'failed', 'ci_failed'].includes(e.status) &&
           ['resume', 'ci', 'review', 'develop', 'handoff'].includes(manual.kind)))
     )
