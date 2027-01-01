@@ -394,7 +394,7 @@ export async function reconcileV3(
         false,
         { reader },
       );
-      // These verdicts change nothing by themselves, so one run has to record them.
+      // Dispatch state-only updates only for the approval the worker can write.
       const needsUpdate =
         (d.reason === 'ci_failed' && e.status !== 'ci_failed') ||
         ([
@@ -404,11 +404,13 @@ export async function reconcileV3(
           'merge_paths_unknown',
           'protected_path',
         ].includes(d.reason) &&
+          d.target.approval === state.approval.event &&
           e.reasonCode !== d.reason);
       if (
         !needsUpdate &&
         ![
           'develop',
+          'reapprove',
           'review',
           'validate',
           'ready',

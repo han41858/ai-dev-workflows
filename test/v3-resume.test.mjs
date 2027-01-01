@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CheckpointJournal } from '../src/github/checkpoint.ts';
-import { fixture } from './v3-fixture.mjs';
+import { fixture, resign } from './v3-fixture.mjs';
 
 const resume = { actor: 'maintainer', resume: true, runId: 124 };
 function stop(f) {
@@ -58,6 +58,83 @@ for (const ready of [true, false]) {
     },
   );
 }
+
+async function waitingForPredecessor(t) {
+  const f = fixture(t);
+  const { repo, config } = f.rt;
+  config.dependencies = { body: true };
+  f.local.issue.body = '선행 PR: #3';
+  const list = repo.list;
+  repo.list = async (path, ...args) =>
+    path === '/issues/7/events' ? f.events : list(path, ...args);
+  const base = await repo.head(config.base);
+  const origin = { full_name: repo.repo };
+  const predecessor = {
+    number: 3,
+    state: 'open',
+    merged: false,
+    base: { sha: base, ref: config.base, repo: origin },
+    head: { sha: 'a'.repeat(40), ref: 'prior', repo: origin },
+  };
+  const call = repo.call;
+  repo.call = async (path, ...args) => (path === '/pulls/3' ? predecessor : call(path, ...args));
+  const finish = () =>
+    Object.assign(predecessor, { state: 'closed', merged: true, merge_commit_sha: base });
+  assert.equal((await f.run()).reason, 'waiting_dependency');
+  return { f, finish };
+}
+
+for (const ready of [false, true]) {
+  test('선행 작업 대기 중의 새 승인 기록과 후속 개발 · ' + ready, async (t) => {
+    const { f, finish } = await waitingForPredecessor(t);
+    const original = await f.read();
+    const event = f.events[0];
+    f.local.issue.labels = [];
+    f.events.push({ ...event, id: 2, event: 'unlabeled' });
+    assert.equal((await f.run()).reason, 'unapproved');
+    f.local.issue.labels = [event.label];
+    f.events.push({ ...event, id: 3, created_at: '2026-01-02T00:00:00Z' });
+    if (ready) finish();
+    const result = await f.run('issue', { runId: 125 });
+    if (!ready) assert.equal(result.reason, 'waiting_dependency');
+    const renewed = await f.read();
+    assert.equal(renewed.approval.event, 3);
+    assert.deepEqual(renewed.approval.previous, [
+      { event: original.approval.event, runId: original.execution.runId, attempt: 1 },
+    ]);
+    assert.deepEqual(renewed.request, original.request);
+    if (!ready) {
+      assert.deepEqual(renewed.usage, original.usage);
+      assert.equal(f.local.modelCalls, 0);
+      const before = f.local.comment.body;
+      await f.run('issue', { runId: 126 });
+      assert.equal(f.local.comment.body, before);
+      finish();
+      assert.equal((await f.run('issue', { runId: 127 })).action, 'queue_merge');
+    } else assert.equal(result.action, 'queue_merge');
+    await f.run('issue', { runId: 128 });
+    assert.equal(f.local.modelCalls, 2);
+    assert.equal(f.local.prCount, 1);
+    assert.deepEqual((await f.read()).approval.previous, renewed.approval.previous);
+  });
+}
+
+test('모델이 바뀐 선행 대기 중 새 승인은 기존 기록을 보존하고 사유를 반환한다', async (t) => {
+  const { f } = await waitingForPredecessor(t);
+  resign(f, 'a'.repeat(64));
+  const event = f.events[0];
+  f.events.push({ ...event, id: 2, event: 'unlabeled' }, { ...event, id: 3 });
+  const before = f.local.comment.body;
+  for (const input of [{ runId: 125 }, { ...resume, runId: 126 }]) {
+    const result = await f.run('issue', input);
+    assert.equal(result.action, 'human');
+    assert.equal(result.reason, 'model_profile_changed');
+    assert.equal(f.local.comment.body, before);
+  }
+  assert.equal((await f.read()).approval.event, 1);
+  assert.equal(f.local.modelCalls, 0);
+  assert.equal(f.local.prCount, 0);
+});
 
 test('중단 뒤 기준이 바뀌면 담당자가 재개한 경우에만 새 HEAD를 검증하고 리뷰한다', async (t) => {
   const f = fixture(t);

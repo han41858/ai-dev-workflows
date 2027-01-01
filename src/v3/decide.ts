@@ -1,7 +1,7 @@
 import { ciScopeId, matchesGrantBase } from '../repair-context.ts';
 import type { observe } from './observe.ts';
 import { identify } from '../github/operation.ts';
-import type { Checkpoint } from '../github/checkpoint.ts';
+import { awaitingFirstDevelopment, type Checkpoint } from '../github/checkpoint.ts';
 import { profileFor } from '../model/profile.ts';
 import { developmentLabel, has, matchesPull, type Json } from '../github/client.ts';
 import { branch, scope } from '../dependencies.ts';
@@ -42,6 +42,7 @@ export interface Input {
   checkpoint: Checkpoint | null | 'conflict';
   writers: readonly string[];
   trigger?: number;
+  untouchedBranch?: boolean;
   lastEditedAt?: string | null;
   manual?: Manual;
   issues: readonly number[];
@@ -64,6 +65,7 @@ type Action =
   | 'close'
   | 'complete'
   | 'develop'
+  | 'reapprove'
   | 'repair'
   | 'validate'
   | 'review'
@@ -206,13 +208,35 @@ export function decide(x: Input) {
   if (!grant || (!record && x.trigger !== grant)) return hold('unapproved');
   const developer = 'codex';
   Object.assign(target, { developer, approval: grant });
-  if (a && (a.event !== grant || a.developer !== developer)) return hold('approval_changed');
+  const renewed = a && a.event !== grant;
+  const earlier = renewed
+    ? o.events.find((v) => v.id === a.event && v.event === 'labeled' && v.label?.name === label)
+    : undefined;
+  if (a && a.developer !== developer) return hold('approval_changed');
+  if (renewed) {
+    const history = o.events
+      .filter((v) => v.label?.name === label && ['labeled', 'unlabeled'].includes(v.event))
+      .sort((v, w) => w.id - v.id);
+    if (
+      !record ||
+      !awaitingFirstDevelopment(record) ||
+      issue.state !== 'open' ||
+      !o.base.protected ||
+      candidate ||
+      grant <= a.event ||
+      !earlier ||
+      new Set(history.map((v) => v.id)).size !== history.length ||
+      history[1]?.event !== 'unlabeled' ||
+      history[1].id <= a.event
+    )
+      return hold('approval_changed');
+  }
   otherModels = !!a?.models && a.models.id !== profileFor(c).id;
   const terminal =
     e?.status === 'completed' && issue.state === 'closed' && issue.state_reason === 'completed';
   if (a && a.policy !== x.policy && !terminal) return human('policy_changed');
   if (!f?.base && x.lastEditedAt !== null) {
-    const at = latest(o.events, label!)?.created_at;
+    const at = (earlier ?? latest(o.events, label!))?.created_at;
     if (
       !x.lastEditedAt ||
       !Number.isFinite(Date.parse(x.lastEditedAt)) ||
@@ -226,7 +250,7 @@ export function decide(x: Input) {
     o.events.filter((v) => v.event === 'labeled'),
     'ai:stop',
   );
-  if (stop && stop.id > grant) target.stop = stop.id;
+  if (stop && stop.id > (renewed ? a.event : grant)) target.stop = stop.id;
   const ciGrant = e?.ciGrant;
   if (
     ciGrant &&
@@ -300,6 +324,13 @@ export function decide(x: Input) {
     c.dependencies?.githubCompletion
   )
     return result('done', 'manual_completion', 'none');
+  if (renewed) {
+    if (otherModels) return human('model_profile_changed');
+    if (manual && !(authorized && manual.kind === 'resume')) return hold('manual_authority');
+    if (x.untouchedBranch === undefined) return result('wait', 'approval_evidence', 'observation');
+    if (!x.untouchedBranch) return hold('approval_changed');
+    return result('reapprove', 'approval_renewed', 'approval');
+  }
   if (pr?.number !== f?.pullNumber) return human('pr_changed');
   const linked =
     pr &&

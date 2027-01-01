@@ -95,6 +95,57 @@ function checkpoint(x, evidence = {}, status = 'needs_human') {
   return x.checkpoint;
 }
 const action = (x, expected) => assert.equal(decide(x).action, expected, JSON.stringify(decide(x)));
+test('승인 갱신은 미착수 선행 대기의 새 권한자 라벨과 불변 조건을 요구한다', () => {
+  const x = fixture();
+  const { observation: o } = x;
+  o.relations.pulls = [3];
+  const c = checkpoint(x, {}, 'waiting_dependency');
+  Object.assign(c.execution, { phase: 'preflight', reasonCode: 'predecessor' });
+  c.usage = { requests: 0 };
+  o.events.push(event(2, 'ai:develop', 'unlabeled'), event(3, 'ai:develop'));
+  assert.equal(decide(x).reason, 'approval_evidence');
+  x.untouchedBranch = true;
+  assert.equal(decide(x).action, 'reapprove');
+  assert.equal(decide(x).target.approval, 3);
+  for (const [change, reason] of [
+    [(v) => v.observation.events.splice(1, 1), 'approval_changed'],
+    [(v) => v.observation.events.push(event(3, 'ai:develop')), 'approval_changed'],
+    [(v) => (v.observation.events[2].actor = { login: 'reader' }), 'unapproved'],
+    [(v) => v.observation.events.push(event(4, 'ai:develop', 'unlabeled')), 'unapproved'],
+    [(v) => (v.observation.issue.body = '다른 요청'), 'scope_changed'],
+    [(v) => (v.policy = hash('new policy')), 'policy_changed'],
+    [(v) => v.observation.relations.pulls.push(4), 'sequence_changed'],
+    [(v) => (v.observation.base.protected = false), 'approval_changed'],
+    [(v) => (v.checkpoint.evidence.head = head), 'approval_changed'],
+    [(v) => (v.checkpoint.usage.requests = 1), 'approval_changed'],
+    [(v) => (v.checkpoint.usage.development_runs = 1), 'approval_changed'],
+    [(v) => (v.checkpoint.execution.pending = { kind: 'push', sha: head }), 'uncertain'],
+    [(v) => (v.checkpoint.execution.reservation = { id: 'reserved' }), 'uncertain'],
+    [(v) => (v.untouchedBranch = false), 'approval_changed'],
+    [(v) => (v.checkpoint = 'conflict'), 'checkpoint_conflict'],
+    [(v) => (v.observation.issue.state = 'closed'), 'approval_changed'],
+    [(v) => v.observation.issue.labels.push({ name: 'ai:stop' }), 'stopped'],
+    [
+      (v) => v.observation.events.push(event(4, 'ai:stop'), event(5, 'ai:stop', 'unlabeled')),
+      'stop_confirmation',
+    ],
+  ]) {
+    const altered = structuredClone(x);
+    change(altered);
+    assert.equal(decide(altered).reason, reason);
+  }
+  const stop = structuredClone(x);
+  stop.observation.events.splice(
+    1,
+    2,
+    event(2, 'ai:stop'),
+    event(3, 'ai:stop', 'unlabeled'),
+    event(4, 'ai:develop', 'unlabeled'),
+    event(5, 'ai:develop'),
+  );
+  assert.equal(decide(stop).reason, 'stop_confirmation');
+});
+
 test('후보 재검증은 서명된 Draft, 재개 권한, 보류 사유와 잔여 한도를 확인한다', () => {
   const x = fixture(true);
   const { checkpoint: c, observation: o } = x;

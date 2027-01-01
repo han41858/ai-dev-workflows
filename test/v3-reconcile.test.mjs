@@ -747,6 +747,24 @@ test('모델 구성이 바뀐 작업은 한 번만 실행해 중단 사유를 �
   assert.equal(f.sent.length, 1);
   assert.equal(f.local.modelCalls, 2);
 });
+test('모델이 바뀐 선행 대기의 재부착은 시간이 지나도 후속 실행을 만들지 않는다', async (t) => {
+  const f = graph(t, 7, [1]);
+  assert.equal((await f.run()).reason, 'waiting_dependency');
+  resign(f, 'f'.repeat(64));
+  const event = f.events[0];
+  f.events.push({ ...event, id: 2, event: 'unlabeled' }, { ...event, id: 3 });
+  const original = f.local.comment.body;
+  const at = Date.now();
+  for (const elapsed of [0, 60_000, 600_000]) {
+    f.messages.length = 0;
+    await f.scan(at + elapsed);
+  }
+  assert.equal(f.sent.length, 0);
+  assert.match(f.messages.join(' '), /model_profile_changed · operator/);
+  assert.equal(f.local.comment.body, original);
+  assert.equal(f.local.modelCalls, 0);
+});
+
 test('dispatch 명시적 한도 거절은 리셋 이후 재대조하고 응답 유실은 재전송하지 않는다', async (t) => {
   const { RateLimitError } = await import('../src/github/rate-limit.ts');
   const f = graph(t, 7, [1]);
