@@ -530,7 +530,13 @@ async function advance(rt: Execution, stage: Stage, hooks: Hooks, book: Checkpoi
       }
       if (c && d.reason === 'ci_pending' && (confirmed || s.status !== 'waiting_ci'))
         await ctx.save('waiting_ci', 'ci', 'ci_running');
-      if (c && d.reason === 'model_profile_changed' && (confirmed || s.reasonCode !== d.reason))
+      // An unaccepted replacement approval cannot update the previous approval's record.
+      if (
+        c &&
+        d.target.approval === c.approval.event &&
+        d.reason === 'model_profile_changed' &&
+        (confirmed || s.reasonCode !== d.reason)
+      )
         await ctx.save(
           s.status === 'ci_failed' ? 'ci_failed' : 'needs_human',
           undefined,
