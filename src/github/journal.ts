@@ -252,6 +252,8 @@ export function signedComment(
   limits: Limits | undefined,
   engine: State | Checkpoint,
 ) {
+  // Normalize only the public code; internal check IDs and signed history stay unchanged.
+  const { reasonCode } = s;
   const common = {
     version: 1,
     issue: s.issue,
@@ -266,7 +268,7 @@ export function signedComment(
     developer: s.developer,
     reviewer: reviewer(s),
     model: s.model,
-    reasonCode: s.reasonCode,
+    reasonCode: reasonCode?.startsWith('check_') ? reasonCode.replaceAll('-', '_') : reasonCode,
     reasonDetailCode: s.reasonDetailCode,
     reason: s.reason,
     resumable: recovery(s, limits)?.resumable ?? false,
