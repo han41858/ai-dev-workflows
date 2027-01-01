@@ -23,7 +23,7 @@
    - **GitHub App** — 저장소 변수 `SYNC_AUTH=app`을 지정할 때 기존 설치 목록을 사용합니다. 환경 변수 `SYNC_APP_ID`와 환경 Secret `SYNC_PRIVATE_KEY`가 필요합니다.
 3. 제품 PR과 엔진 갱신에는 Contents·Pull requests·Workflows 쓰기, 검사 확인에는 Actions 읽기가 필요합니다. PAT의 권한은 실행기가 변경하지 않습니다. PAT 미리보기는 실행기에서 쓰기 요청을 차단하며 토큰 자체의 권한은 유지됩니다.
 
-4. 진행 중에도 중단 변수를 조회할 수 있게 엔진 저장소의 Variables 읽기 권한을 부여합니다. 제품용 토큰과 분리하는 경우 `common-sync` 환경의 `SYNC_CONTROL_TOKEN`에 엔진 저장소의 Variables 읽기만 가능한 토큰을 등록합니다. 응답을 검증하지 못하면 쓰기를 중단합니다.
+4. 전파 자격 증명에 엔진 저장소 접근과 Variables 읽기 권한을 부여합니다. 같은 자격 증명으로 제품 전파와 `SYNC_ENABLED` 조회를 수행합니다. 응답을 검증하지 못하면 쓰기를 중단합니다.
 5. ai-native 저장소의 Actions Secret `SYNC_DISPATCH_TOKEN`에는 엔진 저장소 한 곳에 Actions 읽기·쓰기 권한을 부여한 별도 fine-grained PAT를 등록합니다. 제품 접근 권한과 모델 키는 필요하지 않습니다.
 
 ## 실행
