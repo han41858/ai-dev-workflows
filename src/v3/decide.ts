@@ -2,7 +2,8 @@ import { ciScopeId, matchesGrantBase } from '../repair-context.ts';
 import type { observe } from './observe.ts';
 import { identify } from '../github/operation.ts';
 import { awaitingFirstDevelopment, type Checkpoint } from '../github/checkpoint.ts';
-import { profileFor } from '../model/profile.ts';
+import { handoffAuthors, type HeadHandoff } from './head-handoff.ts';
+import { dependence, profileFor } from '../model/profile.ts';
 import { developmentLabel, has, matchesPull, type Json } from '../github/client.ts';
 import { branch, scope } from '../dependencies.ts';
 import {
@@ -31,6 +32,7 @@ type Manual = { actor: string } & (
       failureVerified: boolean;
     }
   | { kind: 'review'; head: string }
+  | { kind: 'handoff'; transfer: HeadHandoff | false }
 );
 
 // Only pass independently verified facts from this observation. A signal is
@@ -68,6 +70,7 @@ type Action =
   | 'reapprove'
   | 'repair'
   | 'validate'
+  | 'handoff'
   | 'review'
   | 'ready'
   | 'refresh'
@@ -161,7 +164,10 @@ export function decide(x: Input) {
       recheck = 'turn';
     }
     // The approved models cannot be replaced by an engine update. Steps without a call go on.
-    if (otherModels && ['develop', 'repair', 'validate', 'review', 'refresh'].includes(action)) {
+    if (
+      otherModels &&
+      ['develop', 'repair', 'validate', 'handoff', 'review', 'refresh'].includes(action)
+    ) {
       action = 'human';
       reason = 'model_profile_changed';
       recheck = 'operator';
@@ -197,6 +203,7 @@ export function decide(x: Input) {
   )
     return human('target');
   if (e?.reservation || e?.pending) {
+    if (manual?.kind === 'handoff') return human('operation_uncertain');
     target.reservation = e.reservation?.id;
     target.head = e.pending?.sha ?? f?.head ?? head;
     if (e.reasonCode === 'operation_uncertain' && !e.pending) return human('operation_uncertain');
@@ -283,7 +290,7 @@ export function decide(x: Input) {
       ((resume &&
         ['stopped', 'waiting_dependency', 'waiting_ci', 'waiting_merge'].includes(e.status)) ||
         (['needs_human', 'failed', 'ci_failed'].includes(e.status) &&
-          ['resume', 'ci', 'review', 'develop'].includes(manual.kind)))
+          ['resume', 'ci', 'review', 'develop', 'handoff'].includes(manual.kind)))
     )
   )
     return hold('stop_confirmation');
@@ -340,6 +347,44 @@ export function decide(x: Input) {
   const sameHead = head === f?.head;
   const checked = f?.base && isSha(f.base) && f.head && f.validated === proof(f.base, f.head);
   const reviewed = checked && f.reviewed === f.validated;
+  if (manual?.kind === 'handoff') {
+    const h = manual.transfer;
+    if (!authorized) return hold('manual_authority');
+    if (
+      !h ||
+      !linked ||
+      pr.state !== 'open' ||
+      pr.merged !== false ||
+      issue.state !== 'open' ||
+      h.pull !== pr.number ||
+      h.head !== head ||
+      pr.base.sha !== base ||
+      !f ||
+      !isSha(f.head) ||
+      !isSha(f.base) ||
+      f.mergedSha
+    )
+      return human('handoff_candidate');
+    if (e?.headHandoffs?.some((entry) => entry.head === h.head))
+      return result('wait', 'handoff_recorded', 'none');
+    if (sameHead || !e || !['needs_human', 'failed', 'ci_failed', 'stopped'].includes(e.status))
+      return human('handoff_candidate');
+    if (!a?.models || !e.authors?.length) return human('model_unconfirmed');
+    const independence = dependence({
+      models: a.models,
+      developer,
+      escalation: e.escalation,
+      authors: handoffAuthors(e.authors, h.authors),
+    });
+    if (independence) return human(independence);
+    if (
+      c.limits.requests - (usage.requests ?? 0) < reviewRequests(a?.models) ||
+      (usage.development_runs ?? 0) >= c.limits.attempts
+    )
+      return human('budget_exhausted');
+    if (ciGrant && !matchesGrantBase(ciGrant, base, h.head, usage)) return hold('approval_changed');
+    return result('handoff', 'manual_handoff', 'result');
+  }
   if (pr?.merged) {
     target.mergedSha = pr.merge_commit_sha;
     if (

@@ -795,7 +795,7 @@ export class Development {
     }
     await ctx.save('waiting_merge', 'ci', 'queued');
   }
-  async revalidate() {
+  validatePublishedCandidate() {
     const { work, ctx } = this;
     const { s, config: c } = ctx;
     const paths = checkedPaths(work, c, s.base!, s.head!);
@@ -814,8 +814,11 @@ export class Development {
     );
     s.validated = proof(s.base!, s.head!);
     s.formatProof = this.formatRun && { scope: s.validated, run: this.formatRun };
-    delete s.reviewed;
-    await ctx.save();
+    s.reviewed = undefined;
+  }
+  async revalidate() {
+    this.validatePublishedCandidate();
+    await this.ctx.save();
   }
   async refresh(newBase: string) {
     const { ctx, work } = this,

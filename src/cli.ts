@@ -7,6 +7,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { parsePolicy, requireThat, hash, Halt, positive } from './policy.ts';
 import { GitHub } from './github/client.ts';
 import { runV3 } from './pipeline.ts';
+import { headHandoff } from './v3/head-handoff.ts';
 import { validationTimings } from './validation-timing.ts';
 import { decisionReason, reconcileSignal, reconcileV3 } from './reconcile.ts';
 
@@ -128,6 +129,11 @@ async function main() {
     !note?.startsWith('approve-ci:') || ciAttempt,
     'manual_input',
     '추가 조건은 수동 CI 보완에서만 승인할 수 있습니다.',
+  );
+  requireThat(
+    headHandoff(note, reviewHead) !== false,
+    'manual_input',
+    '기존 PR 번호, 전체 HEAD SHA와 보완 참여 모델을 확인하세요.',
   );
   const pub = new GitHub(repo.repo, req('AI_GITHUB_TOKEN'), fetch, counts);
   const rt = {

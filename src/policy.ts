@@ -522,6 +522,7 @@ export interface State {
   parentOrder?: string;
   confirmedOrder?: string;
   manualDevelopment?: { source: string; runId: number };
+  headHandoffs?: import('./v3/head-handoff.ts').HeadHandoffRecord[];
   lastNote?: { runId: number; digest: string };
 }
 export const proof = (base: string, head: string) => base + ':' + head;

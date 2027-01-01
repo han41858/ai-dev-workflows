@@ -1,3 +1,4 @@
+import { handoffAuthors } from './head-handoff.ts';
 import { ciScopeId, contract, grant } from '../repair-context.ts';
 import {
   collectCiEvidence,
@@ -216,8 +217,90 @@ async function failedCiDetails(ctx: IssueSession) {
   return { failure: { ...failed, failedJobs }, sources };
 }
 
+async function adoptHead(ctx: IssueSession, live: Live, hooks: Hooks) {
+  const { s, rt, config, book } = ctx;
+  const { manual, checkpoint } = live.input;
+  const { head, base } = live.decision.target;
+  requireThat(
+    manual?.kind === 'handoff' &&
+      manual.transfer &&
+      checkpoint &&
+      checkpoint !== 'conflict' &&
+      head &&
+      base &&
+      s.head &&
+      s.base,
+    'handoff_candidate',
+    '기존 PR과 인계 대상을 확인하세요.',
+  );
+  const h = manual.transfer;
+  const next: State = {
+    ...structuredClone(s),
+    base,
+    head,
+    validated: undefined,
+    reviewed: undefined,
+    formatProof: undefined,
+    preview: undefined,
+    queueAt: undefined,
+    // A comparison against the former base may include files changed on main.
+    priorReview: base === s.base ? s.priorReview : undefined,
+    comparison: base === s.base ? s.comparison : undefined,
+    lastFinding: base === s.base ? s.lastFinding : undefined,
+    authors: handoffAuthors(s.authors, h.authors),
+    headHandoffs: [
+      ...(s.headHandoffs ?? []),
+      {
+        ...h,
+        actor: manual.actor,
+        runId: rt.runId,
+        base,
+        from: { head: s.head, base: s.base, validated: s.validated, reviewed: s.reviewed },
+      },
+    ],
+  };
+  const candidate = new IssueSession(rt, book, next);
+  const dev = new Development(candidate, hooks);
+  try {
+    await candidate.begin(live);
+    await candidate.pull(true);
+    requireThat(
+      (await ctx.pub.access(config.base, true)) === base,
+      'base_moved',
+      '기준이 변경됐습니다.',
+    );
+    await dev.source();
+    for (const ancestor of [s.head, base])
+      requireThat(
+        dev.work.git(['merge-base', ancestor, head]).trim() === ancestor,
+        'handoff_history',
+        '기존 후보와 최신 기준을 모두 포함하는 HEAD가 필요합니다.',
+      );
+    dev.validatePublishedCandidate();
+    const fresh = await current(rt, checkpoint, false);
+    requireThat(
+      fresh.decision.action === 'handoff' &&
+        fresh.decision.target.head === head &&
+        fresh.decision.target.base === base &&
+        fresh.decision.target.stop === next.confirmedStop &&
+        (await ctx.repo.head(ctx.branch)) === head,
+      'handoff_candidate',
+      '검증 중 승인 또는 인계 대상이 변경됐습니다.',
+    );
+    charge(next, 'development_runs', config.limits.attempts);
+    await candidate.save('reviewing', 'review');
+    Object.assign(s, next);
+    ctx.rt = { ...rt, note: undefined, reviewHead: undefined };
+    await new Development(ctx, { ...hooks, snapshot: () => dev.work }).review();
+  } finally {
+    dev.dispose();
+    await publishReview(ctx);
+  }
+}
+
 async function work(ctx: IssueSession, live: Live, hooks: Hooks) {
   const { action, target } = live.decision;
+  if (action === 'handoff') return adoptHead(ctx, live, hooks);
   const { s, config: c, rt } = ctx;
   const failedCI = action === 'repair' ? await failedCiDetails(ctx) : undefined;
   const failure = failedCI?.failure;
@@ -593,7 +676,7 @@ async function advance(rt: Execution, stage: Stage, hooks: Hooks, book: Checkpoi
       continue;
     }
     requireThat(
-      ['develop', 'review', 'repair', 'ready', 'validate', 'refresh'].includes(d.action),
+      ['develop', 'review', 'repair', 'ready', 'validate', 'refresh', 'handoff'].includes(d.action),
       'unknown',
       '판정할 수 없는 동작입니다.',
     );
