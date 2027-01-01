@@ -48,8 +48,8 @@ export function fixture(t, name = 'automatic', n = 7, raw) {
         event: 'pull_request',
         path: '.github/workflows/' + rt.config.ci.workflow,
         run_attempt: 1,
-        status: 'completed',
-        conclusion: local.ci === 'pass' ? 'success' : 'failure',
+        status: local.ci === 'pending' ? 'in_progress' : 'completed',
+        conclusion: local.ci === 'pending' ? null : local.ci === 'pass' ? 'success' : 'failure',
         pull_requests: [{ number: n + 1, head: { sha } }],
       };
       if (path.includes('/artifacts'))
