@@ -409,6 +409,7 @@ export async function reconcileV3(
         !needsUpdate &&
         ![
           'develop',
+          'reapprove',
           'review',
           'validate',
           'ready',

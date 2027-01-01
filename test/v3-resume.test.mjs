@@ -59,6 +59,61 @@ for (const ready of [true, false]) {
   );
 }
 
+for (const ready of [false, true]) {
+  test('선행 작업 대기 중의 새 승인 기록과 후속 개발 · ' + ready, async (t) => {
+    const f = fixture(t);
+    const { repo, config } = f.rt;
+    config.dependencies = { body: true };
+    f.local.issue.body = '선행 PR: #3';
+    const list = repo.list;
+    repo.list = async (path, ...args) =>
+      path === '/issues/7/events' ? f.events : list(path, ...args);
+    const base = await repo.head(config.base);
+    const origin = { full_name: repo.repo };
+    const predecessor = {
+      number: 3,
+      state: 'open',
+      merged: false,
+      base: { sha: base, ref: config.base, repo: origin },
+      head: { sha: 'a'.repeat(40), ref: 'prior', repo: origin },
+    };
+    const call = repo.call;
+    repo.call = async (path, ...args) => (path === '/pulls/3' ? predecessor : call(path, ...args));
+    const finish = () =>
+      Object.assign(predecessor, { state: 'closed', merged: true, merge_commit_sha: base });
+    assert.equal((await f.run()).reason, 'waiting_dependency');
+    const original = await f.read();
+    const event = f.events[0];
+    f.local.issue.labels = [];
+    f.events.push({ ...event, id: 2, event: 'unlabeled' });
+    assert.equal((await f.run()).reason, 'unapproved');
+    f.local.issue.labels = [event.label];
+    f.events.push({ ...event, id: 3, created_at: '2026-01-02T00:00:00Z' });
+    if (ready) finish();
+    const result = await f.run('issue', { runId: 125 });
+    if (!ready) assert.equal(result.reason, 'waiting_dependency');
+    const renewed = await f.read();
+    assert.equal(renewed.approval.event, 3);
+    assert.deepEqual(renewed.approval.previous, [
+      { event: original.approval.event, runId: original.execution.runId, attempt: 1 },
+    ]);
+    assert.deepEqual(renewed.request, original.request);
+    if (!ready) {
+      assert.deepEqual(renewed.usage, original.usage);
+      assert.equal(f.local.modelCalls, 0);
+      const before = f.local.comment.body;
+      await f.run('issue', { runId: 126 });
+      assert.equal(f.local.comment.body, before);
+      finish();
+      assert.equal((await f.run('issue', { runId: 127 })).action, 'queue_merge');
+    } else assert.equal(result.action, 'queue_merge');
+    await f.run('issue', { runId: 128 });
+    assert.equal(f.local.modelCalls, 2);
+    assert.equal(f.local.prCount, 1);
+    assert.deepEqual((await f.read()).approval.previous, renewed.approval.previous);
+  });
+}
+
 test('중단 뒤 기준이 바뀌면 담당자가 재개한 경우에만 새 HEAD를 검증하고 리뷰한다', async (t) => {
   const f = fixture(t);
   f.local.respond = (dev, result) => {

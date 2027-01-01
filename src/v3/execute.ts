@@ -477,6 +477,16 @@ async function advance(rt: Execution, stage: Stage, hooks: Hooks, book: Checkpoi
       );
       return d;
     }
+    if (d.action === 'reapprove') {
+      const event = d.target.approval!;
+      await book.renewApproval(task, event, async (record) => {
+        const { decision: fresh } = await current(task, record, false, { policies, proofs });
+        return fresh.action === 'reapprove' && fresh.target.approval === event
+          ? { confirmedStop: fresh.target.stop }
+          : false;
+      });
+      continue;
+    }
     if (d.action === 'reconcile') {
       await book.recover(rt);
       continue;

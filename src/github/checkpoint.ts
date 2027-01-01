@@ -51,6 +51,7 @@ type Snapshot = {
   request: Pick<State, 'repo' | 'issue' | 'scope' | 'plan' | 'parentOrder'>;
   approval: Pick<State, 'developer' | 'policy' | 'confirmedStop' | 'confirmedOrder' | 'models'> & {
     event: number;
+    previous?: { event: number; runId: number; attempt: number }[];
   };
   execution: Pick<
     State,
@@ -102,6 +103,31 @@ type Snapshot = {
   usage: State['counts'];
 };
 export type Checkpoint = Snapshot & { version: 3 };
+
+export function awaitingFirstDevelopment(c: Checkpoint) {
+  const { execution, evidence, usage } = c;
+  // Reject unknown or durable work evidence too, rather than treating it as a fresh approval.
+  const preflightFields = [
+    'status',
+    'phase',
+    'reasonCode',
+    'runId',
+    'attempt',
+    'updatedAt',
+    'retryAt',
+  ];
+  return (
+    execution.status === 'waiting_dependency' &&
+    execution.phase === 'preflight' &&
+    execution.reasonCode === 'predecessor' &&
+    Object.entries(execution).every(
+      ([key, value]) => value === undefined || preflightFields.includes(key),
+    ) &&
+    Object.values(evidence).every((value) => value === undefined) &&
+    Object.values(usage).every((value) => value === 0) &&
+    c.interruptions.length === 0
+  );
+}
 
 const failureKinds = new Set(['environment', 'timeout', 'validation', 'model_step', 'unknown']);
 const repairPhases = new Set(['ci_repair', 'validation', 'review']);
@@ -486,6 +512,7 @@ function next(previous: Checkpoint | undefined, s: State): Checkpoint {
     for (const id of old.authors ?? []) compatible(e.authors?.includes(id));
     if (previous.evidence.mergedSha) compatible(previous.evidence.mergedSha === f.mergedSha);
     result.interruptions = previous.interruptions.slice();
+    a.previous = previous.approval.previous;
   }
   // A failed wake-up is not a fresh interruption. A new active attempt must be
   // journaled before another stop can become evidence for a subsequent handover.
@@ -546,6 +573,20 @@ export function parseCheckpoint(body: string, repo: string, issue: number, key: 
   const at = signed.execution.retryAt;
   valid(at === undefined || (Number.isSafeInteger(at) && at > 0 && at <= 8640000000000000));
   valid(signed.execution.refused === undefined || isSha(signed.execution.refused));
+  const { previous, event } = signed.approval;
+  if (previous !== undefined)
+    valid(
+      Array.isArray(previous) &&
+        previous.every(
+          (r, i) =>
+            r &&
+            Object.keys(r).length === 3 &&
+            positive(r.event) &&
+            positive(r.runId) &&
+            positive(r.attempt) &&
+            r.event < (previous[i + 1]?.event ?? event),
+        ),
+    );
   models(signed.approval.models);
   transition(signed.execution.escalation, signed.approval.models, signed.usage);
   return signed;
@@ -601,6 +642,38 @@ export class CheckpointJournal extends CommentStore {
       const record = this.#prepare(state, limits, input);
       await this.#persist(record, limits);
       this.#received = undefined;
+    });
+  }
+
+  async renewApproval(
+    rt: Context & Pick<State, 'runId' | 'attempt'>,
+    event: number,
+    verify: (record: Checkpoint) => Promise<{ confirmedStop?: number } | false>,
+  ) {
+    return singleWriter(this.api.repo, this.issue, async () => {
+      const last = this.last;
+      const c = await this.#read();
+      if (!c || last !== this.last) return false;
+      const { execution: e, approval: a } = c;
+      compatible(
+        awaitingFirstDevelopment(c) &&
+          rt.config.repository === c.request.repo &&
+          rt.policySHA === a.policy &&
+          a.developer === 'codex' &&
+          positive(event) &&
+          event > a.event &&
+          (rt.runId > e.runId || (rt.runId === e.runId && rt.attempt >= e.attempt)),
+      );
+      const approval = await verify(c);
+      if (!approval) return false;
+      (a.previous ??= []).push({ event: a.event, runId: e.runId, attempt: e.attempt });
+      a.event = event;
+      if (approval.confirmedStop) a.confirmedStop = approval.confirmedStop;
+      e.runId = rt.runId;
+      e.attempt = rt.attempt;
+      e.updatedAt = new Date().toISOString();
+      await this.#persist(c, rt.config.limits);
+      return true;
     });
   }
 

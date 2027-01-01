@@ -275,8 +275,14 @@ export function signedComment(
   const blob = Buffer.from(JSON.stringify({ common, engine, signature })).toString('base64');
   const trace =
     engine.version === 3 && engine.versions ? '\n\n' + engineLines(engine.versions) : '';
+  const previousApproval = engine.version === 3 ? engine.approval.previous?.at(-1) : undefined;
+  const renewal =
+    engine.version === 3 && previousApproval
+      ? '\n\n승인 갱신 · 이벤트 ' + previousApproval.event + ' → ' + engine.approval.event
+      : '';
   return (
     display(s, limits) +
+    renewal +
     (engine.version === 3 && engine.execution.retryAt
       ? '\n\nGitHub 한도 대기 · ' +
         new Date(engine.execution.retryAt).toISOString() +

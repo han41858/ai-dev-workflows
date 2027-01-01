@@ -5,7 +5,7 @@ import { observe } from './observe.ts';
 import { completion } from './completion.ts';
 import { decide, type Input } from './decide.ts';
 import { developmentLabel, GitHub, has, type Json } from '../github/client.ts';
-import { mergedOnBase, reachable } from '../dependencies.ts';
+import { branch, mergedOnBase, reachable } from '../dependencies.ts';
 import { result as preview } from '../preview.ts';
 import { hash, isSha, positive, requireThat, type State } from '../policy.ts';
 import type { Runtime } from '../session.ts';
@@ -323,6 +323,14 @@ export async function current(
       };
   }
   let decision = decide(input);
+  if (!relationsOnly && decision.reason === 'approval_evidence') {
+    const ref = branch(n);
+    const pulls =
+      '/pulls?state=all&head=' + encodeURIComponent(c.repository.split('/')[0] + ':' + ref);
+    input.untouchedBranch =
+      (await repo.head(ref)) === null && (await repo.list(pulls)).length === 0;
+    decision = decide(input);
+  }
   // The decision requests this expensive read only after the candidate, CI and preview are ready.
   if (pr && decision.reason === 'merge_paths_unknown') {
     input.mergePaths = await readMergePaths(rt.repo, c, pr, sha);
