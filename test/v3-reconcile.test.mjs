@@ -4,12 +4,13 @@ import { parse } from 'yaml';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture, resign } from './v3-fixture.mjs';
+import { readConfig } from './fixtures.mjs';
 import { reconcileV3, summarize, reconcileSignal } from '../src/reconcile.ts';
 import { handoverFixture, key, comment, now, state } from './reconciliation-fixtures.mjs';
 import { hash } from '../src/policy.ts';
 
-function graph(t, n, prior = [], name = 'automatic') {
-  const f = fixture(t, name, n);
+function graph(t, n, prior = [], name = 'automatic', raw) {
+  const f = fixture(t, name, n, raw);
   const { repo, config, key, policySHA } = f.rt;
   config.dependencies = { githubCompletion: true };
   const { call, list } = repo;
@@ -124,6 +125,64 @@ test('CI 재실행과 중복 신호, 접수 유실을 대조하며 새 호출을
   assert.match(f.messages.join(' '), /수동/);
   assert.equal(f.local.modelCalls, 2);
 });
+for (const [first, expected] of [
+  ['pending', 'waiting_ci'],
+  ['fail', 'ci_failed'],
+]) {
+  for (const name of ['manual', 'self']) {
+    test('CI 통과 후 수동 머지 대기 상태를 한 번 기록한다 · ' + first + '/' + name, async (t) => {
+      const self = name === 'self';
+      const raw = self
+        ? JSON.stringify({
+            ...JSON.parse(readConfig('automatic')),
+            repository: 'han41858/ai-dev-workflows',
+          })
+        : undefined;
+      const f = graph(t, 7, [], self ? 'automatic' : 'manual', raw);
+      f.local.ci = first;
+      await f.run();
+      const before = await f.read();
+      assert.equal(before.execution.status, expected);
+      f.local.ci = 'pass';
+      const at = Date.now();
+      await f.scan(at);
+      assert.equal(f.sent.length, 1);
+      assert.equal(f.sent[0].resume, 'false');
+      const opts = { checkpoint: f.sent[0].checkpoint, triggerLabel: undefined, runId: 124 };
+      assert.equal((await f.run('issue', opts)).reason, 'manual_merge');
+      const saved = await f.read();
+      assert.equal(saved.execution.status, 'waiting_merge');
+      assert.equal(saved.execution.phase, 'merge');
+      assert.equal(saved.execution.reasonCode, 'manual_merge');
+      assert.match(f.local.comment.body, /수동 머지 대기.*merge.*manual_merge/);
+      assert.deepEqual(saved.usage, before.usage);
+      assert.equal(f.local.modelCalls, 2);
+      assert.equal(f.local.mergeCount, 0);
+      for (const elapsed of [60_000, 600_000]) await f.scan(at + elapsed);
+      assert.equal(f.sent.length, 1);
+      assert.doesNotMatch(f.messages.join(' '), /dispatch_stalled|dispatch_incomplete/);
+      await f.rt.repo.call('/pulls/8/merge', 'PUT', { sha: saved.evidence.head });
+      await f.run('followup', { runId: 125 });
+      assert.equal((await f.read()).execution.status, 'completed');
+      assert.equal(f.local.issue.state_reason, 'completed');
+      assert.equal(f.local.modelCalls, 2);
+    });
+  }
+}
+
+test('수동 머지 대기 갱신을 새 승인 이벤트로 요청하지 않는다', async (t) => {
+  const f = graph(t, 7, [], 'manual');
+  f.local.ci = 'fail';
+  await f.run();
+  const before = f.local.comment.body;
+  f.local.ci = 'pass';
+  f.events.push({ ...f.events[0], id: 3, event: 'unlabeled' }, { ...f.events[0], id: 4 });
+  await f.scan();
+  assert.equal(f.sent.length, 0);
+  assert.equal(f.local.comment.body, before);
+  assert.equal(f.local.modelCalls, 2);
+});
+
 test('수동 머지 보류와 중단은 대조로 해제할 수 없다', async (t) => {
   const f = graph(t, 7, [], 'manual');
   await f.run();

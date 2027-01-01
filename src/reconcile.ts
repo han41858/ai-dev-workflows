@@ -400,6 +400,7 @@ export async function reconcileV3(
         ([
           'model_profile_changed',
           'merged_head_changed',
+          'manual_merge',
           'manual_merge_path',
           'merge_paths_unknown',
           'protected_path',
