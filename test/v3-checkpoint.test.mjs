@@ -59,6 +59,25 @@ test('상태 댓글 응답 유실은 본문을 다시 대조하고 같은 쓰기
   }
 });
 
+test('기존 공개 사유 코드를 유지하고 하이픈이 있는 v3 체크포인트도 그대로 읽는다', async () => {
+  const current = setup();
+  await current.open().save(sample());
+  assert.equal(marker(current.rows()[0].body).common.reasonCode, 'required_ci_failed');
+
+  const reasonCode = 'check_ui-test';
+  const published = setup();
+  await published.open().save({ ...sample(), status: 'needs_human', reasonCode });
+  const body = published.rows()[0].body;
+  const old = marker(body);
+  old.common.reasonCode = reasonCode;
+  const raw = Buffer.from(JSON.stringify(old)).toString('base64');
+  const legacy = setup(body.replace(/-ai-state:[^ ]+ -->/, '-ai-state:' + raw + ' -->'));
+  const checkpoint = await legacy.open().load();
+  assert.equal(checkpoint.execution.reasonCode, reasonCode);
+  assert.equal(checkpoint.interruptions[0].reasonCode, reasonCode);
+  assert.deepEqual(legacy.writes, []);
+});
+
 test('이전 서명 기록은 변환하거나 덮어쓰지 않는다', async () => {
   const s = sample();
   const f = setup(encode(s, key));

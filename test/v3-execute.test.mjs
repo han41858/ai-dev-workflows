@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { Halt, proof } from '../src/policy.ts';
+import { readConfig } from './fixtures.mjs';
 import { fixture } from './v3-fixture.mjs';
 test('이슈에서 검증과 독립 리뷰를 마친 뒤 차례에서 조건부 머지만 하고 종료는 이슈에서 수행한다', async (t) => {
   const f = fixture(t);
@@ -157,6 +158,47 @@ test('기준 변경은 차례를 반환하고 갱신·재검증은 다른 이슈
   a.local.git('commit', '-qm', 'again', '--allow-empty');
   assert.equal((await a.run('followup')).reason, 'budget_exhausted');
 });
+test('기준 갱신 중 ui-test 실패는 최종 공개 코드에서만 정규화한다', async (t) => {
+  const config = JSON.parse(readConfig('automatic'));
+  config.checks[0].name = 'ui-test';
+  const f = fixture(t, 'automatic', 7, JSON.stringify(config));
+  let failNextCandidate = true;
+  f.hooks.runner = (dir, _image, stage) => {
+    if (
+      failNextCandidate &&
+      stage.name === 'ui-test' &&
+      readFileSync(join(dir, 'src/sum.mjs'), 'utf8').includes('export const subtract')
+    ) {
+      failNextCandidate = false;
+      return { ok: false, ms: 1, diagnosis: 'ui-test exit 1' };
+    }
+    return { ok: true, ms: 1 };
+  };
+  assert.equal((await f.run()).action, 'queue_merge');
+  const before = await f.read();
+  assert.equal(before.usage['check_ui-test'], 1);
+  assert.equal(before.usage.repairs, 1);
+
+  f.local.advance();
+  failNextCandidate = true;
+  const decision = await f.run('followup');
+  assert.equal(decision.action, 'human');
+  assert.equal(decision.reason, 'check_ui-test');
+  const raw = f.local.comment.body.match(/-ai-state:([^ ]+) -->/)[1];
+  const { common } = JSON.parse(Buffer.from(raw, 'base64').toString());
+  assert.equal(common.reasonCode, 'check_ui_test');
+
+  const stopped = await f.read();
+  assert.equal(stopped.execution.status, 'needs_human');
+  assert.equal(stopped.execution.reasonCode, 'check_ui-test');
+  assert.equal(stopped.usage['check_ui-test'], before.usage['check_ui-test']);
+  assert.equal(stopped.usage.repairs, before.usage.repairs);
+  assert.equal(stopped.evidence.head, before.evidence.head);
+  await f.run('followup');
+  assert.equal((await f.read()).usage.base_refresh, stopped.usage.base_refresh);
+  assert.equal(f.local.mergeCount, 0);
+});
+
 test('기준 충돌은 한정된 경로만 보고하고 검증된 후보를 덮어쓰지 않는다', async (t) => {
   const f = fixture(t);
   await f.run();
