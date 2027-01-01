@@ -75,6 +75,7 @@ type Snapshot = {
     | 'actors'
     | 'escalation'
     | 'authors'
+    | 'headHandoffs'
     | 'queueAt'
     | 'manualDevelopment'
   > & {
@@ -259,6 +260,41 @@ function authors(value: State['authors']) {
   if (value === undefined) return undefined;
   valid(Array.isArray(value) && value.every((id) => authorPattern.test(id)));
   return value.slice();
+}
+function headHandoffs(value: State['headHandoffs']) {
+  if (value === undefined) return;
+  valid(Array.isArray(value) && value.length > 0);
+  return value.map(({ actor, runId, pull, from, head, base, authors: models }, i) => {
+    valid(
+      /^[a-zA-Z0-9-]{1,39}$/.test(actor) &&
+        positive(runId) &&
+        positive(pull) &&
+        isSha(head) &&
+        isSha(base) &&
+        isSha(from?.head) &&
+        isSha(from?.base) &&
+        from.head !== head &&
+        (from.validated === undefined || from.validated === proof(from.base, from.head)) &&
+        (from.reviewed === undefined || (from.validated && from.reviewed === from.validated)) &&
+        (i === 0 || runId > value[i - 1].runId) &&
+        Array.isArray(models) &&
+        models.length <= 8,
+    );
+    return {
+      actor,
+      runId,
+      pull,
+      head,
+      base,
+      authors: authors(models)!,
+      from: {
+        head: from.head,
+        base: from.base,
+        validated: from.validated,
+        reviewed: from.reviewed,
+      },
+    };
+  });
 }
 function pending(intent: Intent): Intent {
   const { kind, sha } = intent;
@@ -450,6 +486,7 @@ function project(s: State): Snapshot {
       actors: actors(s.actors),
       escalation: transition(s.escalation, s.models, usage),
       authors: authors(s.authors),
+      headHandoffs: headHandoffs(s.headHandoffs),
       queueAt: s.queueAt === undefined ? undefined : timestamp(s.queueAt),
       manualDevelopment: manualDevelopment && {
         source: manualDevelopment.source,
@@ -510,6 +547,32 @@ function next(previous: Checkpoint | undefined, s: State): Checkpoint {
       );
     for (const [k, v] of Object.entries(previous.usage)) compatible(result.usage[k] >= v);
     for (const id of old.authors ?? []) compatible(e.authors?.includes(id));
+    const history = old.headHandoffs ?? [];
+    const recorded = e.headHandoffs ?? [];
+    compatible(
+      recorded.length >= history.length &&
+        recorded.length <= history.length + 1 &&
+        history.every((entry, i) => JSON.stringify(entry) === JSON.stringify(recorded[i])),
+    );
+    if (recorded.length > history.length) {
+      const transfer = recorded.at(-1)!;
+      const before = previous.evidence;
+      compatible(
+        interrupted(old.status) &&
+          transfer.runId === e.runId &&
+          transfer.head === f.head &&
+          transfer.base === f.base &&
+          transfer.pull === f.pullNumber &&
+          transfer.pull === before.pullNumber &&
+          transfer.from.head === before.head &&
+          transfer.from.base === before.base &&
+          transfer.from.validated === before.validated &&
+          transfer.from.reviewed === before.reviewed &&
+          f.validated === proof(transfer.base, transfer.head) &&
+          f.reviewed === undefined &&
+          result.usage.development_runs === (previous.usage.development_runs ?? 0) + 1,
+      );
+    }
     if (previous.evidence.mergedSha) compatible(previous.evidence.mergedSha === f.mergedSha);
     result.interruptions = previous.interruptions.slice();
     a.previous = previous.approval.previous;
@@ -588,6 +651,7 @@ export function parseCheckpoint(body: string, repo: string, issue: number, key: 
         ),
     );
   models(signed.approval.models);
+  headHandoffs(signed.execution.headHandoffs);
   transition(signed.execution.escalation, signed.approval.models, signed.usage);
   return signed;
 }

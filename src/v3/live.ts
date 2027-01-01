@@ -1,4 +1,5 @@
 import { readMergePaths } from './merge-paths.ts';
+import { headHandoff } from './head-handoff.ts';
 import { contract } from '../repair-context.ts';
 import { targetPreview } from '../outcome.ts';
 import { observe } from './observe.ts';
@@ -280,7 +281,14 @@ export async function current(
   }
   if (!relationsOnly && rt.resume && rt.actor) {
     const actor = rt.actor;
-    if (rt.ciAttempt) {
+    const transfer = headHandoff(rt.note, rt.reviewHead);
+    if (transfer !== undefined) {
+      input.manual = {
+        kind: 'handoff',
+        actor,
+        transfer: rt.attempt === 1 && !rt.ciAttempt && !rt.developmentAttempt ? transfer : false,
+      };
+    } else if (rt.ciAttempt) {
       const run = candidate?.run;
       const jobs =
         run?.conclusion === 'failure'
