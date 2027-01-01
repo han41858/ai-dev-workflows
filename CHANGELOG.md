@@ -4,6 +4,27 @@
 
 ## [Unreleased]
 
+## [3.2.0]
+
+### Added
+
+- 쓰기 권한자가 사람이 보완한 기존 PR의 전체 HEAD를 지정하면, 기존 개발 승인과 누적 예산을 보존한 채 격리 검사와 독립 리뷰를 재개합니다. 해당 HEAD의 필수 CI 확인 후 기존 머지·종료 정책을 적용합니다. [새 HEAD 인계 절차](docs/troubleshooting.md#사람이-보완한-기존-pr의-새-head-인계) (#301)
+
+### Changed
+
+- 중앙 동기화는 전파용 PAT 또는 GitHub App으로 `SYNC_ENABLED`를 확인합니다. 전파 자격 증명에 저장소 Actions 변수 읽기 권한이 필요하며, 이 경로에서는 `SYNC_CONTROL_TOKEN`을 사용하지 않습니다. (#295)
+- 엔진 저장소의 자기 개발 호출부는 v3.1.0 SHA를 고정합니다. 릴리스와 자기 개발용 SHA 갱신은 별도로 진행합니다. (#294)
+
+### Fixed
+
+- 선행 작업 대기 중 아직 개발을 시작하지 않은 이슈는 유효한 새 승인으로 재개할 수 있습니다. (#297)
+- 공개 상태의 검사 실패 사유 코드를 공통 규격에 맞춥니다. 내부 검사 식별자와 기존 서명 이력을 유지합니다. (#300)
+- 필수 CI가 통과했을 때 수동 머지만 남은 이슈의 진행 댓글을 갱신합니다. (#303)
+
+### 적용과 복귀
+
+기존 호출부와 프로젝트 설정을 유지할 수 있습니다. 새 HEAD 인계는 기존 수동 실행 입력을 사용합니다. 복귀가 필요하면 새 HEAD 인계가 진행 중인 작업을 먼저 완료하거나 수동으로 이어받고, 승인된 이전 엔진의 전체 SHA와 관련 설정을 [갱신과 복귀 절차](docs/updates.md#복귀와-시범-도입)에 따라 복원합니다.
+
 ## [3.1.0]
 
 ### Added
@@ -43,6 +64,7 @@
 - 신규 Claude 전용 개발 라벨과 신규 `legacy` 프로필 선택을 폐지했습니다. 이전 호출부와 실행 처리 순서는 [모델 프로필 전환](docs/updates.md#모델-프로필-전환)을 따릅니다.
 - 엔진의 전용 경계 조건 검사를 제거했습니다. 설정에 남아 있는 `boundaryChecks`와 `boundaryRuntime`은 무시합니다. 경계 조건은 프로젝트 테스트와 필수 CI에서 검증합니다.
 
-[Unreleased]: https://github.com/han41858/ai-dev-workflows/compare/v3.1.0...main
+[Unreleased]: https://github.com/han41858/ai-dev-workflows/compare/v3.2.0...main
+[3.2.0]: https://github.com/han41858/ai-dev-workflows/compare/v3.1.0...v3.2.0
 [3.1.0]: https://github.com/han41858/ai-dev-workflows/compare/v3.0.0...v3.1.0
 [3.0.0]: https://github.com/han41858/ai-dev-workflows/releases/tag/v3.0.0
