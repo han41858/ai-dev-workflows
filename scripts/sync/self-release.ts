@@ -27,6 +27,33 @@ const workflows = [
 ];
 const ci = { workflow: 'ci.yml', jobs: ['엔진 및 회귀 테스트'] };
 
+// Wait for this release's dispatch even if it has not appeared yet. A skipped
+// or failed run is settled, but an older release's completion is not evidence.
+async function propagationSettled(read: Api, releaseId: string) {
+  const listing = path + 'actions/workflows/sync.yml/runs?branch=main&per_page=100';
+  const runs = (await read(listing)).workflow_runs;
+  const title = '공통 변경 대조 · engine · auto · 릴리스 #' + releaseId;
+  if (
+    !runs.some(
+      (run: any) =>
+        run.event === 'workflow_dispatch' &&
+        run.head_branch === 'main' &&
+        run.head_repository?.full_name === owner + '/' + engine &&
+        run.display_title === title &&
+        run.status === 'completed',
+    ) ||
+    runs.some((run: any) => run.status !== 'completed')
+  )
+    return false;
+  if (runs.length < 100) return true;
+  const active = await Promise.all(
+    ['queued', 'pending', 'requested', 'waiting', 'in_progress'].map(
+      async (status) => (await read(listing + '&status=' + status)).workflow_runs.length,
+    ),
+  );
+  return active.every((count) => count === 0);
+}
+
 export function planSelfPin(root: string, pin: string, next: string) {
   assert(isSha(pin) && isSha(next) && pin !== next, 'engine-pin');
   assert.equal(readFileSync(join(root, 'self/engine.sha'), 'utf8'), pin + '\n', 'engine-pin');
@@ -72,7 +99,7 @@ export async function updateSelfPin(
     base: string;
     tag: string;
     id: string;
-    followup?: { ref: string; sha: string };
+    followup?: 'activity' | { ref: string; sha: string };
   },
 ) {
   assert(isSha(base) && /^[1-9][0-9]*$/.test(id), 'release-evidence');
@@ -118,7 +145,10 @@ export async function updateSelfPin(
     assert(route.startsWith(path), 'unexpected-actor');
     if (method === 'GET') return read(route);
     assert(await latest(), 'source-changed');
-    if (method === 'PUT') requireManualMerge(await read(path + 'rules/branches/main'));
+    if (method === 'PUT') {
+      requireManualMerge(await read(path + 'rules/branches/main'));
+      assert(await propagationSettled(read, id), 'propagation-active');
+    }
     return write(route, method, body);
   };
   const changes = planSelfPin(root, plan.installed.pin, releaseSha);
@@ -145,7 +175,12 @@ export async function updateSelfPin(
     selfRelease: true,
   };
   const pending = await open(get, change, s, !!followup);
-  if (followup && (!pending || pending.ref !== followup.ref || pending.sha !== followup.sha))
+  if (followup && !pending) return 'no-pending-proposal';
+  if (
+    followup &&
+    followup !== 'activity' &&
+    (pending?.ref !== followup.ref || pending?.sha !== followup.sha)
+  )
     return 'stale-ci-signal';
   assert(pending, 'stale-proposal');
   if (process.env.GITHUB_STEP_SUMMARY)
@@ -154,6 +189,7 @@ export async function updateSelfPin(
     if (delay) await sleep(delay);
     if (!(await latest())) return 'superseded-signal';
     if ((await head(read, engine, 'main')) !== base) return 'base-advanced';
+    if (!(await propagationSettled(read, id))) return 'pending-propagation';
     if (await finish(get, pending, s)) return 'merged';
   }
   return 'pending-ci-or-development';
@@ -171,9 +207,11 @@ async function run(env: NodeJS.ProcessEnv) {
   assert(actor, 'unexpected-actor');
   const followup =
     env.GITHUB_EVENT_NAME === 'workflow_run'
-      ? { ref: env.CI_REF ?? '', sha: env.CI_HEAD ?? '' }
+      ? env.CI_REF === 'main'
+        ? 'activity'
+        : { ref: env.CI_REF ?? '', sha: env.CI_HEAD ?? '' }
       : undefined;
-  if (followup)
+  if (followup && followup !== 'activity')
     assert(/^sync\/self-release-[a-f0-9]{40,64}$/.test(followup.ref) && isSha(followup.sha));
   const release = followup ? await reader(path + 'releases/latest') : undefined;
   return updateSelfPin(
@@ -191,7 +229,16 @@ if (import.meta.main) {
   let outcome: string;
   try {
     outcome = await run(process.env);
-    if (!['merged', 'already-current', 'superseded-signal', 'stale-ci-signal'].includes(outcome))
+    if (
+      ![
+        'merged',
+        'already-current',
+        'superseded-signal',
+        'stale-ci-signal',
+        'no-pending-proposal',
+        'pending-propagation',
+      ].includes(outcome)
+    )
       process.exitCode = 1;
   } catch (error) {
     const detail = failure(error);

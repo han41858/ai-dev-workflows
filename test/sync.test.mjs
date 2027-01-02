@@ -1484,11 +1484,29 @@ function selfPinFixture(t) {
   let proposal,
     mode = 'pending',
     modified = false,
+    propagation = 'completed',
+    propagationId = 2,
+    propagationStartsBeforeMerge = false,
     treeRows = [];
   const read = async (url) => {
     assert(url.startsWith(releaseRepo), url);
     const route = url.slice(releaseRepo.length);
     if (route === 'releases/latest') return latest;
+    if (route.startsWith('actions/workflows/sync.yml/runs?')) {
+      const runs = propagation
+        ? [
+            {
+              id: 94,
+              event: 'workflow_dispatch',
+              head_branch: 'main',
+              head_repository: repository,
+              display_title: '공통 변경 대조 · engine · auto · 릴리스 #' + propagationId,
+              status: propagation,
+            },
+          ]
+        : [];
+      return { total_count: runs.length, workflow_runs: runs };
+    }
     if (route === 'rules/branches/main')
       return [
         { type: 'pull_request' },
@@ -1505,7 +1523,10 @@ function selfPinFixture(t) {
     const row = main.row(route);
     if (row) return row;
     if (route.startsWith('pulls?state=open')) return proposal ? [proposal] : [];
-    if (route === 'pulls/7') return proposal;
+    if (route === 'pulls/7') {
+      if (propagationStartsBeforeMerge) propagation = 'in_progress';
+      return proposal;
+    }
     if (route.startsWith('git/matching-refs/')) return [];
     if (
       route === 'git/commits/' + target ||
@@ -1635,6 +1656,11 @@ function selfPinFixture(t) {
     headRef,
     finish: (result) => (mode = result),
     modify: () => (modified = true),
+    duringMerge: () => (propagationStartsBeforeMerge = true),
+    propagation: (status, id = 2) => {
+      propagation = status;
+      propagationId = id;
+    },
     supersede: () => (latest = { ...latest, id: 3 }),
   };
 }
@@ -1667,12 +1693,38 @@ test('자기 개발 갱신의 CI 실패, 외부 변경 및 오래된 릴리스�
   assert.equal(f.writes.length, 4);
 });
 
+test('같은 릴리스의 제품 전파가 끝날 때까지 자기 개발 SHA 머지를 보류한다', async (t) => {
+  const f = selfPinFixture(t);
+  f.finish('success');
+  f.propagation('completed', 1);
+  assert.equal(await f.run(), 'pending-propagation');
+  f.propagation('in_progress');
+  assert.equal(await f.run({ ref: f.headRef, sha }), 'pending-propagation');
+  assert.equal(f.writes.length, 4);
+  f.propagation('completed');
+  assert.equal(await f.run('activity'), 'merged');
+  assert.deepEqual(f.writes.at(-1), ['PUT', 'pulls/7/merge', { sha, merge_method: 'squash' }]);
+});
+
+test('머지 직전에 새 전파가 시작되면 쓰기를 보류한다', async (t) => {
+  const f = selfPinFixture(t);
+  assert.equal(await f.run(), 'pending-ci-or-development');
+  f.finish('success');
+  f.duringMerge();
+  await assert.rejects(f.run({ ref: f.headRef, sha }), /propagation-active/);
+  assert.equal(f.writes.length, 4);
+});
+
 test('릴리스 자기 개발 신호는 보호된 main에서만 처리하고 CI 후속 호출은 고정 PR로 한정한다', () => {
   const event = parse(readFileSync('.github/workflows/sync-release.yml', 'utf8')).jobs['self-pin'];
   assert.match(event.if, /github\.actor == github\.repository_owner/);
   assert.match(event.steps[0].run, /ref:"main".*release_tag/);
   const work = parse(readFileSync('.github/workflows/self-release.yml', 'utf8'));
   assert.deepEqual(work.on.workflow_run.types, ['completed']);
+  for (const name of ['공통 엔진과 지침 동기화', 'AI 자동 개발', 'AI 후속 작업 대조'])
+    assert(work.on.workflow_run.workflows.includes(name));
+  const sync = parse(readFileSync('.github/workflows/sync.yml', 'utf8'));
+  assert.match(sync['run-name'], /format\(' · 릴리스 #\{0\}', inputs\.release_id\)/);
   assert.match(work.jobs.pin.if, /github\.ref_protected/);
   assert.match(
     work.jobs.pin.if,

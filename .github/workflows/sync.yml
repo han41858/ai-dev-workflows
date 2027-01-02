@@ -1,5 +1,6 @@
 name: 공통 엔진과 지침 동기화
-run-name: 공통 변경 대조 · ${{ inputs.selection }} · ${{ inputs.mode }}
+run-name: >-
+  공통 변경 대조 · ${{ inputs.selection }} · ${{ inputs.mode }}${{ inputs.release_id && format(' · 릴리스 #{0}', inputs.release_id) || '' }}
 on:
   workflow_dispatch:
     inputs:

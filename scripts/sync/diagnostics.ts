@@ -31,6 +31,7 @@ const codes = new Set([
   'source-ci-pending',
   'source-not-merged',
   'source-changed',
+  'propagation-active',
   'engine-pin',
   'guidance-modified',
   'configuration',
