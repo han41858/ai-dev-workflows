@@ -1726,6 +1726,8 @@ test('릴리스 자기 개발 신호는 보호된 main에서만 처리하고 CI 
   const sync = parse(readFileSync('.github/workflows/sync.yml', 'utf8'));
   assert.match(sync['run-name'], /format\(' · 릴리스 #\{0\}', inputs\.release_id\)/);
   assert.match(work.jobs.pin.if, /github\.ref_protected/);
+  assert.match(work.jobs.pin.if, /github\.event\.workflow\.name\b/);
+  assert.doesNotMatch(work.jobs.pin.if, /github\.event\.workflow_run\.name\b/);
   assert.match(
     work.jobs.pin.if,
     /startsWith\(github\.event\.workflow_run\.head_branch, 'sync\/self-release-'\)/,
