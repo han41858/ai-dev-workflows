@@ -12,7 +12,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isSha, safePath } from '../../src/policy.ts';
-import { documentPath, plan, type Files, type Selection, type Sources } from './plan.ts';
+import {
+  documentPath,
+  plan,
+  type Files,
+  type Selection,
+  type Sources,
+  type EngineOnlySources,
+} from './plan.ts';
 import { lookupReleases, type ReadReleaseEvidence } from './releases.ts';
 
 import { engine, native, owner, prefix } from './repository.ts';
@@ -113,7 +120,7 @@ export async function targets(get: Api, pat = false) {
     if (repositories.length < 100) return [...new Set(repos)];
   }
 }
-async function verifyEngineCI(get: Api, sha: string, workflow: string, job: string) {
+export async function verifyEngineCI(get: Api, sha: string, workflow: string, job: string) {
   const path = prefix(engine);
   const { workflow_runs: runs } = await get(
     path + 'actions/workflows/' + workflow + '/runs?event=push&branch=main&head_sha=' + sha,
@@ -182,7 +189,7 @@ export async function source(
   };
 }
 // Auto-apply trusts a merged PR at each exact tip, never a direct push.
-export async function verifyMergedSources(get: Api, sources: Sources) {
+export async function verifyMergedSources(get: Api, sources: Sources | EngineOnlySources) {
   const checks = [[engine, sources.execution ?? sources.engine.sha]];
   if (sources.selection !== 'engine') checks.push([native, sources.native.sha]);
   if (sources.release && sources.engine.sha !== sources.execution)
@@ -202,7 +209,7 @@ export async function verifyMergedSources(get: Api, sources: Sources) {
     );
   }
 }
-export async function verifyReleaseSources(get: Api, sources: Sources) {
+export async function verifyReleaseSources(get: Api, sources: Sources | EngineOnlySources) {
   await verifyMergedSources(get, sources);
   if (sources.release) {
     await verifyEngineCI(get, sources.engine.sha, 'ci.yml', '엔진 및 회귀 테스트');

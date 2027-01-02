@@ -22,7 +22,7 @@ import {
   head,
   snapshot,
 } from './github.ts';
-import type { Files, Sources } from './plan.ts';
+import type { EngineOnlySources, Files, Sources } from './plan.ts';
 import { lookupReleases } from './releases.ts';
 import { isSha, positive } from '../../src/policy.ts';
 
@@ -37,15 +37,38 @@ export type Change = {
   releaseKind?: 'keep' | 'auto-candidate' | 'pr-only';
   actor: string;
   pat?: boolean;
+  selfRelease?: true;
 };
 export type Pending = Change & { number: number; sha: string; ref: string; tree: string };
-const title = '🔄 자동 개발: 공통 엔진·지침 동기화';
-const marker = '<!-- ai-dev-workflows:sync-v1 -->';
+const proposal = (c: Change) =>
+  c.selfRelease
+    ? {
+        title: '🔧 자기 개발: 정식 릴리스 엔진 SHA 갱신',
+        marker: '<!-- ai-dev-workflows:self-release-v1 -->',
+        refPrefix: 'sync/self-release-',
+        summary: '정식 릴리스와 필수 CI를 검증한 자기 개발용 고정 SHA를 반영합니다.',
+      }
+    : {
+        title: '🔄 자동 개발: 공통 엔진·지침 동기화',
+        marker: '<!-- ai-dev-workflows:sync-v1 -->',
+        refPrefix: 'sync/common-',
+        summary: '관리 대상의 변경분만 반영합니다. 현재 커밋의 제품 CI와 호환성 검사를 확인하세요.',
+      };
+function managedPulls(rows: any[], c: Change) {
+  if (!c.selfRelease) return candidates(rows, c.repo);
+  return rows.filter(
+    (pr) =>
+      pr.head.repo?.full_name === owner + '/' + engine &&
+      pr.head.ref.startsWith(proposal(c).refPrefix),
+  );
+}
 export function owned(pr: any, change: Change, ref: string) {
+  const { title, marker } = proposal(change);
   return (
     pr.state === 'open' &&
     !pr.draft &&
-    (!change.pat || (pr.title === title && pr.body?.startsWith(marker + '\n'))) &&
+    (!(change.pat || change.selfRelease) ||
+      (pr.title === title && pr.body?.startsWith(marker + '\n'))) &&
     pr.user?.login === change.actor &&
     pr.head.repo?.full_name === owner + '/' + change.repo &&
     pr.head.ref === ref &&
@@ -54,7 +77,7 @@ export function owned(pr: any, change: Change, ref: string) {
     isSha(pr.head.sha)
   );
 }
-export async function fresh(get: Api, change: Change, s: Sources) {
+export async function fresh(get: Api, change: Change, s: Sources | EngineOnlySources) {
   assert((await head(get, engine, 'main')) === (s.execution ?? s.engine.sha), 'source-changed');
   if (s.selection !== 'engine')
     assert((await head(get, native, 'main')) === s.native.sha, 'source-changed');
@@ -137,6 +160,7 @@ async function tip(get: Api, path: string, ref: string): Promise<string | undefi
 }
 async function openPull(get: Api, c: Change, ref: string, sha: string) {
   const path = prefix(c.repo);
+  const { title, marker, summary } = proposal(c);
   return settle(
     'create-pull',
     () =>
@@ -144,15 +168,12 @@ async function openPull(get: Api, c: Change, ref: string, sha: string) {
         base: c.branch,
         head: ref,
         title,
-        body:
-          marker +
-          '\n' +
-          '관리 대상의 변경분만 반영합니다. 현재 커밋의 제품 CI와 호환성 검사를 확인하세요.',
+        body: marker + '\n' + summary,
       }),
     (pr) => (positive(pr?.number) ? pr : undefined),
     async () => {
       const pulls = await get(path + 'pulls?state=open&per_page=100');
-      const found = candidates(pulls, c.repo);
+      const found = managedPulls(pulls, c);
       if (pulls.length >= 100 || found.length > 1) return;
       if (!found.length) return absent;
       return owned(found[0], c, ref) && found[0].head.sha === sha ? found[0] : undefined;
@@ -176,7 +197,7 @@ async function leftover(get: Api, c: Change, ref: string, sha: string) {
     commit.parents[0].sha !== c.base ||
     commit.author?.login !== c.actor ||
     commit.committer?.login !== c.actor ||
-    commit.commit.message !== title
+    commit.commit.message !== proposal(c).title
   )
     throw new Blocked('branch-exists');
   return { sha, tree: commit.commit.tree.sha as string };
@@ -253,15 +274,17 @@ async function matchesPlan(get: Api, path: string, c: Change, tree: string) {
 export async function publish(
   get: Api,
   c: Change,
-  s: Sources,
+  s: Sources | EngineOnlySources,
   mergeOnly = false,
   observePR?: (pr: any, created: boolean) => void,
 ): Promise<Pending | undefined> {
   const path = prefix(c.repo);
-  const ref = 'sync/common-' + c.base;
+  const prSpec = proposal(c);
+  if (c.selfRelease) assert(c.repo === engine && c.branch === 'main' && s.selection === 'engine');
+  const ref = prSpec.refPrefix + c.base;
   const pulls = await get(path + 'pulls?state=open&per_page=100');
   assert(pulls.length < 100);
-  const existing = candidates(pulls, c.repo);
+  const existing = managedPulls(pulls, c);
   assert(existing.length <= 1);
   let pr = existing[0];
   observePR?.(pr, false);
@@ -274,7 +297,7 @@ export async function publish(
     if (
       pr.user?.login === c.actor &&
       pr.base.ref === c.branch &&
-      isSha(pr.head.ref.slice('sync/common-'.length)) &&
+      isSha(pr.head.ref.slice(prSpec.refPrefix.length)) &&
       (pr.head.ref !== ref || pr.base.sha !== c.base)
     )
       throw new Blocked('base-advanced');
@@ -290,13 +313,13 @@ export async function publish(
         ),
       'untrusted-history',
     );
-    if (c.pat) {
+    if (c.pat || c.selfRelease) {
       let expected = c.base;
       for (const commit of diff.commits) {
         if (
           !isSha(commit.sha) ||
           commit.parents[0].sha !== expected ||
-          commit.commit.message !== title
+          commit.commit.message !== proposal(c).title
         )
           throw new Blocked('pat-pr-changed');
         expected = commit.sha;
@@ -310,12 +333,8 @@ export async function publish(
     if (existing) left = await leftover(get, c, ref, existing);
   }
   await fresh(get, c, s);
-  if (mergeOnly) {
+  if (mergeOnly || (pr && s.selection && s.selection !== 'both')) {
     assert(isSha(previous) && Number.isSafeInteger(pr.number), 'tree-mismatch');
-    if (!(await matchesPlan(get, path, c, previous))) throw new Blocked('stale-proposal');
-    return { ...c, number: pr.number, ref, sha: parent, tree: previous };
-  }
-  if (pr && s.selection && s.selection !== 'both') {
     if (!(await matchesPlan(get, path, c, previous))) throw new Blocked('stale-proposal');
     return { ...c, number: pr.number, ref, sha: parent, tree: previous };
   }
@@ -323,7 +342,10 @@ export async function publish(
   const tree = await writeTree(get, path, baseTree, c.changes);
   let sha = parent;
   if (c.pat && pr && previous !== tree) {
-    if (!(await matchesPrevious(get, c, s, files, baseTree, previous)))
+    if (
+      !s.native ||
+      !(await matchesPrevious(get, c, { ...s, native: s.native }, files, baseTree, previous))
+    )
       throw new Blocked('pat-pr-changed');
     await fresh(get, c, s);
     const current = await get(path + 'pulls/' + pr.number);
@@ -335,8 +357,9 @@ export async function publish(
     sha = left.sha;
     pr = await openPull(get, c, ref, sha);
   } else if (previous !== tree) {
-    sha = (await get(path + 'git/commits', 'POST', { message: title, tree, parents: [parent] }))
-      .sha;
+    sha = (
+      await get(path + 'git/commits', 'POST', { message: prSpec.title, tree, parents: [parent] })
+    ).sha;
     assert(isSha(sha));
     const moved = (r: any) => (r?.object?.sha === sha ? sha : undefined);
     const now = (before?: string) => async () => {
@@ -448,7 +471,7 @@ export async function checks(get: Api, p: Pending, d: Detail = {}) {
 export async function merge(
   get: Api,
   p: Pending,
-  s: Sources,
+  s: Sources | EngineOnlySources,
   onStage?: (stage: 'checks' | 'merge') => void,
   d: Detail = {},
 ) {

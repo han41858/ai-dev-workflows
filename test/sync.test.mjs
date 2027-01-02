@@ -1,4 +1,8 @@
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
+import { updateSelfPin } from '../scripts/sync/self-release.ts';
+import { publishRelease } from '../scripts/release.ts';
+import { GitHubFailure } from '../scripts/sync/diagnostics.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1369,4 +1373,367 @@ test('이미 반영된 후속 후보는 다시 머지하지 않는다', async ()
     async () => assert.fail('이미 머지된 후보'),
   );
   assert.deepEqual(result, { status: 'already-applied' });
+});
+
+function protectedReleaseRun(target) {
+  const mainCi = {
+    id: 91,
+    head_sha: target,
+    head_repository: { full_name: 'han41858/ai-dev-workflows' },
+    event: 'push',
+    head_branch: 'main',
+    path: '.github/workflows/ci.yml',
+    status: 'completed',
+    conclusion: 'success',
+    run_attempt: 1,
+  };
+  return {
+    run: mainCi,
+    row(route) {
+      if (route === 'commits/main') return { sha: target };
+      if (route === 'commits/' + target + '/pulls?per_page=100')
+        return [
+          {
+            merged_at: '2027-01-01T00:00:00Z',
+            merge_commit_sha: target,
+            base: { ref: 'main', repo: { full_name: 'han41858/ai-dev-workflows' } },
+          },
+        ];
+      if (route.startsWith('actions/workflows/ci.yml/runs?event=push'))
+        return { workflow_runs: [mainCi] };
+      if (route === 'actions/runs/91/jobs?per_page=100')
+        return { total_count: 1, jobs: [{ ...mainCi, name: '엔진 및 회귀 테스트', run_id: 91 }] };
+    },
+  };
+}
+
+test('릴리스 발행 도구는 변경 이력과 main CI를 대조하고 태그와 Latest를 한 번만 만든다', async () => {
+  const target = version;
+  const tag = 'v3.2.0';
+  const main = protectedReleaseRun(target);
+  const writes = [];
+  let ref,
+    release,
+    currentMain = target;
+  const get = async (path, method = 'GET', body) => {
+    const route = path.slice(releaseRepo.length);
+    if (method !== 'GET') {
+      writes.push([route, body]);
+      if (route === 'git/refs')
+        return (ref = { ref: body.ref, object: { sha: body.sha, type: 'commit' } });
+      if (route === 'releases')
+        return (release = { ...body, id: 2, html_url: 'https://example.test/release' });
+      assert.fail(route);
+    }
+    if (route === 'releases/latest')
+      return release ?? { id: 1, tag_name: 'v3.1.0', draft: false, prerelease: false };
+    if (route === 'commits/main') return { sha: currentMain };
+    if (route === 'compare/' + target + '...' + base + '?per_page=1')
+      return { status: 'ahead', merge_base_commit: { sha: target } };
+    if (route === 'git/ref/tags/' + tag || route === 'releases/tags/' + tag) {
+      const value = route.startsWith('git') ? ref : release;
+      if (!value) throw new GitHubFailure('github-404', 'other');
+      return value;
+    }
+    if (route.startsWith('contents/CHANGELOG.md?ref='))
+      return {
+        encoding: 'base64',
+        content: Buffer.from(
+          '## [3.2.0]\n\n- 기능 [문서](docs/updates.md)\n\n## [3.1.0]\n',
+        ).toString('base64'),
+      };
+    const result = main.row(route);
+    assert(result, route);
+    return result;
+  };
+  main.run.conclusion = 'failure';
+  await assert.rejects(publishRelease(get, tag), /source-ci/);
+  assert.deepEqual(writes, []);
+  main.run.conclusion = 'success';
+  ref = { ref: 'refs/tags/' + tag, object: { sha: old, type: 'commit' } };
+  await assert.rejects(publishRelease(get, tag), /tag-conflict/);
+  assert.deepEqual(writes, []);
+  ref = undefined;
+  assert.equal(await publishRelease(get, tag), 'https://example.test/release');
+  assert.deepEqual(
+    writes.map(([route]) => route),
+    ['git/refs', 'releases'],
+  );
+  assert.equal(writes[0][1].sha, target);
+  assert.equal(writes[1][1].make_latest, 'true');
+  assert.match(writes[1][1].body, /blob\/v3\.2\.0\/docs\/updates\.md/);
+  assert.match(writes[1][1].body, /compare\/v3\.1\.0\.\.\.v3\.2\.0/);
+  currentMain = base;
+  assert.equal(await publishRelease(get, tag), 'https://example.test/release');
+  assert.equal(writes.length, 2);
+});
+
+function selfPinFixture(t) {
+  const { root } = installed(t);
+  mkdirSync(join(root, 'self'));
+  writeFileSync(join(root, 'self/engine.sha'), old + '\n');
+  const target = version;
+  const releaseTag = 'v4.0.0';
+  const f = releaseFixture(['v3.2.0', releaseTag], [old, target]);
+  const main = protectedReleaseRun(target);
+  const headRef = 'sync/self-release-' + target;
+  const repository = { full_name: 'han41858/ai-dev-workflows' };
+  const user = { login: 'han41858', type: 'User' };
+  const writes = [];
+  let latest = { ...f.rows[1], author: user };
+  let proposal,
+    mode = 'pending',
+    modified = false,
+    propagation = 'completed',
+    propagationId = 2,
+    propagationStartsBeforeMerge = false,
+    treeRows = [];
+  const read = async (url) => {
+    assert(url.startsWith(releaseRepo), url);
+    const route = url.slice(releaseRepo.length);
+    if (route === 'releases/latest') return latest;
+    if (route.startsWith('actions/workflows/sync.yml/runs?')) {
+      const runs = propagation
+        ? [
+            {
+              id: 94,
+              event: 'workflow_dispatch',
+              head_branch: 'main',
+              head_repository: repository,
+              display_title: '공통 변경 대조 · engine · auto · 릴리스 #' + propagationId,
+              status: propagation,
+            },
+          ]
+        : [];
+      return { total_count: runs.length, workflow_runs: runs };
+    }
+    if (route === 'rules/branches/main')
+      return [
+        { type: 'pull_request' },
+        {
+          type: 'required_status_checks',
+          parameters: {
+            strict_required_status_checks_policy: true,
+            required_status_checks: [{ context: '엔진 및 회귀 테스트' }],
+          },
+        },
+      ];
+    if (route === 'commits/main' && writes.some(([method]) => method === 'PUT'))
+      return { sha: base };
+    const row = main.row(route);
+    if (row) return row;
+    if (route.startsWith('pulls?state=open')) return proposal ? [proposal] : [];
+    if (route === 'pulls/7') {
+      if (propagationStartsBeforeMerge) propagation = 'in_progress';
+      return proposal;
+    }
+    if (route.startsWith('git/matching-refs/')) return [];
+    if (
+      route === 'git/commits/' + target ||
+      route === 'git/commits/' + sha ||
+      route === 'git/commits/' + base
+    )
+      return { tree: { sha: tree } };
+    if (route === 'compare/' + target + '...' + sha)
+      return {
+        status: 'ahead',
+        total_commits: 1,
+        files: [],
+        commits: [
+          {
+            sha,
+            author: user,
+            committer: user,
+            parents: [{ sha: target }],
+            commit: { tree: { sha: tree }, message: proposal.title },
+          },
+        ],
+      };
+    if (route === 'git/trees/' + target + '?recursive=1')
+      return {
+        truncated: false,
+        tree: [
+          'self/engine.sha',
+          '.github/workflows/ai-development.yml',
+          '.github/workflows/ai-reconcile.yml',
+          '.github/workflows/ai-compatibility.yml',
+        ].map((path) => ({ path, mode: '100644', type: 'blob', sha: old })),
+      };
+    if (route === 'git/trees/' + tree + '?recursive=1')
+      return {
+        truncated: false,
+        tree: modified ? [...treeRows, { ...treeRows[0], path: 'unrelated' }] : treeRows,
+      };
+    if (route.startsWith('pulls/7/reviews?')) return [];
+    if (route.includes('/runs?per_page=')) return { workflow_runs: [] };
+    if (route.includes('/runs?event=pull_request')) {
+      const file = route.split('/workflows/')[1].split('/')[0];
+      return {
+        workflow_runs:
+          mode === 'pending'
+            ? []
+            : [
+                {
+                  status: 'completed',
+                  conclusion: mode,
+                  head_sha: sha,
+                  head_branch: headRef,
+                  event: 'pull_request',
+                  head_repository: repository,
+                  path: '.github/workflows/' + file,
+                  id: file === 'ci.yml' ? 92 : 93,
+                  run_attempt: 1,
+                },
+              ],
+      };
+    }
+    const jobs = /^actions\/runs\/(92|93)\/jobs/.exec(route);
+    if (jobs) {
+      const run = Number(jobs[1]);
+      return {
+        total_count: 1,
+        jobs: [
+          {
+            head_sha: sha,
+            run_id: run,
+            run_attempt: 1,
+            status: 'completed',
+            conclusion: mode,
+            name: run === 92 ? '엔진 및 회귀 테스트' : '자동 개발 호환성',
+          },
+        ],
+      };
+    }
+    assert.fail(route);
+  };
+  const write = async (url, method, body) => {
+    const route = url.slice(releaseRepo.length);
+    writes.push([method, route, body]);
+    if (route === 'git/trees') {
+      treeRows = body.tree.map(({ path, mode, content }) => ({
+        path,
+        mode,
+        type: 'blob',
+        sha: createHash('sha1')
+          .update('blob ' + Buffer.byteLength(content) + '\0')
+          .update(content)
+          .digest('hex'),
+      }));
+      return { sha: tree };
+    }
+    if (route === 'git/commits') return { sha };
+    if (route === 'git/refs') return { ref: body.ref, object: { sha } };
+    if (route === 'pulls')
+      return (proposal = {
+        ...body,
+        number: 7,
+        user,
+        state: 'open',
+        draft: false,
+        head: { sha, ref: headRef, repo: repository },
+        base: { sha: target, ref: 'main' },
+        mergeable: true,
+        mergeable_state: 'clean',
+      });
+    if (route === 'pulls/7/merge') return { merged: true, sha: base };
+    assert.fail(route);
+  };
+  const run = (followup) =>
+    updateSelfPin(
+      {
+        root,
+        read,
+        write,
+        readRelease: f.read,
+        actor: user.login,
+        sleep: async () => undefined,
+      },
+      { base: target, tag: releaseTag, id: '2', followup },
+    );
+  return {
+    writes,
+    run,
+    headRef,
+    finish: (result) => (mode = result),
+    modify: () => (modified = true),
+    duringMerge: () => (propagationStartsBeforeMerge = true),
+    propagation: (status, id = 2) => {
+      propagation = status;
+      propagationId = id;
+    },
+    supersede: () => (latest = { ...latest, id: 3 }),
+  };
+}
+
+test('자기 개발 릴리스 PR 한 건만 생성하고 지연된 CI에서 동일 PR을 자동 머지한다', async (t) => {
+  const f = selfPinFixture(t);
+  assert.equal(await f.run(), 'pending-ci-or-development');
+  assert.equal(f.writes.filter(([, route]) => route === 'pulls').length, 1);
+  assert.equal(f.writes[0][2].tree.length, 4);
+  assert(f.writes[0][2].tree.some((file) => file.path === 'self/engine.sha'));
+  assert.equal(await f.run(), 'pending-ci-or-development');
+  assert.equal(f.writes.length, 4);
+  f.finish('success');
+  assert.equal(await f.run({ ref: f.headRef, sha: old }), 'stale-ci-signal');
+  assert.equal(f.writes.length, 4);
+  assert.equal(await f.run({ ref: f.headRef, sha }), 'merged');
+  assert.deepEqual(f.writes.at(-1), ['PUT', 'pulls/7/merge', { sha, merge_method: 'squash' }]);
+});
+
+test('자기 개발 갱신의 CI 실패, 외부 변경 및 오래된 릴리스는 자동 머지하지 않는다', async (t) => {
+  const f = selfPinFixture(t);
+  assert.equal(await f.run(), 'pending-ci-or-development');
+  f.finish('failure');
+  await assert.rejects(f.run({ ref: f.headRef, sha }), /ci-run/);
+  f.finish('success');
+  f.modify();
+  await assert.rejects(f.run({ ref: f.headRef, sha }), /stale-proposal/);
+  f.supersede();
+  assert.equal(await f.run(), 'superseded-signal');
+  assert.equal(f.writes.length, 4);
+});
+
+test('같은 릴리스의 제품 전파가 끝날 때까지 자기 개발 SHA 머지를 보류한다', async (t) => {
+  const f = selfPinFixture(t);
+  f.finish('success');
+  f.propagation('completed', 1);
+  assert.equal(await f.run(), 'pending-propagation');
+  f.propagation('in_progress');
+  assert.equal(await f.run({ ref: f.headRef, sha }), 'pending-propagation');
+  assert.equal(f.writes.length, 4);
+  f.propagation('completed');
+  assert.equal(await f.run('activity'), 'merged');
+  assert.deepEqual(f.writes.at(-1), ['PUT', 'pulls/7/merge', { sha, merge_method: 'squash' }]);
+});
+
+test('머지 직전에 새 전파가 시작되면 쓰기를 보류한다', async (t) => {
+  const f = selfPinFixture(t);
+  assert.equal(await f.run(), 'pending-ci-or-development');
+  f.finish('success');
+  f.duringMerge();
+  await assert.rejects(f.run({ ref: f.headRef, sha }), /propagation-active/);
+  assert.equal(f.writes.length, 4);
+});
+
+test('릴리스 자기 개발 신호는 보호된 main에서만 처리하고 CI 후속 호출은 고정 PR로 한정한다', () => {
+  const event = parse(readFileSync('.github/workflows/sync-release.yml', 'utf8')).jobs['self-pin'];
+  assert.match(event.if, /github\.actor == github\.repository_owner/);
+  assert.match(event.steps[0].run, /ref:"main".*release_tag/);
+  const work = parse(readFileSync('.github/workflows/self-release.yml', 'utf8'));
+  assert.deepEqual(work.on.workflow_run.types, ['completed']);
+  for (const name of ['공통 엔진과 지침 동기화', 'AI 자동 개발', 'AI 후속 작업 대조'])
+    assert(work.on.workflow_run.workflows.includes(name));
+  const sync = parse(readFileSync('.github/workflows/sync.yml', 'utf8'));
+  assert.match(sync['run-name'], /format\(' · 릴리스 #\{0\}', inputs\.release_id\)/);
+  assert.match(work.jobs.pin.if, /github\.ref_protected/);
+  assert.match(work.jobs.pin.if, /github\.event\.workflow\.name\b/);
+  assert.doesNotMatch(work.jobs.pin.if, /github\.event\.workflow_run\.name\b/);
+  assert.match(
+    work.jobs.pin.if,
+    /startsWith\(github\.event\.workflow_run\.head_branch, 'sync\/self-release-'\)/,
+  );
+  assert.equal(
+    work.jobs.pin.steps.find((step) => step.id === 'app').with.repositories,
+    'ai-dev-workflows',
+  );
 });
