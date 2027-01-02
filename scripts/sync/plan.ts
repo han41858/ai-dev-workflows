@@ -19,6 +19,10 @@ export type Sources = {
   engine: Version;
   native: Version & { read: (sha: string) => Promise<string> };
 };
+export type EngineOnlySources = Omit<Sources, 'selection' | 'native'> & {
+  selection: 'engine';
+  native?: never;
+};
 const origin = 'https://github.com/han41858/ai-native/blob/';
 const begin = /^<!-- ai-native:begin ([a-f0-9]+) -->\n([\s\S]*?)\n<!-- ai-native:end -->$/m;
 const canonical = (s: string) =>

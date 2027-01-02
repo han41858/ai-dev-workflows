@@ -31,6 +31,12 @@ function compare(a: Version, b: Version) {
   }
   return 0;
 }
+export function compareReleaseTags(left: string, right: string) {
+  const a = version(left);
+  const b = version(right);
+  evidence(a && b);
+  return compare(a, b);
+}
 function evidence(ok: unknown): asserts ok {
   if (!ok) throw new Error('release-evidence');
 }

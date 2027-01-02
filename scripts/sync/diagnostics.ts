@@ -47,6 +47,11 @@ const codes = new Set([
   'invalid-selection',
   'release-evidence',
   'release-not-on-main',
+  'release-notes',
+  'release-order',
+  'release-conflict',
+  'release-operator',
+  'tag-conflict',
 ]);
 export function diagnostic(error: unknown) {
   if (error instanceof Blocked) return error.message;

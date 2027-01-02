@@ -21,3 +21,20 @@ jobs:
           jq -n --arg tag "$RELEASE_TAG" --arg id "$RELEASE_ID" \
             '{ref:"main",inputs:{mode:"auto",selection:"engine",release_tag:$tag,release_id:$id}}' |
             gh api --method POST repos/han41858/ai-dev-workflows/actions/workflows/sync.yml/dispatches --input -
+  self-pin:
+    if: >-
+      github.repository == 'han41858/ai-dev-workflows' &&
+      github.actor == github.repository_owner && github.run_attempt == 1 &&
+      !github.event.release.draft && !github.event.release.prerelease
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: 보호된 main의 자기 개발 고정 SHA 갱신 요청
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        run: |
+          jq -n --arg tag "$RELEASE_TAG" --arg id "$RELEASE_ID" \
+            '{ref:"main",inputs:{release_tag:$tag,release_id:$id}}' |
+            gh api --method POST repos/han41858/ai-dev-workflows/actions/workflows/self-release.yml/dispatches --input -
